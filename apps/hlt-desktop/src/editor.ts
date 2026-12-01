@@ -1160,7 +1160,7 @@ export function mountEditor(root: HTMLElement): void {
     const title = document.createElement('span');
     title.className = 'source-title';
     const dropped = a.dropped_pins.length;
-    title.textContent = `${sourceInfo.name} · 문장 짝 ${sentence} · 문단만 ${only} · 손 고정 ${a.pins - dropped}${dropped ? `(적용 안 됨 ${dropped})` : ''}`;
+    title.textContent = `${sourceInfo.name} · 문장 짝 ${sentence} · 문단만 ${only} · 손 고정 ${a.pins - dropped}${dropped ? `(적용 안 됨 ${dropped})` : ''}${a.number_mismatches.length ? ` · 수 다름 ${a.number_mismatches.length}` : ''}`;
     const unpin = headButton('손 고정 지우기', () => {
       // 확인: 처음 누르면 한 번 더 누르라고 바꾸고, 4초 안에 다시 누르면 지운다.
       if (!unpinArmed) {

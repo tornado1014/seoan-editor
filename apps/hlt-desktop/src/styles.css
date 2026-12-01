@@ -154,6 +154,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); box-sha
 .source-body [data-s]:hover { background: var(--accent-soft); }
 .source-body [data-s].current { background: var(--mark); }
 .source-body p.current-para { border: 1px dashed var(--accent); }
+.source-body .number-mismatch { text-decoration: underline wavy var(--warn-ink); text-underline-offset: 3px; }
 .nk-src { position: absolute; background: var(--mark); opacity: .55; pointer-events: none; mix-blend-mode: multiply; }
 .nk-src.paragraph { opacity: .2; }
 

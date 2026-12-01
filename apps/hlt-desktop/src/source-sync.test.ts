@@ -26,6 +26,7 @@ const alignment = (extra: Partial<AlignmentDto> = {}): AlignmentDto => ({
   pairs: [pair('p:0', 0, 0, 0), pair('p:0', 1, 0, 1), pair('p:1', null, 1, null)],
   dropped_pins: [],
   pins: 0,
+  number_mismatches: [],
   ...extra,
 });
 
@@ -112,6 +113,29 @@ describe('원문 창', () => {
     await Promise.resolve();
     expect(log.pin).toEqual([{ target_id: 'p:2', target_sentence: 0, source_paragraph: 2, source_sentence: 0 }]);
     expect(log.go).toEqual([]);
+  });
+
+  test('수가 다른 짝: 원문 문장(문단 짝이면 문단)에 표시하고 어느 쪽에만 있는 수인지 알린다 · 다시 받은 정렬에 없으면 걷는다', () => {
+    const { pane, sync } = make();
+    const mismatch = (source_paragraph: number, source_sentence: number | null, only_in_target: string[], only_in_source: string[]) => ({
+      target_id: 'p:0',
+      target_sentence: source_sentence,
+      source_paragraph,
+      source_sentence,
+      only_in_target,
+      only_in_source,
+    });
+    sync.open(alignment({ number_mismatches: [mismatch(0, 1, ['40'], ['44']), mismatch(1, null, [], ['12', '300'])] }));
+    expect(span(pane, 0, 1).classList.contains('number-mismatch')).toBe(true);
+    expect(span(pane, 0, 1).title).toBe('수가 다릅니다 — 번역문에만: 40 · 원문에만: 44');
+    expect(span(pane, 0, 0).classList.contains('number-mismatch')).toBe(false);
+    const paragraph = pane.querySelector<HTMLElement>('p[data-p="1"]')!;
+    expect(paragraph.classList.contains('number-mismatch')).toBe(true);
+    expect(paragraph.title).toBe('수가 다릅니다 — 원문에만: 12, 300');
+    expect(pane.querySelectorAll('.number-mismatch').length).toBe(2);
+
+    sync.update(alignment());
+    expect(pane.querySelectorAll('.number-mismatch').length).toBe(0);
   });
 
   test('고정이 적용되지 않으면(dropped_pins) 알린다 · 커서가 없으면 먼저 커서를 두라고 한다', async () => {

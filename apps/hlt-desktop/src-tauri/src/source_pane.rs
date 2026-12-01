@@ -82,6 +82,8 @@ pub struct AlignmentDto {
     pub dropped_pins: Vec<Pin>,
     /// 창이 든 손 고정 수(적용된 것 + 적용 안 된 `dropped_pins`).
     pub pins: usize,
+    /// 수가 다른 짝(문장 · 문단 번호뿐이라 UTF-16 으로 바꿀 범위가 없다).
+    pub number_mismatches: Vec<hlt_core::NumberMismatch>,
 }
 
 #[derive(Serialize)]
@@ -113,6 +115,7 @@ fn utf16_ranges(text: &str, ranges: &[(u32, u32)]) -> Vec<(u32, u32)> {
 }
 
 fn to_dto(alignment: Alignment, target: &[EditorParagraph]) -> AlignmentDto {
+    let number_mismatches = hlt_core::number_mismatches(&alignment, target);
     let source = alignment
         .source
         .into_iter()
@@ -141,6 +144,7 @@ fn to_dto(alignment: Alignment, target: &[EditorParagraph]) -> AlignmentDto {
         pairs: alignment.pairs,
         dropped_pins: alignment.dropped_pins,
         pins: 0,
+        number_mismatches,
     }
 }
 
@@ -352,6 +356,7 @@ async fn load(
                 pairs: Vec::new(),
                 dropped_pins: Vec::new(),
                 pins: held.pins.len(),
+                number_mismatches: Vec::new(),
             },
             pins: held.pins.len(),
             pages: held.pages.map(|p| p.0),
@@ -565,6 +570,21 @@ mod tests {
         assert!(matches!(&*state.material, Material::Segments(s) if s.len() == 1));
         assert_eq!(state.fingerprint.len(), 16);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 화면에 보내는 정렬은 수가 다른 짝을 같이 싣는다(짝은 문장 번호라 UTF-16 과 무관).
+    #[test]
+    fn the_screen_gets_the_pairs_whose_numbers_differ() {
+        let target = [para("t1", "두께는 25 mm이다. 폭은 40 mm이다.")];
+        let source = texts(&["The thickness is 25 mm. The width is 44 mm."]);
+        let dto = to_dto(align_inferred(&target, &source, &[]), &target);
+        // 추정 정렬은 수가 어긋난 문단을 문장으로 가르지 않는다 — 문단 짝 하나로 오고, 수 대조는 그 문단을 가리킨다.
+        assert_eq!(dto.pairs.len(), 1, "짝이 없으면 대조도 없다");
+        assert_eq!(dto.number_mismatches.len(), 1);
+        let found = &dto.number_mismatches[0];
+        assert_eq!((found.target_sentence, found.source_sentence), (None, None));
+        assert_eq!(found.only_in_target, ["40"]);
+        assert_eq!(found.only_in_source, ["44"]);
     }
 
     /// 별 평면 글자(𝛼 · 이모지)는 글자 1 · UTF-16 2 — 문장 경계 앞에 있으면 JS 오프셋이 한 칸씩 밀린다.

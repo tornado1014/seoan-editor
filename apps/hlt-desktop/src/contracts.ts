@@ -376,6 +376,15 @@ export type PairDto = {
 };
 export type PinDto = { target_id: string; target_sentence: number; source_paragraph: number; source_sentence: number };
 export type SourceParaDto = { key: string | null; text: string; sentences: [number, number][] };
+/** 짝 하나에서 어긋난 수(두 자리 이상) — 한쪽에만 있는 것을 그 쪽 글의 차례대로. */
+export type NumberMismatchDto = {
+  target_id: string;
+  target_sentence: number | null;
+  source_paragraph: number;
+  source_sentence: number | null;
+  only_in_target: string[];
+  only_in_source: string[];
+};
 export type AlignmentDto = {
   /** 정렬을 뜬 때의 문서 판 번호 — 지금 화면 판보다 오래된 결과는 버린다. */
   revision: number;
@@ -385,6 +394,8 @@ export type AlignmentDto = {
   dropped_pins: PinDto[];
   /** 창이 든 손 고정 수(적용된 것 + 적용 안 된 `dropped_pins`). */
   pins: number;
+  /** 수가 다른 짝(짝지은 것만 견준다). */
+  number_mismatches: NumberMismatchDto[];
 };
 export type SourceKindDto = 'xliff' | 'docx' | 'pdf';
 export type SourceDto = {

@@ -1,6 +1,6 @@
 // 원문 창: 커서가 있는 역문 문장의 원문 문장을 칠하고(문장 짝 → 문장 · 문단 짝 → 점선 문단 · 짝 없음 → 칠하지 않음),
 // 원문 문장을 누르면 역문의 짝 문장으로 가고, ⌥-누르기 · 우클릭으로 손 고정을 건다. 오프셋은 모두 UTF-16 코드 단위(Rust 가 바꿔 줬다).
-import type { AlignmentDto, PairDto, PinDto } from './contracts';
+import type { AlignmentDto, NumberMismatchDto, PairDto, PinDto } from './contracts';
 
 type Range = [number, number];
 
@@ -10,6 +10,8 @@ function sentenceAt(ranges: Range[], offset: number): number {
   return inside >= 0 ? inside : ranges.findIndex(([, end]) => offset === end);
 }
 
+const numberNote = (m: NumberMismatchDto) =>
+  `수가 다릅니다 — ${[m.only_in_target.length ? `번역문에만: ${m.only_in_target.join(', ')}` : '', m.only_in_source.length ? `원문에만: ${m.only_in_source.join(', ')}` : ''].filter(Boolean).join(' · ')}`;
 const rangesOf = (a: AlignmentDto, paragraph: string): Range[] => a.target_sentences.find(([id]) => id === paragraph)?.[1] ?? [];
 
 /** 커서 → 짝. 문장 짝이 우선, 없으면 그 문단의 문단 짝, 그것도 없으면 `null`(앞 문단 것을 빌리지 않는다). */
@@ -105,6 +107,14 @@ export function createSourceSync(o: {
         return element;
       }),
     );
+    // 수가 다른 짝: 원문 문장(문단 짝이면 문단)에 물결 밑줄 · 올리면 어느 쪽에만 있는 수인지.
+    for (const mismatch of a.number_mismatches) {
+      const paragraph = o.pane.querySelector<HTMLElement>(`p[data-p="${mismatch.source_paragraph}"]`);
+      const element = mismatch.source_sentence === null ? paragraph : paragraph?.querySelector<HTMLElement>(`[data-s="${mismatch.source_sentence}"]`);
+      if (!element) continue;
+      element.classList.add('number-mismatch');
+      element.title = numberNote(mismatch);
+    }
   }
 
   /** 보이는 자리 밖이면 가운데쯤으로(보이면 그대로 — 원문을 누른 사람의 눈을 흔들지 않는다). */

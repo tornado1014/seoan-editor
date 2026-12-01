@@ -441,6 +441,7 @@ const xliffSource = (extra: Record<string, unknown> = {}) => ({
     ],
     dropped_pins: [],
     pins: 0,
+    number_mismatches: [],
   },
   ...extra,
 });
@@ -1339,6 +1340,17 @@ describe('page editing', () => {
     q(root, '[data-action="source"]').click();
     await settle(10);
     expect(sourcePane(root).querySelector('.source-title')!.textContent).toBe('a.xlf · 문장 짝 2 · 문단만 0 · 손 고정 2(적용 안 됨 1)');
+  });
+
+  test('머리는 수가 다른 짝이 있을 때만 그 수를 보인다', async () => {
+    texts = ['가나다. 라마.', '바사.'];
+    const one = { target_id: 'paragraph:0', target_sentence: 1, source_paragraph: 1, source_sentence: 0, only_in_target: ['40'], only_in_source: ['44'] };
+    sourceAnswer = withAlignment({ number_mismatches: [one] });
+    const root = await open();
+    q(root, '[data-action="source"]').click();
+    await settle(10);
+    expect(sourcePane(root).querySelector('.source-title')!.textContent).toBe('a.xlf · 문장 짝 2 · 문단만 0 · 손 고정 0 · 수 다름 1');
+    expect(sourcePane(root).querySelectorAll('.source-body .number-mismatch').length).toBe(1);
   });
 
   test('손 고정 지우기: 머리를 다시 그리면 확인이 처음으로 돌아간다', async () => {
