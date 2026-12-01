@@ -1093,7 +1093,8 @@ fn read_final_fin<R: std::io::Read + std::io::Seek>(
     archive: &mut zip::ZipArchive<R>,
     fin: Option<&Path>,
 ) -> Result<FinalFin, CoreError> {
-    use std::io::Read;
+    use crate::zip_limits::{Budget, MAX_ENTRY_BYTES, MAX_TOTAL_BYTES};
+    let mut budget = Budget::new();
     let mut names = Vec::new();
     let mut xresult = String::new();
     let mut hlz = Vec::new();
@@ -1104,20 +1105,13 @@ fn read_final_fin<R: std::io::Read + std::io::Seek>(
         let (name, _, _) = EUC_KR.decode(&name);
         let name = name.into_owned();
         if name == "xresult.inf" {
-            let mut raw = Vec::new();
-            entry
-                .read_to_end(&mut raw)
-                .map_err(|_| fin_error("fin_read"))?;
+            let raw = budget.read(&mut entry, MAX_ENTRY_BYTES)?;
             xresult = EUC_KR.decode(&raw).0.into_owned();
         } else if name.ends_with(".hlz") {
-            entry
-                .read_to_end(&mut hlz)
-                .map_err(|_| fin_error("fin_read"))?;
+            // 안에 든 묶음(.hlz · .dta)은 다시 풀리므로 합계 상한까지 받는다.
+            hlz = budget.read(&mut entry, MAX_TOTAL_BYTES)?;
         } else if name.ends_with(".dta") {
-            let mut raw = Vec::new();
-            entry
-                .read_to_end(&mut raw)
-                .map_err(|_| fin_error("fin_read"))?;
+            let raw = budget.read(&mut entry, MAX_TOTAL_BYTES)?;
             previous.insert(name.clone(), raw);
         }
         names.push(name);
@@ -1172,16 +1166,10 @@ fn read_final_fin<R: std::io::Read + std::io::Seek>(
             .map_err(|_| fin_error("hlz_zip"))?;
         // 서열목록 파일(st26sdosl.xml)은 명세서가 아니다 — 그림처럼 따로 둔다.
         if entry.name().ends_with(".xml") && entry.name() != crate::sequence_listing::HLZ_NAME {
-            entry
-                .read_to_string(&mut before_xml)
-                .map_err(|_| fin_error("hlz_read"))?;
+            before_xml.push_str(&budget.read_text(&mut entry)?);
         } else {
             let name = entry.name().to_string();
-            let mut bytes = Vec::new();
-            entry
-                .read_to_end(&mut bytes)
-                .map_err(|_| fin_error("hlz_read"))?;
-            stored.insert(name, bytes);
+            stored.insert(name, budget.read(&mut entry, MAX_ENTRY_BYTES)?);
         }
     }
     let mut before: BTreeMap<ElementKey, Option<String>> = amendable_elements(&before_xml)
@@ -1199,10 +1187,7 @@ fn read_final_fin<R: std::io::Read + std::io::Seek>(
         let mut xml = String::new();
         for index in 0..inner.len() {
             let mut entry = inner.by_index(index).map_err(|_| fin_error("dta_zip"))?;
-            let mut bytes = Vec::new();
-            entry
-                .read_to_end(&mut bytes)
-                .map_err(|_| fin_error("dta_read"))?;
+            let bytes = budget.read(&mut entry, MAX_ENTRY_BYTES)?;
             if entry.name().to_ascii_lowercase().ends_with(".xml") {
                 xml = String::from_utf8(bytes).map_err(|_| fin_error("dta_read"))?;
             } else {
@@ -1591,16 +1576,12 @@ pub enum AmendmentState {
 }
 
 fn fin_xresult(path: &Path) -> Result<String, CoreError> {
-    use std::io::Read;
     let file = std::fs::File::open(path).map_err(|_| fin_error("fin_open"))?;
     let mut archive = zip::ZipArchive::new(file).map_err(|_| fin_error("fin_zip"))?;
-    let mut entry = archive
+    let entry = archive
         .by_name("xresult.inf")
         .map_err(|_| fin_error("fin_xresult"))?;
-    let mut raw = Vec::new();
-    entry
-        .read_to_end(&mut raw)
-        .map_err(|_| fin_error("fin_read"))?;
+    let raw = crate::zip_limits::Budget::new().read(entry, crate::zip_limits::MAX_ENTRY_BYTES)?;
     Ok(EUC_KR.decode(&raw).0.into_owned())
 }
 

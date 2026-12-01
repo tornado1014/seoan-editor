@@ -18,9 +18,10 @@ use crate::{
 };
 
 const MAX_DOCX_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_XML_PART_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_MEDIA_PART_BYTES: u64 = 128 * 1024 * 1024;
-const MAX_TOTAL_MEDIA_BYTES: u64 = 512 * 1024 * 1024;
+use crate::zip_limits::{
+    MAX_ENTRY_BYTES as MAX_MEDIA_PART_BYTES, MAX_TOTAL_BYTES as MAX_TOTAL_MEDIA_BYTES,
+    MAX_XML_BYTES as MAX_XML_PART_BYTES,
+};
 const DOCUMENT_PART: &str = "word/document.xml";
 const STYLES_PART: &str = "word/styles.xml";
 const RELATIONSHIPS_PART: &str = "word/_rels/document.xml.rels";

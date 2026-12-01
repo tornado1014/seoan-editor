@@ -5,7 +5,7 @@
 //! 상세설명 · 도면 보정은 표가 아니라 문장이다(「【0011】 … 의 “가나”는 … “가다”의 명백한 오기」 · 「단락 [0070]의 'X'」 ·
 //! 「도 5의 'teh'(the의 오기, 도면 보정 필요)」) — 후보로만 뽑고 사람이 고른다.
 
-use std::{io::Read, path::Path};
+use std::path::Path;
 
 use quick_xml::{Reader, events::Event};
 use serde::{Deserialize, Serialize};
@@ -75,12 +75,10 @@ fn report_error(reason: &str) -> CoreError {
 pub fn read_review_report(path: &Path) -> Result<ReviewReport, CoreError> {
     let file = std::fs::File::open(path).map_err(|_| report_error("open"))?;
     let mut archive = zip::ZipArchive::new(file).map_err(|_| report_error("docx_zip"))?;
-    let mut xml = String::new();
-    archive
+    let part = archive
         .by_name("word/document.xml")
-        .map_err(|_| report_error("document_part"))?
-        .read_to_string(&mut xml)
         .map_err(|_| report_error("document_part"))?;
+    let xml = crate::zip_limits::Budget::new().read_text(part)?;
     review_from_document_xml(&xml)
 }
 

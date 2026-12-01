@@ -63,6 +63,7 @@ mod variable_edit;
 mod verify;
 mod write;
 mod xliff;
+mod zip_limits;
 
 pub use align::{Alignment, Grade, Lang, Pair, Pin, SourcePara, align_inferred, sentences};
 pub use xliff::{Segment, align_xliff, read_xliff};

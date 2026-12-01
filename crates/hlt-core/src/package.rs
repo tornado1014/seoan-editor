@@ -1,11 +1,12 @@
 //! 제출파일 열기: `.hlz`(명세서 XML + 그림) · `.fin`(최종본 = 명세서 hlz + 보정서를 차례로 적용) → 새 `.HLT`.
 //! 풀어 둔 XML · 그림을 KIPO XML 입력 경로(`inspect_kipo_xml_path`)로 의미 모델로 읽고 생성기로 굽는다.
 
-use std::{collections::BTreeMap, io::Read, path::Path};
+use std::{collections::BTreeMap, path::Path};
 
 use crate::{
     CoreError, ErrorCode, GenerationDialect, KipoXmlDialect, WriteOptions, inspect_kipo_xml_path,
     load_hml_image_payloads_from_directory,
+    zip_limits::{Budget, MAX_ENTRY_BYTES, MAX_TOTAL_BYTES},
 };
 
 /// `.fin` · `.hlz` 를 `work`(빈 폴더)에 풀고 `output`(없는 파일)에 HLT 로 굽는다.
@@ -22,7 +23,11 @@ pub fn hlt_from_package(
         .unwrap_or_default();
     let (xml, files) = match extension.as_str() {
         "fin" => crate::export_fin::final_version_from_fin(package)?,
-        "hlz" => read_hlz(&std::fs::read(package).map_err(|_| package_error("open"))?)?,
+        "hlz" => {
+            // 눌린 파일 자체도 상한 안에서만 읽는다.
+            let file = std::fs::File::open(package).map_err(|_| package_error("open"))?;
+            read_hlz(&Budget::new().read(file, MAX_TOTAL_BYTES)?)?
+        }
         _ => return Err(package_error("extension")),
     };
     hlt_from_parts(&xml, &files, extension == "fin", work, output)
@@ -95,6 +100,7 @@ fn read_hlz(bytes: &[u8]) -> Result<(String, BTreeMap<String, Vec<u8>>), CoreErr
         zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|_| package_error("hlz_zip"))?;
     let mut xml = String::new();
     let mut files = BTreeMap::new();
+    let mut budget = Budget::new();
     for index in 0..archive.len() {
         let mut entry = archive
             .by_index(index)
@@ -102,15 +108,9 @@ fn read_hlz(bytes: &[u8]) -> Result<(String, BTreeMap<String, Vec<u8>>), CoreErr
         let name = entry.name().to_string();
         if name.to_ascii_lowercase().ends_with(".xml") && name != crate::sequence_listing::HLZ_NAME
         {
-            entry
-                .read_to_string(&mut xml)
-                .map_err(|_| package_error("hlz_read"))?;
+            xml.push_str(&budget.read_text(&mut entry)?);
         } else {
-            let mut raw = Vec::new();
-            entry
-                .read_to_end(&mut raw)
-                .map_err(|_| package_error("hlz_read"))?;
-            files.insert(name, raw);
+            files.insert(name, budget.read(&mut entry, MAX_ENTRY_BYTES)?);
         }
     }
     if xml.is_empty() {

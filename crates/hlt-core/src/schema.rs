@@ -5,7 +5,7 @@
 //! 보정서 XML(dta)은 이름공간이 없어 이 스키마의 대상이 아니다(통특기 dta 도 안 지난다 — 통특기는 dta 를 스키마로 거르지 않는다).
 
 use std::{
-    io::{Cursor, Read, Write},
+    io::{Cursor, Write},
     path::Path,
     process::{Command, Stdio},
 };
@@ -103,7 +103,8 @@ pub fn validate_kipo_package(
         documents: Vec::new(),
         skipped: Vec::new(),
     };
-    collect(name, bytes, schema_dir, &mut report)?;
+    let mut budget = crate::zip_limits::Budget::new();
+    collect(name, bytes, schema_dir, &mut report, &mut budget)?;
     if report.documents.is_empty() {
         return Err(schema_error(ErrorCode::UnsupportedFormat, "no_kipo_xml"));
     }
@@ -115,6 +116,7 @@ fn collect(
     bytes: &[u8],
     schema_dir: &Path,
     report: &mut PackageReport,
+    budget: &mut crate::zip_limits::Budget,
 ) -> Result<(), CoreError> {
     let lower = name.to_ascii_lowercase();
     if lower.ends_with(".xml") {
@@ -146,11 +148,9 @@ fn collect(
         if !(lower.ends_with(".xml") || lower.ends_with(".hlz") || lower.ends_with(".dta")) {
             continue;
         }
-        let mut data = Vec::new();
-        entry
-            .read_to_end(&mut data)
-            .map_err(|_| schema_error(ErrorCode::StructureInvalid, "package_read"))?;
-        collect(&entry_name, &data, schema_dir, report)?;
+        // 안에 든 묶음(.hlz · .dta)은 다시 풀리므로 합계 상한까지 받는다.
+        let data = budget.read(&mut entry, crate::zip_limits::MAX_TOTAL_BYTES)?;
+        collect(&entry_name, &data, schema_dir, report, budget)?;
     }
     Ok(())
 }
