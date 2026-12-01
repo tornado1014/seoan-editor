@@ -20,6 +20,7 @@ description: >
   예외: `export-fin` · `export-amendment` 는 `--overwrite` 를 주면 있는 `.fin` · `.dta` 를 덮는다(사용자가 덮으라고 했을 때만 · 임시 파일에 다 쓴 뒤 바꿔 끼운다).
 - 다루는 것은 **미공개 출원**이다. 파일 · 본문을 외부 서비스에 올리지 마라.
 - 고친 `.HLT` 는 `hlt-cli verify <file>` 로 확인한다(`ok: true`).
+- 실행한 명령은 한 줄씩 감사 로그에 남는다(인자 · 결과 · 걸린 시간 — 본문 없음). 맥은 `~/Library/Logs/io.github.tornado1014.seoan/cli-audit.jsonl` · `SEOAN_AUDIT_LOG=<경로>` 로 옮기고 `off` 로 끈다.
 
 ## 설치
 

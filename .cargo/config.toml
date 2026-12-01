@@ -1,0 +1,3 @@
+# 테스트가 부르는 hlt-cli 가 실제 감사 로그에 쓰지 않게 한다(설치본에는 영향 없음).
+[env]
+SEOAN_AUDIT_LOG = "off"

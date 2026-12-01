@@ -22,6 +22,7 @@ use hlt_core::{
 };
 use serde::Serialize;
 
+mod audit;
 mod commands;
 
 const EXIT_OK: u8 = 0;
@@ -172,12 +173,16 @@ fn main() {
     hlt_core::sweep_stale_spools();
     let mut stdout = io::stdout().lock();
     let mut stderr = io::stderr().lock();
-    let exit_code = run(std::env::args().skip(1), &mut stdout, &mut stderr);
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let started = std::time::Instant::now();
+    let (exit_code, outcome) = run_recorded(argv.clone(), &mut stdout, &mut stderr);
+    audit::record(&argv, exit_code, &outcome, started.elapsed());
     std::process::exit(i32::from(exit_code));
 }
 
 /// 전역 플래그 `--allow-large`(어느 자리든): 풀면 1GiB 를 넘는 문서도 묻지 않고 연다. 환경변수 `SEOAN_ALLOW_LARGE=1` 은 기본값을 켠다.
-fn run<I, O, E>(args: I, stdout: &mut O, stderr: &mut E) -> u8
+/// 돌려주는 값 = 종료 코드 · 감사 로그에 적을 결과(stdout 봉투에서 읽은 것).
+fn run_recorded<I, O, E>(args: I, stdout: &mut O, stderr: &mut E) -> (u8, audit::Outcome)
 where
     I: IntoIterator<Item = String>,
     O: Write,
@@ -208,7 +213,7 @@ where
             bytes as f64 / 1_000_000_000.0
         );
     }
-    code
+    (code, audit::Outcome::from_stdout(&tee.seen))
 }
 
 /// stdout 을 그대로 흘리며 내용을 모아 둔다(오류 봉투를 다시 읽기 위해).
