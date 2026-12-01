@@ -10,7 +10,9 @@ description: >
 # seoan — 하네스용 서안 API
 
 모든 명령은 `hlt-cli <명령> …` 이고 stdout 에 **JSON 한 줄**(봉투)을 낸다.
-판정은 봉투로만 한다: `ok: true` 면 성공 · 아니면 `error.code`(`output_exists` · `revision_conflict` · `usage` …).
+판정은 봉투로만 한다: `ok: true` 면 성공 · 아니면 `error.code`(`output_exists` · `revision_conflict` …).
+인자가 틀리면 `error.phase` 가 `usage` 이고 `error.details.usage` 에 그 명령의 사용법이 온다. 명령 이름이 틀리면 `details.did_you_mean` 이 가까운 명령을 알려 준다.
+명령 목록 = `hlt-cli help` · 한 명령의 사용법과 요청(`--operations`) JSON 스키마 = `hlt-cli help <명령>`.
 종료 코드 0 = 성공 · 2 = 실패 · 64 = 인자 잘못.
 
 **규칙**
@@ -59,7 +61,7 @@ HLT 는 CP949 로 저장한다. CP949 밖 글자(`−` `é` NBSP …)는 대응�
    hlt-cli save-variable-as-new doc.HLT doc-2.HLT --operations ops.json
    ```
    글 길이가 같으면 `edit-plan` / `save-as-new` 도 된다. `skipped` 의 `reason: source_mismatch` = 문단 글이 바뀌었다 → ops.py 를 다시 돌려라. `hidden_controls_unsupported` = 표 · 그림이 든 문단이라 글로 못 고친다(표 칸은 `table-plan`).
-- 서식 · 표 · 문단모양: `format-plan`/`save-formats-as-new` · `table-plan`/`save-table-as-new` · `set-paragraph-shapes-as-new` (요청 형식 = 저장소 `contracts/*.schema.json`)
+- 서식 · 표 · 문단모양: `format-plan`/`save-formats-as-new` · `table-plan`/`save-table-as-new` · `set-paragraph-shapes-as-new` (요청 형식 = `hlt-cli help <명령>` 의 `request_schema`)
 - 식별번호 매기기: `hlt-cli number-paragraphs doc.HLT numbered.HLT`
 
 ### 5. 빈 명세서 · 의견서 새로 쓰기
@@ -94,6 +96,6 @@ hlt-cli check-claims doc.HLT --checker-dir <청구항 점검기 폴더>
 ```
 
 ## 한계
-- 표 삽입 · 칸 병합 · 그림 삽입은 아직 앱(서안 편집기)에서만 된다.
+- 그림 삽입은 아직 앱(서안 편집기)에서만 된다. 표 넣기 · 줄 · 칸 · 병합 · 분할은 `table-plan`/`save-table-as-new` 로 된다.
 - 빈 문단(글자 0)에 글 넣기는 아직 앱에서만 된다(`new-spec` 서식의 표제 아래 빈 문단 포함).
 - Word 내보내기는 줄 · 쪽을 Word 가 다시 흘린다(HLT 쪽과 같지 않다).

@@ -21,6 +21,7 @@ use crate::{
 const MAX_OPERATIONS: usize = 500;
 const MAX_RUNS: usize = 5_000;
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ParagraphAlign {
@@ -39,6 +40,7 @@ impl ParagraphAlign {
     }
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunStyleEdit {
@@ -47,6 +49,7 @@ pub struct RunStyleEdit {
     pub formats: Vec<CharacterFormat>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ParagraphFormatEdit {
@@ -56,10 +59,12 @@ pub struct ParagraphFormatEdit {
     pub runs: Vec<RunStyleEdit>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FormatEditRequest {
     #[serde(with = "crate::serde_u64::as_string")]
+    #[cfg_attr(feature = "schema", schemars(with = "String"))]
     pub expected_revision: u64,
     pub operations: Vec<ParagraphFormatEdit>,
 }

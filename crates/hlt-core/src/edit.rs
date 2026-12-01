@@ -19,6 +19,7 @@ use crate::{
 const MAX_OPERATIONS: usize = 500;
 const MAX_REPLACEMENT_UTF8_BYTES: usize = 4 * 1024 * 1024;
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ParagraphTextEdit {
@@ -27,10 +28,12 @@ pub struct ParagraphTextEdit {
     pub replacement: String,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExactTextEditRequest {
     #[serde(with = "crate::serde_u64::as_string")]
+    #[cfg_attr(feature = "schema", schemars(with = "String"))]
     pub expected_revision: u64,
     pub operations: Vec<ParagraphTextEdit>,
 }

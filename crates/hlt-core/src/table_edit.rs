@@ -21,6 +21,7 @@ pub const NEW_TABLE_TOTAL_WIDTH: u32 = 8_544;
 const MAX_ROWS: usize = 200;
 const MAX_COLUMNS: usize = 40;
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TableOperation {
@@ -118,6 +119,7 @@ pub struct TableEditPlan {
 }
 
 /// 요청 파일이 실어 나르는 연산 목록.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TableEditRequest {
     pub operations: Vec<TableOperation>,

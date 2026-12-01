@@ -22,6 +22,8 @@ use hlt_core::{
 };
 use serde::Serialize;
 
+mod commands;
+
 const EXIT_OK: u8 = 0;
 const EXIT_VERIFY_FAILED: u8 = 2;
 const EXIT_USAGE: u8 = 64;
@@ -251,166 +253,52 @@ where
     O: Write,
     E: Write,
 {
-    if args.first().is_some_and(|value| value == "version") && args.len() == 1 {
-        return run_version(stdout);
+    let name = args.first().map(String::as_str).unwrap_or_default();
+    if matches!(name, "help" | "--help" | "-h") {
+        return commands::run_help(args.get(1).map(String::as_str), stdout);
     }
+    let Some(def) = commands::find(name) else {
+        return commands::unknown(name, stdout);
+    };
     if args
-        .first()
-        .is_some_and(|value| value == "export-amendment")
+        .get(1)
+        .is_some_and(|arg| arg == "--help" || arg == "-h")
     {
-        return run_export_amendment(&args, stdout, stderr);
+        return commands::run_help(Some(name), stdout);
     }
-    if args.first().is_some_and(|value| value == "export-fin") {
-        return run_export_fin(&args, stdout, stderr);
-    }
-    if args
-        .first()
-        .is_some_and(|value| value == "validate-kipo-xml")
-    {
-        return run_validate_kipo_xml(&args, stdout);
-    }
-    if args.first().is_some_and(|value| value == "check-claims") {
-        return run_check_claims(&args, stdout);
-    }
-    if args.first().is_some_and(|value| value == "export-kipo-xml") {
-        return run_export_kipo_xml(&args, stdout, stderr);
-    }
-    if args.first().is_some_and(|value| value == "generate-hlt") {
-        return run_generate_hlt(&args, stdout);
-    }
-    if args.first().is_some_and(|value| value == "inspect-docx") {
-        return run_inspect_docx(&args, stdout, stderr);
-    }
-    if args
-        .first()
-        .is_some_and(|value| value == "inspect-kipo-xml")
-    {
-        return run_inspect_kipo_xml(&args, stdout, stderr);
-    }
-    if args.first().is_some_and(|value| value == "inspect-hml") {
-        return run_inspect_hml(&args, stdout, stderr);
-    }
-    if args.first().is_some_and(|value| value == "inspect") {
-        return run_inspect(&args, stdout, stderr);
-    }
-    if args.first().is_some_and(|value| value == "inspect-formats") {
-        return run_inspect_formats(&args, stdout);
-    }
-    if args
-        .first()
-        .is_some_and(|value| value == "inspect-cell-formats")
-    {
-        return run_inspect_cell_formats(&args, stdout);
-    }
-    if args
-        .first()
-        .is_some_and(|value| value == "new-from-template")
-    {
-        return run_new_from_template(&args, stdout);
-    }
-    if args.first().is_some_and(|value| value == "print-pdf") {
-        return run_print_pdf(&args, stdout);
-    }
-    if args.first().is_some_and(|value| value == "export-docx") {
-        return run_file_command(&args, stdout, |input, output| {
-            let bytes = hlt_core::EditorSession::open(input)?.docx()?;
-            std::fs::write(output, &bytes)
-                .map_err(|_| CoreError::new(ErrorCode::IoError, "write", false))?;
-            Ok(serde_json::json!({ "bytes": bytes.len() }))
-        });
-    }
-    if args.first().is_some_and(|value| value == "open-package") {
-        return run_file_command(&args, stdout, |input, output| {
-            let work = tempfile::tempdir()
-                .map_err(|_| CoreError::new(ErrorCode::IoError, "work", false))?;
-            let numbers = hlt_core::hlt_from_package(input, work.path(), output)?;
-            Ok(serde_json::json!({ "paragraph_numbers": numbers }))
-        });
-    }
-    if args.first().is_some_and(|value| value == "new-opinion") {
-        return run_new_opinion(&args, stdout);
-    }
-    if args.first().is_some_and(|value| value == "new-spec") {
-        return run_new_spec(&args, stdout);
-    }
-    if args
-        .first()
-        .is_some_and(|value| value == "set-paragraph-shapes-as-new")
-    {
-        return run_set_paragraph_shapes(&args, stdout);
-    }
-    if args.first().is_some_and(|value| value == "review-report") {
-        return run_review_report(&args, stdout);
-    }
-    if args.first().is_some_and(|value| value == "edit-as-new") {
-        return run_edit_as_new(&args, stdout);
-    }
-    if args
-        .first()
-        .is_some_and(|value| value == "number-paragraphs")
-    {
-        return run_number_paragraphs(&args, stdout);
-    }
-    if args.first().is_some_and(|value| value == "repack-as-new") {
-        return run_repack(&args, stdout);
-    }
-    if args.first().is_some_and(|value| value == "edit-plan") {
-        return run_edit_plan(&args, stdout);
-    }
-    if args.first().is_some_and(|value| value == "save-as-new") {
-        return run_edit_save(&args, stdout);
-    }
-    if args
-        .first()
-        .is_some_and(|value| value == "edit-plan-variable")
-    {
-        return run_variable_edit_plan(&args, stdout);
-    }
-    if args
-        .first()
-        .is_some_and(|value| value == "save-variable-as-new")
-    {
-        return run_variable_edit_save(&args, stdout);
-    }
-    if args.first().is_some_and(|value| value == "format-plan") {
-        return run_format_edit_plan(&args, stdout);
-    }
-    if args
-        .first()
-        .is_some_and(|value| value == "save-formats-as-new")
-    {
-        return run_format_edit_save(&args, stdout);
-    }
-    if args
-        .first()
-        .is_some_and(|value| value == "cell-format-plan")
-    {
-        return run_cell_format_edit_plan(&args, stdout);
-    }
-    if args
-        .first()
-        .is_some_and(|value| value == "save-cell-formats-as-new")
-    {
-        return run_cell_format_edit_save(&args, stdout);
-    }
-    if args.first().is_some_and(|value| value == "table-plan") {
-        return run_table_edit_plan(&args, stdout);
-    }
-    if args
-        .first()
-        .is_some_and(|value| value == "save-table-as-new")
-    {
-        return run_table_edit_save(&args, stdout);
-    }
-    let (input, human) = match args.as_slice() {
-        [command, input] if command == "verify" => (input, false),
-        [command, input, flag] if command == "verify" && flag == "--human" => (input, true),
-        _ => {
-            let error = CoreError::new(ErrorCode::VerificationFailed, "usage", false);
-            let envelope: CommandEnvelope<VerifyResult> = error_envelope("verify", error);
-            let _ = write_envelope(stdout, &envelope);
-            return EXIT_USAGE;
-        }
+    (def.run)(&args, stdout, stderr)
+}
+
+/// 사용법 오류 봉투(사용법 문장은 `error_envelope` 이 명령 표에서 붙인다).
+fn usage_error(command: &str, stdout: &mut impl Write) -> u8 {
+    let error = CoreError::new(ErrorCode::VerificationFailed, "usage", false);
+    let _ = write_envelope(stdout, &error_envelope::<serde_json::Value>(command, error));
+    EXIT_USAGE
+}
+
+fn run_export_docx(args: &[String], stdout: &mut impl Write) -> u8 {
+    run_file_command(args, stdout, |input, output| {
+        let bytes = hlt_core::EditorSession::open(input)?.docx()?;
+        std::fs::write(output, &bytes)
+            .map_err(|_| CoreError::new(ErrorCode::IoError, "write", false))?;
+        Ok(serde_json::json!({ "bytes": bytes.len() }))
+    })
+}
+
+fn run_open_package(args: &[String], stdout: &mut impl Write) -> u8 {
+    run_file_command(args, stdout, |input, output| {
+        let work =
+            tempfile::tempdir().map_err(|_| CoreError::new(ErrorCode::IoError, "work", false))?;
+        let numbers = hlt_core::hlt_from_package(input, work.path(), output)?;
+        Ok(serde_json::json!({ "paragraph_numbers": numbers }))
+    })
+}
+
+fn run_verify<O: Write, E: Write>(args: &[String], stdout: &mut O, stderr: &mut E) -> u8 {
+    let (input, human) = match args {
+        [_, input] => (input, false),
+        [_, input, flag] if flag == "--human" => (input, true),
+        _ => return usage_error("verify", stdout),
     };
 
     match verify_path(Path::new(input), VerifyOptions::default()) {
@@ -1539,12 +1427,12 @@ fn run_number_paragraphs(args: &[String], stdout: &mut impl Write) -> u8 {
     EXIT_OK
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, schemars::JsonSchema)]
 struct ParagraphShapeRequest {
     operations: Vec<ParagraphShapeOperation>,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, schemars::JsonSchema)]
 struct ParagraphShapeOperation {
     paragraph_id: String,
     align: String,
@@ -1642,13 +1530,13 @@ fn run_review_report(args: &[String], stdout: &mut impl Write) -> u8 {
     EXIT_OK
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, schemars::JsonSchema)]
 struct EditRequest {
     operations: Vec<EditOperation>,
 }
 
 /// 편집기 고침 한 가지: 문단 글(`\n` = 줄 나누기 · 청구항 줄 수가 바뀌는 보정) · 앞 문단에 붙이기(줄 줄이기) · 그림 바꾸기(도면 보정).
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(untagged)]
 enum EditOperation {
     Text {
@@ -2412,7 +2300,10 @@ struct VersionResult {
     dirty: bool,
 }
 
-fn run_version(stdout: &mut impl Write) -> u8 {
+fn run_version(args: &[String], stdout: &mut impl Write) -> u8 {
+    if args.len() != 1 {
+        return usage_error("version", stdout);
+    }
     let result = VersionResult {
         package_version: env!("CARGO_PKG_VERSION"),
         git_tag: env!("HLT_GIT_TAG"),
@@ -2437,7 +2328,16 @@ fn success_envelope<T>(command: &str, result: T) -> CommandEnvelope<T> {
     }
 }
 
-fn error_envelope<T>(command: &str, error: CoreError) -> CommandEnvelope<T> {
+fn error_envelope<T>(command: &str, mut error: CoreError) -> CommandEnvelope<T> {
+    // 사용법 오류는 어디서 났든 그 명령의 사용법 한 줄을 싣는다(명령 표가 원천).
+    if error.phase == "usage"
+        && let Some(def) = commands::find(command)
+    {
+        error
+            .details
+            .entry("usage".into())
+            .or_insert_with(|| format!("hlt-cli {}", def.usage));
+    }
     CommandEnvelope {
         contract_version: CONTRACT_VERSION,
         request_id: uuid::Uuid::new_v4().to_string(),
@@ -2497,11 +2397,7 @@ struct KipoXmlExportResult {
 }
 
 fn export_kipo_xml_usage<O: Write>(stdout: &mut O) -> u8 {
-    let _ = writeln!(
-        stdout,
-        "usage: hlt-cli export-kipo-xml <input.HLT> <absent-output.xml> [--document-id <id>] [--keaps-version <v>] [--image-stem <stem>] [--page-count <n>] [--schema-dir <Epasl/INCLUDE/Schema>]"
-    );
-    EXIT_USAGE
+    usage_error("export-kipo-xml", stdout)
 }
 
 fn run_export_kipo_xml<O: Write, E: Write>(args: &[String], stdout: &mut O, _stderr: &mut E) -> u8 {
@@ -2692,11 +2588,7 @@ struct SchemaValidationResult {
 }
 
 fn validate_kipo_xml_usage<O: Write>(stdout: &mut O) -> u8 {
-    let _ = writeln!(
-        stdout,
-        "usage: hlt-cli validate-kipo-xml <input.xml|input.hlz|input.fin> --schema-dir <Epasl/INCLUDE/Schema>"
-    );
-    EXIT_USAGE
+    usage_error("validate-kipo-xml", stdout)
 }
 
 /// KIPO 스키마 검증(통특기 제출파일 생성의 「XML 파일 검증」). 통과하지 않으면 결과를 실은 채 종료 코드로 알린다.
@@ -2763,11 +2655,7 @@ struct ClaimCheckResult {
 }
 
 fn check_claims_usage<O: Write>(stdout: &mut O) -> u8 {
-    let _ = writeln!(
-        stdout,
-        "usage: hlt-cli check-claims <input.HLT|input.xml> --checker-dir <claim checker dir>"
-    );
-    EXIT_USAGE
+    usage_error("check-claims", stdout)
 }
 
 /// 청구항 오류점검(특허로 점검 페이지 JS). 판정이 나면 오류가 있어도 0 — 페이지처럼 알려 주기만 한다.
@@ -2857,11 +2745,7 @@ fn write_output(path: &Path, bytes: &[u8], overwrite: bool) -> std::io::Result<(
 }
 
 fn export_fin_usage<O: Write>(stdout: &mut O) -> u8 {
-    let _ = writeln!(
-        stdout,
-        "usage: hlt-cli export-fin <input.HLT> <absent-output.fin> --hlz-name <name.hlz> --app-date <YYYY-MM-DD> --app-time <stamp> [--image-time <YYYY:MM:DD HH:MM:SS>] [--schema-dir <Epasl/INCLUDE/Schema>] [--document-id <id>] [--page-count <n>] [--amendment <name.dta>=<amendment.xml>=<YYYY-MM-DD>]... [--allow-missing-heading <표제>=<사유>]... [--overwrite]"
-    );
-    EXIT_USAGE
+    usage_error("export-fin", stdout)
 }
 
 fn run_export_fin<O: Write, E: Write>(args: &[String], stdout: &mut O, _stderr: &mut E) -> u8 {
@@ -3008,11 +2892,7 @@ struct AmendmentExportResult {
 }
 
 fn export_amendment_usage<O: Write>(stdout: &mut O) -> u8 {
-    let _ = writeln!(
-        stdout,
-        "usage: hlt-cli export-amendment <before.HLT> <after.HLT> <absent-output.dta> [--document-id <id>] [--dta-version <v>] [--keaps-version <v>] [--en-title <text>] [--image-time <YYYY:MM:DD HH:MM:SS>] [--overwrite]\n       hlt-cli export-amendment <final.fin> <after.HLT> <absent-output.fin> --dta-name <name.dta> --date <YYYY-MM-DD> [--overwrite]   (보정서생성: 새 .fin · --overwrite 면 final.fin 자리도 된다)"
-    );
-    EXIT_USAGE
+    usage_error("export-amendment", stdout)
 }
 
 fn run_export_amendment<O: Write, E: Write>(
