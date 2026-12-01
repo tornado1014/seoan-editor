@@ -6,7 +6,7 @@ license = "MIT"
 
 [dependencies]
 hayro = { version = "0.9", default-features = false }
-hlt-core = { path = "../hlt-core", features = ["pdf", "schema"] }
+hlt-core = { path = "../hlt-core", features = ["pdf", "pdf-read", "schema"] }
 # 요청(--operations) JSON 스키마를 읽는 자료형에서 만든다(`hlt-cli help <명령>`).
 schemars = "1"
 # 쪽 그림(PNG) 저장 · 모아 보기 — hlt-core 가 이미 쓰는 판.

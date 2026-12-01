@@ -1390,6 +1390,98 @@ fn run_print_pdf(args: &[String], stdout: &mut impl Write) -> u8 {
     finish_value("print-pdf", result, stdout)
 }
 
+/// 수 대조: `check-numbers <in.HLT> <원문 .docx|.pdf|XLIFF>` — 원문과 짝지은 문장(짝이 문단뿐이면 문단)마다 수를 견준다.
+/// 짝이 없는 문단은 보지 않는다. 대조한 범위는 `pairs` 다(0 이면 본 것이 없다 — 경고를 단다).
+fn run_check_numbers(args: &[String], stdout: &mut impl Write) -> u8 {
+    const COMMAND: &str = "check-numbers";
+    let [_, input, source] = args else {
+        return usage_error(COMMAND, stdout);
+    };
+    let result = (|| -> Result<(serde_json::Value, Vec<String>), CoreError> {
+        let source = Path::new(source);
+        let extension = source
+            .extension()
+            .map(|extension| extension.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let target = hlt_core::EditorSession::open(Path::new(input))?.paragraphs();
+        let (kind, alignment) = match extension.as_str() {
+            "xlf" | "xliff" | "txlf" | "mxliff" => (
+                "xliff",
+                hlt_core::align_xliff(&target, &hlt_core::read_xliff(source)?, &[]),
+            ),
+            "docx" => (
+                "docx",
+                hlt_core::align_inferred(&target, &hlt_core::docx_paragraph_texts(source)?, &[]),
+            ),
+            "pdf" => (
+                "pdf",
+                hlt_core::align_inferred(&target, &hlt_core::pdf_text(source)?.paragraphs, &[]),
+            ),
+            _ => {
+                return Err(CoreError::new(
+                    ErrorCode::UnsupportedFormat,
+                    "source_kind",
+                    false,
+                ));
+            }
+        };
+        let mismatches = hlt_core::number_mismatches(&alignment, &target);
+        let sentence_pairs = alignment
+            .pairs
+            .iter()
+            .filter(|pair| pair.grade == hlt_core::Grade::Sentence)
+            .count();
+        // 대조하지 못한 문단(글은 있는데 짝이 없다) — 어긋남 0 을 「다 봤다」로 읽지 않게 같이 낸다.
+        let paired: std::collections::BTreeSet<&str> = alignment
+            .pairs
+            .iter()
+            .map(|pair| pair.target_id.as_str())
+            .collect();
+        let with_text: Vec<&str> = alignment
+            .target_sentences
+            .iter()
+            .filter(|(_, ranges)| !ranges.is_empty())
+            .map(|(id, _)| id.as_str())
+            .collect();
+        let unpaired: Vec<&str> = with_text
+            .iter()
+            .filter(|id| !paired.contains(**id))
+            .copied()
+            .collect();
+        let warnings = if alignment.pairs.is_empty() {
+            vec![
+                "짝지은 문장이 없어 대조한 것이 없습니다(원문이 이 문서의 것인지 확인하세요)."
+                    .to_string(),
+            ]
+        } else {
+            Vec::new()
+        };
+        Ok((
+            serde_json::json!({
+                "source_kind": kind,
+                "pairs": alignment.pairs.len(),
+                "sentence_pairs": sentence_pairs,
+                "paragraph_pairs": alignment.pairs.len() - sentence_pairs,
+                "target_paragraphs": with_text.len(),
+                "unpaired": unpaired,
+                "mismatches": mismatches,
+            }),
+            warnings,
+        ))
+    })();
+    match result {
+        Ok((result, warnings)) => {
+            let mut envelope = success_envelope(COMMAND, result);
+            envelope.warnings = warnings;
+            if write_envelope(stdout, &envelope).is_err() {
+                return EXIT_VERIFY_FAILED;
+            }
+            EXIT_OK
+        }
+        Err(error) => finish_value(COMMAND, Err(error), stdout),
+    }
+}
+
 /// 문서를 조판해 PDF 바이트로(`print-pdf` · `render` 가 같이 쓴다). 돌려주는 값 = 쪽 수 · PDF.
 fn pdf_of(
     input: &str,

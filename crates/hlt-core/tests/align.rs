@@ -848,3 +848,144 @@ fn a_claim_number_pair_crossing_a_pin_is_not_made() {
     assert!(!got.iter().any(|(id, _)| *id == "c1"), "{got:?}");
     assert!(got.contains(&("p1", 3)), "{got:?}");
 }
+
+// ── 수 대조(원문에 없는 수 · 번역에 빠진 수) ──
+
+use hlt_core::{Alignment, NumberMismatch, Pair, SourcePara, number_mismatches};
+
+/// 문단 하나씩을 문단 짝으로 묶은 정렬(수 대조만 재려고 손으로 짠다).
+fn paired(pairs: &[(&str, &str)]) -> (Vec<EditorParagraph>, Alignment) {
+    let target: Vec<EditorParagraph> = pairs
+        .iter()
+        .enumerate()
+        .map(|(index, (ko, _))| para(&format!("paragraph:{index}"), ko, None))
+        .collect();
+    let alignment = Alignment {
+        source: pairs
+            .iter()
+            .map(|(_, en)| SourcePara {
+                key: None,
+                text: en.to_string(),
+                sentences: vec![(0, en.chars().count() as u32)],
+            })
+            .collect(),
+        target_sentences: target
+            .iter()
+            .map(|p| (p.id.clone(), vec![(0, p.text.chars().count() as u32)]))
+            .collect(),
+        pairs: (0..pairs.len())
+            .map(|index| Pair {
+                target_id: format!("paragraph:{index}"),
+                target_sentence: None,
+                source_paragraph: index as u32,
+                source_sentence: None,
+                grade: Grade::Paragraph,
+            })
+            .collect(),
+        dropped_pins: Vec::new(),
+    };
+    (target, alignment)
+}
+
+fn mismatches(pairs: &[(&str, &str)]) -> Vec<NumberMismatch> {
+    let (target, alignment) = paired(pairs);
+    number_mismatches(&alignment, &target)
+}
+
+#[test]
+fn equal_numbers_in_any_order_are_not_reported() {
+    assert!(
+        mismatches(&[
+            (
+                "두께는 0.5 mm이고 길이는 120 mm이다.",
+                "The length is 120 mm and the thickness is 0.5 mm."
+            ),
+            (
+                "도 12를 참조하면 장치(100)는 5,000,000개의 셀을 갖는다.",
+                "Referring to FIG. 12, the device 100 has 5000000 cells."
+            ),
+            // 한 자리 수는 보지 않는다(국문 「제1」 · 영문 「first」).
+            (
+                "제1 전극과 제2 전극",
+                "a first electrode and a second electrode"
+            ),
+            // 원문 문단 앞 식별번호는 번역 문단의 글이 아니다.
+            (
+                "온도는 250도이다.",
+                "[0012] The temperature is 250 degrees."
+            ),
+        ])
+        .is_empty()
+    );
+}
+
+#[test]
+fn a_number_on_one_side_only_is_reported_with_its_side() {
+    let found = mismatches(&[
+        ("온도는 250도이다.", "The temperature is 250 degrees."),
+        (
+            "압력은 35 kPa이고 시간은 90분이다.",
+            "The pressure is 53 kPa.",
+        ),
+        ("농도는 12%이다.", "The concentration is 12% and 12% again."),
+    ]);
+    assert_eq!(found.len(), 2);
+    assert_eq!(found[0].target_id, "paragraph:1");
+    assert_eq!(found[0].source_paragraph, 1);
+    assert_eq!(found[0].only_in_target, ["35", "90"]);
+    assert_eq!(found[0].only_in_source, ["53"]);
+    // 같은 수라도 개수가 다르면 남는 만큼 알린다.
+    assert_eq!(found[1].target_id, "paragraph:2");
+    assert!(found[1].only_in_target.is_empty());
+    assert_eq!(found[1].only_in_source, ["12"]);
+}
+
+#[test]
+fn sentence_pairs_compare_the_sentence_not_the_paragraph() {
+    let ko = "두께는 25 mm이다. 폭은 40 mm이다.";
+    let en = "The thickness is 25 mm. The width is 44 mm.";
+    let target = vec![para("paragraph:0", ko, None)];
+    let alignment = Alignment {
+        source: vec![SourcePara {
+            key: None,
+            text: en.into(),
+            sentences: sentences(en, Lang::En, false),
+        }],
+        target_sentences: vec![("paragraph:0".into(), sentences(ko, Lang::Ko, false))],
+        pairs: (0..2)
+            .map(|index| Pair {
+                target_id: "paragraph:0".into(),
+                target_sentence: Some(index),
+                source_paragraph: 0,
+                source_sentence: Some(index),
+                grade: Grade::Sentence,
+            })
+            .collect(),
+        dropped_pins: Vec::new(),
+    };
+    let found = number_mismatches(&alignment, &target);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].target_sentence, Some(1));
+    assert_eq!(found[0].only_in_target, ["40"]);
+    assert_eq!(found[0].only_in_source, ["44"]);
+}
+
+#[test]
+fn inferred_alignment_feeds_the_number_check() {
+    // 이음매: 추정 정렬이 낸 짝을 그대로 수 대조에 넣는다(식별번호 닻).
+    let target = vec![
+        para("paragraph:0", "기판의 두께는 150 μm이다.", Some("0001")),
+        para("paragraph:1", "전극의 폭은 30 μm이다.", Some("0002")),
+    ];
+    let source = strings(&[
+        "[0001] The substrate has a thickness of 150 μm.",
+        "[0002] The electrode has a width of 300 μm.",
+    ]);
+    let alignment = align_inferred(&target, &source, &[]);
+    assert_eq!(alignment.pairs.len(), 2, "짝이 없으면 대조도 없다");
+    let found = number_mismatches(&alignment, &target);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].target_id, "paragraph:1");
+    assert_eq!(found[0].only_in_target, ["30"]);
+    assert_eq!(found[0].only_in_source, ["300"]);
+}

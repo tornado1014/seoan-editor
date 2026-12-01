@@ -97,6 +97,15 @@ hlt-cli validate-kipo-xml doc.fin --schema-dir <Epasl/INCLUDE/Schema>
 hlt-cli check-claims doc.HLT --checker-dir <청구항 점검기 폴더>
 ```
 
+### 8. 번역 수 대조
+```bash
+hlt-cli check-numbers doc.HLT source.docx     # 원문 = .docx · .pdf · XLIFF(.xlf · .xliff · .txlf · .mxliff)
+```
+원문과 짝지은 문장(짝이 문단뿐이면 문단)마다 수를 견준다. `mismatches[]` 의 `only_in_target` = 번역문에만 있는 수 · `only_in_source` = 원문에만 있는 수.
+- 대조한 범위는 `pairs` 다. 짝이 없는 문단은 보지 않는다 — `unpaired` 가 그 문단 id 다(`pairs` 가 0 이면 본 것이 없다 · `warnings`).
+- 원문이 Word · PDF 면 어긋남은 문단 단위로 온다. 수가 어긋난 문단이 짝 없이 남을 수도 있으니 `unpaired` 는 눈으로 본다. XLIFF 는 문장 단위다.
+- 두 자리 이상만 본다(「제1」 대 first). 단위는 견주지 않는다. 글로 쓴 수(「10만」 대 100,000)는 어긋난 것으로 나온다 — 사람이 가른다.
+
 ## 한계
 - 그림 삽입은 아직 앱(서안 편집기)에서만 된다. 표 넣기 · 줄 · 칸 · 병합 · 분할은 `table-plan`/`save-table-as-new` 로 된다.
 - 빈 문단(글자 0)에 글 넣기는 아직 앱에서만 된다(`new-spec` 서식의 표제 아래 빈 문단 포함).

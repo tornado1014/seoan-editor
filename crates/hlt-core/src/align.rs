@@ -798,6 +798,86 @@ fn numbers(text: &str) -> Vec<String> {
     out
 }
 
+/// 짝 하나에서 어긋난 수. 한쪽에만 있는 수를 그 쪽 글의 차례대로 싣는다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NumberMismatch {
+    pub target_id: String,
+    pub target_sentence: Option<u32>,
+    pub source_paragraph: u32,
+    pub source_sentence: Option<u32>,
+    /// 번역문에만 있는 수(원문에 없는 수).
+    pub only_in_target: Vec<String>,
+    /// 원문에만 있는 수(번역에 빠진 수).
+    pub only_in_source: Vec<String>,
+}
+
+/// 짝마다 양쪽 글의 수를 견준다 — 차례는 보지 않고 개수만(국문과 영문은 어순이 다르다).
+/// 수는 `evidence` 와 같다: 두 자리 이상 · `0.5` 와 `5,000` 은 한 덩이 · 한 자리 수는 뺀다.
+/// 짝이 없는 문단은 보지 않는다 — 대조한 범위는 `alignment.pairs` 가 전부다.
+/// ⚠ 추정 정렬(워드 · PDF)은 수가 같을 때만 문장으로 가르므로 어긋남은 문단 짝으로 온다. 닻 사이 문단 수가 달라
+/// 수 열이 같은 문단끼리만 짝지은 구간에서는 수가 어긋난 문단이 짝 없이 남는다 — 부르는 쪽이 짝 없는 문단을 같이 보여야 한다.
+// ponytail: 단위는 견주지 않고, 글로 쓴 수(「10만」 대 `100,000` · 「열」 대 `10`)는 어긋난 것으로 나온다.
+// 오탐이 거슬리면 수 낱말 표를 붙인다.
+pub fn number_mismatches(alignment: &Alignment, target: &[EditorParagraph]) -> Vec<NumberMismatch> {
+    let texts: HashMap<&str, &str> = target
+        .iter()
+        .map(|p| (p.id.as_str(), p.text.as_str()))
+        .collect();
+    let ranges: HashMap<&str, &[(u32, u32)]> = alignment
+        .target_sentences
+        .iter()
+        .map(|(id, ranges)| (id.as_str(), ranges.as_slice()))
+        .collect();
+    let part = |text: &str, ranges: &[(u32, u32)], sentence: Option<u32>| match sentence {
+        Some(index) => ranges.get(index as usize).map(|range| slice(text, *range)),
+        None => Some(text.to_string()),
+    };
+    alignment
+        .pairs
+        .iter()
+        .filter_map(|pair| {
+            let id = pair.target_id.as_str();
+            let ko = part(
+                texts.get(id)?,
+                ranges.get(id).copied().unwrap_or_default(),
+                pair.target_sentence,
+            )?;
+            let source = alignment.source.get(pair.source_paragraph as usize)?;
+            let en = part(&source.text, &source.sentences, pair.source_sentence)?;
+            let ours = evidence(&ko);
+            let theirs = evidence(strip_number_prefix(&en));
+            let only_in_target = left_over(&ours, &theirs);
+            let only_in_source = left_over(&theirs, &ours);
+            (!only_in_target.is_empty() || !only_in_source.is_empty()).then(|| NumberMismatch {
+                target_id: pair.target_id.clone(),
+                target_sentence: pair.target_sentence,
+                source_paragraph: pair.source_paragraph,
+                source_sentence: pair.source_sentence,
+                only_in_target,
+                only_in_source,
+            })
+        })
+        .collect()
+}
+
+/// `mine` 에서 `other` 에 있는 만큼을 뺀 나머지(개수까지 — 같은 수가 두 번이면 두 번 있어야 한다).
+fn left_over(mine: &[String], other: &[String]) -> Vec<String> {
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for token in other {
+        *counts.entry(token).or_default() += 1;
+    }
+    mine.iter()
+        .filter(|token| match counts.get_mut(token.as_str()) {
+            Some(count) if *count > 0 => {
+                *count -= 1;
+                false
+            }
+            _ => true,
+        })
+        .cloned()
+        .collect()
+}
+
 const HEADINGS: u8 = 10;
 
 /// 표제 닻 표: 국문 ↔ 영문(소문자 · 끝 콜론 무시).

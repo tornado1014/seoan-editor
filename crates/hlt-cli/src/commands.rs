@@ -278,6 +278,13 @@ pub(crate) const COMMANDS: &[CommandDef] = &[
         request_schema: None,
     },
     CommandDef {
+        name: "check-numbers",
+        usage: "check-numbers <in.HLT> <source.docx|source.pdf|source.xlf|.xliff|.txlf|.mxliff>",
+        summary: "원문과 짝지은 문장마다 수를 견준다(번역문에만 있는 수 · 원문에만 있는 수 · 두 자리 이상)",
+        run: out!(crate::run_check_numbers),
+        request_schema: None,
+    },
+    CommandDef {
         name: "validate-kipo-xml",
         usage: "validate-kipo-xml <in.xml|in.hlz|in.fin> --schema-dir <Epasl/INCLUDE/Schema>",
         summary: "KIPO XSD 검증",

@@ -65,7 +65,10 @@ mod write;
 mod xliff;
 mod zip_limits;
 
-pub use align::{Alignment, Grade, Lang, Pair, Pin, SourcePara, align_inferred, sentences};
+pub use align::{
+    Alignment, Grade, Lang, NumberMismatch, Pair, Pin, SourcePara, align_inferred,
+    number_mismatches, sentences,
+};
 pub use xliff::{Segment, align_xliff, read_xliff};
 pub use amend_marks::{
     AmendRow, AmendmentMarks, BasisHit, CitationIssue, CitationKind, ClaimBasis, FigureSignatures,
