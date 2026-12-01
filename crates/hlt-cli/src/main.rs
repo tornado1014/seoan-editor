@@ -24,6 +24,7 @@ use serde::Serialize;
 
 mod audit;
 mod commands;
+mod render;
 
 const EXIT_OK: u8 = 0;
 const EXIT_VERIFY_FAILED: u8 = 2;
@@ -1381,31 +1382,34 @@ fn run_print_pdf(args: &[String], stdout: &mut impl Write) -> u8 {
         if Path::new(output).exists() {
             return Err(CoreError::new(ErrorCode::OutputExists, "output", false));
         }
-        let document = hlt_core::inspect_path(
-            Path::new(input),
-            hlt_core::InspectOptions {
-                include_image_payloads: true,
-                ..hlt_core::InspectOptions::default()
-            },
-        )?;
-        let (_, inflated) = hlt_core::inflate_hlt(Path::new(input))?;
-        let plan = hlt_core::page_plan(&document, &inflated, options);
-        let font =
-            std::fs::read(&font).map_err(|_| CoreError::new(ErrorCode::IoError, "font", false))?;
-        let pdf = hlt_core::write_pdf(&plan, &document.image_payloads, font, index)?;
+        let (pages, pdf) = pdf_of(input, &font, index, options)?;
         std::fs::write(output, &pdf)
             .map_err(|_| CoreError::new(ErrorCode::IoError, "write", false))?;
-        Ok(serde_json::json!({ "pages": plan.pages.len(), "bytes": pdf.len() }))
+        Ok(serde_json::json!({ "pages": pages, "bytes": pdf.len() }))
     })();
-    let failed = result.is_err();
-    let envelope = match result {
-        Ok(result) => success_envelope("print-pdf", result),
-        Err(error) => error_envelope("print-pdf", error),
-    };
-    if write_envelope(stdout, &envelope).is_err() || failed {
-        return EXIT_VERIFY_FAILED;
-    }
-    EXIT_OK
+    finish_value("print-pdf", result, stdout)
+}
+
+/// 문서를 조판해 PDF 바이트로(`print-pdf` · `render` 가 같이 쓴다). 돌려주는 값 = 쪽 수 · PDF.
+fn pdf_of(
+    input: &str,
+    font: &str,
+    font_index: u32,
+    options: hlt_core::PrintOptions,
+) -> Result<(usize, Vec<u8>), CoreError> {
+    let document = hlt_core::inspect_path(
+        Path::new(input),
+        hlt_core::InspectOptions {
+            include_image_payloads: true,
+            ..hlt_core::InspectOptions::default()
+        },
+    )?;
+    let (_, inflated) = hlt_core::inflate_hlt(Path::new(input))?;
+    let plan = hlt_core::page_plan(&document, &inflated, options);
+    let font =
+        std::fs::read(font).map_err(|_| CoreError::new(ErrorCode::IoError, "font", false))?;
+    let pdf = hlt_core::write_pdf(&plan, &document.image_payloads, font, font_index)?;
+    Ok((plan.pages.len(), pdf))
 }
 
 /// 문단번호 넣기: 본문 문단에 식별번호를 1부터 매긴 새 파일.

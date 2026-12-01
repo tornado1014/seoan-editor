@@ -271,6 +271,13 @@ pub(crate) const COMMANDS: &[CommandDef] = &[
         request_schema: None,
     },
     CommandDef {
+        name: "render",
+        usage: "render <in.HLT> <absent-out-dir> --font <ttf|ttc> [--font-index <n>] [--page <n>] [--scale <0.25..8>] [--grid] [--cols <1..20>]",
+        summary: "쪽마다 PNG 로(인쇄 PDF 와 같은 그림 · 기본 배율 2 · --grid 는 모든 쪽을 한 장에)",
+        run: out!(crate::render::run_render),
+        request_schema: None,
+    },
+    CommandDef {
         name: "validate-kipo-xml",
         usage: "validate-kipo-xml <in.xml|in.hlz|in.fin> --schema-dir <Epasl/INCLUDE/Schema>",
         summary: "KIPO XSD 검증",

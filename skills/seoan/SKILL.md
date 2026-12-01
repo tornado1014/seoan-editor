@@ -91,6 +91,7 @@ hlt-cli export-amendment before.HLT amended.HLT amend.dta                       
 ### 7. 인쇄 · 제출 XML
 ```bash
 hlt-cli print-pdf doc.HLT doc.pdf --font <바탕 .ttc/.ttf> [--font-index 1]
+hlt-cli render doc.HLT shots --font <바탕 .ttc/.ttf> [--font-index 1] [--page 3] [--grid]   # 쪽마다 PNG(인쇄 PDF 와 같은 그림) — 고친 결과를 눈으로 본다
 hlt-cli export-kipo-xml doc.HLT doc.xml
 hlt-cli validate-kipo-xml doc.fin --schema-dir <Epasl/INCLUDE/Schema>
 hlt-cli check-claims doc.HLT --checker-dir <청구항 점검기 폴더>

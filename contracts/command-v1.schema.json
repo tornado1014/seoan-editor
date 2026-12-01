@@ -58,6 +58,7 @@
         "export-fin",
         "export-amendment",
         "print-pdf",
+        "render",
         "validate-kipo-xml",
         "check-claims",
         "help"
