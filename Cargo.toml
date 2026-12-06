@@ -6,3 +6,7 @@ members = ["crates/hlt-core", "crates/hlt-cli", "apps/hlt-desktop/src-tauri"]
 # 표 전수 훑기 한 번이 10초씩 걸린다. 우리 크레이트는 디버그로 두고 의존성만 최적화한다.
 [profile.dev.package."*"]
 opt-level = 2
+
+# 디버그 정보는 줄 번호만 남긴다(패닉 위치는 그대로). 전체 정보는 target/ 을 수십 GB 로 키웠다.
+[profile.dev]
+debug = "line-tables-only"
