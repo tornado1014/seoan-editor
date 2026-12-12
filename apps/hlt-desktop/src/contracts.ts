@@ -203,7 +203,7 @@ export const editorReplaceText = (paragraphId: string, text: string) =>
 /** 강제 쪽나눔(⌘/Ctrl+Enter): 글에 `\n` 하나 — 그 뒤 조각이 새 쪽에서 시작한다. */
 export const editorReplaceTextPageBreak = (paragraphId: string, text: string) =>
   invoke<EditorViewDto>('editor_replace_text_page_break', { paragraphId, text });
-export type Alignment = 'justified' | 'center' | 'left';
+export type Alignment = 'justified' | 'center' | 'right' | 'left';
 export const editorSetAlignment = (paragraphId: string, align: Alignment) =>
   invoke<EditorViewDto>('editor_set_alignment', { paragraphId, align });
 /** 본문 첫 줄 들여쓰기 값(실물 본문 문단 = 800 · 통특기 단추는 799 를 쓴다 — 화면 차이 없음). */

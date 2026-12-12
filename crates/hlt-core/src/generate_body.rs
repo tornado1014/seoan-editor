@@ -669,11 +669,7 @@ pub(crate) const PCT_SHAPE_MAP: &[(i32, u32, u32, u32)] = &[
 
 fn shape_index(dialect: GenerationDialect, indent: i32, align: &str, lspace: u32) -> u32 {
     let indent = ((indent as f64) * 0.8).round() as i32;
-    let align = match align {
-        "center" => 1,
-        "left" => 1024,
-        _ => 2048,
-    };
+    let align = crate::generate::align_code(align);
     let (shapes, fallback): (&[(i32, u32, u32, u32)], u32) = match dialect {
         GenerationDialect::PatentSpecificationKo => (DOMESTIC_SHAPE_MAP, 2),
         GenerationDialect::PctPatent => (PCT_SHAPE_MAP, 4),
@@ -739,11 +735,7 @@ fn table_cell_shape_index(dialect: GenerationDialect, indent: i32, align: &str) 
         GenerationDialect::PatentSpecificationKo => DOMESTIC_TABLE_SHAPE_MAP,
         GenerationDialect::PctPatent => PCT_TABLE_SHAPE_MAP,
     };
-    let wanted = match align {
-        "center" => 1,
-        "left" => 1024,
-        _ => 2048,
-    };
+    let wanted = crate::generate::align_code(align);
     if let Some((_, _, _, index)) = table_map.iter().find(|(_, a, _, _)| *a == wanted) {
         return *index;
     }

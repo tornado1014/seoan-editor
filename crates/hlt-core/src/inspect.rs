@@ -936,6 +936,7 @@ fn parse_shapes(
             align: match align & 0xFFF {
                 0 => "default",
                 1 => "center",
+                2 => "right",
                 1024 => "left",
                 2048 => "justified",
                 _ => "unknown",

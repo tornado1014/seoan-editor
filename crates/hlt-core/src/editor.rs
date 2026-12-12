@@ -605,7 +605,7 @@ impl EditorSession {
     ) -> Result<(), CoreError> {
         if shapes
             .iter()
-            .any(|(_, align, _)| !matches!(align.as_str(), "center" | "left" | "justified"))
+            .any(|(_, align, _)| !matches!(align.as_str(), "center" | "right" | "left" | "justified"))
         {
             return Err(editor_error("align"));
         }
@@ -629,11 +629,11 @@ impl EditorSession {
         })
     }
 
-    /// 문단 정렬 하나만 바꾼다(편집기 정렬 단추). 가운데는 들여쓰기 0 — 통특기 가운데 정렬은 들여쓰기 뒤 남는
+    /// 문단 정렬 하나만 바꾼다(편집기 정렬 단추). 가운데 · 오른쪽은 들여쓰기 0 — 통특기 가운데 정렬은 들여쓰기 뒤 남는
     /// 폭의 반을 밀어 정가운데에서 벗어난다. 왼쪽 · 양쪽은 들여쓰기를 그대로 둔다.
     /// ponytail: 가운데 → 양쪽으로 돌아와도 들여쓰기는 0 으로 남는다(원래 값을 기억하지 않는다).
     pub fn set_alignment(&mut self, paragraph_id: &str, align: &str) -> Result<(), CoreError> {
-        if !matches!(align, "center" | "left" | "justified") {
+        if !matches!(align, "center" | "right" | "left" | "justified") {
             return Err(editor_error("align"));
         }
         self.edit_model(|model| {
@@ -645,7 +645,7 @@ impl EditorSession {
             if paragraph.table_id.is_some() {
                 return Err(editor_error("table_paragraph"));
             }
-            if align == "center" && paragraph.indent_raw != 0 {
+            if matches!(align, "center" | "right") && paragraph.indent_raw != 0 {
                 paragraph.indent_raw = 0;
                 paragraph.source_line_bytes.clear();
             }

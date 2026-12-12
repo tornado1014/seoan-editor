@@ -27,6 +27,7 @@ const MAX_RUNS: usize = 5_000;
 pub enum ParagraphAlign {
     Left,
     Center,
+    Right,
     Justified,
 }
 
@@ -35,6 +36,7 @@ impl ParagraphAlign {
         match self {
             Self::Left => "left",
             Self::Center => "center",
+            Self::Right => "right",
             Self::Justified => "justified",
         }
     }

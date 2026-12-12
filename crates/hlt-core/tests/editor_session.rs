@@ -4,25 +4,30 @@ use hlt_core::EditorSession;
 
 /// 새 의견서 정렬 단추: 의견서 틀은 양쪽 정렬 모양뿐이라 가운데 · 왼쪽이 양쪽으로 떨어졌다 → 정렬만 바꾼 모양을 덧붙인다.
 #[test]
-fn aligns_new_opinion_paragraphs_center_and_left() {
+fn aligns_new_opinion_paragraphs_center_left_and_right() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("의견서.HLT");
     hlt_core::save_new_opinion_as_new(&path, hlt_core::WriteOptions::default()).unwrap();
     let mut session = EditorSession::open(&path).unwrap();
     let body = session.paragraphs()[1].id.clone();
     session
-        .replace_text(&body, "가운데 문단\n왼쪽 문단")
+        .replace_text(&body, "가운데 문단\n왼쪽 문단\n오른쪽 문단")
         .unwrap();
     let paragraphs = session.paragraphs();
     session.set_alignment(&paragraphs[1].id, "center").unwrap();
     session.set_alignment(&paragraphs[2].id, "left").unwrap();
+    session.set_alignment(&paragraphs[3].id, "right").unwrap();
     let out = temp.path().join("정렬.HLT");
     session.save_as(&out).unwrap();
+    let reopened = EditorSession::open(&out).unwrap();
+    let aligns: Vec<&str> = reopened.document.paragraphs[1..4].iter().map(|p| p.align.as_str()).collect();
+    assert_eq!(aligns, ["center", "left", "right"]);
     let xml = hlt_core::export_kipo_xml_path(&out, &Default::default())
         .unwrap()
         .xml;
     assert!(xml.contains("align=\"CENTER\""), "{xml}");
     assert!(xml.contains("align=\"LEFT\""), "{xml}");
+    assert!(xml.contains("align=\"RIGHT\""), "{xml}");
 }
 
 /// 의견서 .hlz 열기.

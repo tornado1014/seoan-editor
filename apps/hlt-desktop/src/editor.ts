@@ -283,6 +283,7 @@ const ICONS: Record<string, string[]> = {
   justify: ['M3 6h18', 'M3 12h18', 'M3 18h18'],
   center: ['M21 6H3', 'M17 12H7', 'M19 18H5'],
   left: ['M21 6H3', 'M15 12H3', 'M17 18H3'],
+  right: ['M21 6H3', 'M21 12H9', 'M21 18H7'],
   indent: ['M21 6H11', 'M21 12H11', 'M21 18H3', 'm3 8 4 4-4 4'],
   outdent: ['M21 6H11', 'M21 12H11', 'M21 18H3', 'm7 8-4 4 4 4'],
   math: ['M18 7V4H6l6 8-6 8h12v-3'],
@@ -347,6 +348,7 @@ export function mountEditor(root: HTMLElement): void {
           <button type="button" data-action="align-justified" disabled title="양쪽 정렬 (커서가 있는 문단)">${icon('justify')}</button>
           <button type="button" data-action="align-center" disabled title="가운데 정렬 (커서가 있는 문단)">${icon('center')}</button>
           <button type="button" data-action="align-left" disabled title="왼쪽 정렬 (커서가 있는 문단)">${icon('left')}</button>
+          <button type="button" data-action="align-right" disabled title="오른쪽 정렬 (커서가 있는 문단)">${icon('right')}</button>
           <button type="button" data-action="indent" disabled title="들여쓰기 — 문단 전체를 한 단 오른쪽으로 (커서가 있는 문단)">${icon('indent')}</button>
           <button type="button" data-action="outdent" disabled title="들여쓰기 취소 — 문단 전체를 한 단 왼쪽으로 (커서가 있는 문단 · ⇧Tab)">${icon('outdent')}</button>
         </div>
@@ -651,7 +653,7 @@ export function mountEditor(root: HTMLElement): void {
     void editorLog(`${label} 실패 ${JSON.stringify(error)}`).catch(() => {});
   };
   const enable = () => {
-    for (const action of ['save', 'save-as', 'close-document', 'undo', 'redo', 'find', 'pdf', 'docx', 'fin', 'review', 'amend-marks', 'basis', 'amend', 'math', 'chem', 'table', 'snippets', 'sequence-list', 'history', 'align-justified', 'align-center', 'align-left', 'indent', 'outdent', 'source', 'pinned', 'tools']) {
+    for (const action of ['save', 'save-as', 'close-document', 'undo', 'redo', 'find', 'pdf', 'docx', 'fin', 'review', 'amend-marks', 'basis', 'amend', 'math', 'chem', 'table', 'snippets', 'sequence-list', 'history', 'align-justified', 'align-center', 'align-left', 'align-right', 'indent', 'outdent', 'source', 'pinned', 'tools']) {
       q<HTMLButtonElement>(`[data-action="${action}"]`).disabled = !view;
     }
   };
@@ -4483,7 +4485,8 @@ export function mountEditor(root: HTMLElement): void {
         break;
       case 'align-justified':
       case 'align-center':
-      case 'align-left': {
+      case 'align-left':
+      case 'align-right': {
         if (!caret || !canEdit()) {
           say('정렬: 쪽에서 문단을 먼저 누르세요.');
           break;
