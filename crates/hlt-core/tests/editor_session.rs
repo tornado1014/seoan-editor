@@ -2,6 +2,52 @@
 
 use hlt_core::EditorSession;
 
+/// 명세서의 내장 모양 표에는 오른쪽 정렬 모양이 없다 → 저장 때 양쪽 정렬로 떨어지면 안 된다.
+#[test]
+fn right_alignment_survives_save_without_a_right_shape() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/generate_counterpart.hml");
+    let document = hlt_core::inspect_hml_path(&source).unwrap();
+    let path = temp.path().join("명세서.HLT");
+    hlt_core::save_generated_hlt_as_new(
+        &source,
+        &document,
+        hlt_core::GenerationDialect::PatentSpecificationKo,
+        &[],
+        &path,
+        hlt_core::WriteOptions::default(),
+    )
+    .unwrap();
+    let mut session = EditorSession::open(&path).unwrap();
+    let target = session
+        .document
+        .paragraphs
+        .iter()
+        .find(|p| p.align == "justified" && p.indent_raw > 0 && !p.text.is_empty())
+        .unwrap()
+        .clone();
+    // 화면(쪽 배치): 문단 마지막 줄의 첫 글자가 오른쪽으로 밀린다.
+    let last_line_x = |session: &EditorSession| {
+        session
+            .plan
+            .pages
+            .iter()
+            .flat_map(|page| &page.lines)
+            .filter(|line| line.paragraph.as_deref() == Some(target.id.as_str()))
+            .filter_map(|line| line.glyphs.first().map(|glyph| glyph.x))
+            .last()
+            .unwrap()
+    };
+    let before = last_line_x(&session);
+    session.set_alignment(&target.id, "right").unwrap();
+    assert!(last_line_x(&session) > before + 1.0, "{before} → {}", last_line_x(&session));
+    let out = temp.path().join("오른쪽.HLT");
+    session.save_as(&out).unwrap();
+    let reopened = EditorSession::open(&out).unwrap();
+    let after = reopened.document.paragraphs.iter().find(|p| p.id == target.id).unwrap();
+    assert_eq!((after.align.as_str(), after.indent_raw), ("right", target.indent_raw));
+}
+
 /// 새 의견서 정렬 단추: 의견서 틀은 양쪽 정렬 모양뿐이라 가운데 · 왼쪽이 양쪽으로 떨어졌다 → 정렬만 바꾼 모양을 덧붙인다.
 #[test]
 fn aligns_new_opinion_paragraphs_center_left_and_right() {

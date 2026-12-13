@@ -44,7 +44,15 @@ pub fn generate_hlt_document_with_profile(
     if let Some(map) = &profile.shape_map {
         remap_shapes(&mut body, document, map);
     }
-    add_indent_shapes(&mut profile, document, &mut body);
+    let map: Vec<_> = match &profile.shape_map {
+        Some(map) => map.clone(),
+        None => match dialect {
+            GenerationDialect::PatentSpecificationKo => crate::generate_body::DOMESTIC_SHAPE_MAP,
+            GenerationDialect::PctPatent => crate::generate_body::PCT_SHAPE_MAP,
+        }
+        .to_vec(),
+    };
+    add_indent_shapes(&mut profile, document, &mut body, &map);
     let profile = profile.as_ref();
     if body.lines.is_empty() {
         return Err(generation_error("empty_document"));
@@ -232,20 +240,29 @@ fn add_alignment_shapes(profile: &mut GenerationProfile, document: &HmlDocument)
 
 /// 모양 고르기(내장 줄지도 · 원본 틀 지도)는 왼쪽 여백을 모르고 첫 줄 들여쓰기는 지도에 있는 값(0 · 한 단)으로만 맞춘다.
 /// 고른 모양이 문단과 다르면 — 여백이 있거나 첫 줄이 반 단 넘게 어긋나면(워드의 첫 줄 두 단) — 복사해 그 값으로 고쳐 표 끝에 덧붙인다.
+/// 정렬: 모양 고르기는 같은 정렬 모양을 먼저 찾는다. 지도에 그 정렬이 아예 없을 때만(내장 지도의 오른쪽) 다른 정렬로
+/// 떨어지므로, 그때만 정렬 값을 고친다. 지도에 있는 정렬과 다른 모양은 일부러 고른 것이다(표제는 왼쪽 · `generate_body.rs` is_anchor).
 fn add_indent_shapes(
     profile: &mut std::borrow::Cow<'_, GenerationProfile>,
     document: &HmlDocument,
     body: &mut crate::HltBodyPlan,
+    map: &[(i32, u32, u32, u32)],
 ) {
-    let wanted: BTreeMap<&str, (i32, i32)> = document
+    let wanted: BTreeMap<&str, (i32, i32, Option<u32>)> = document
         .paragraphs
         .iter()
         .filter(|p| p.table_id.is_none())
-        .map(|p| (p.id.as_str(), (p.lmargin_raw, p.indent_raw)))
+        .map(|p| {
+            let code = align_code(&p.align);
+            let align = (matches!(p.align.as_str(), "center" | "right" | "left" | "justified")
+                && !map.iter().any(|shape| shape.1 & 0xfff == code))
+                .then_some(code);
+            (p.id.as_str(), (p.lmargin_raw, p.indent_raw, align))
+        })
         .collect();
-    let mut added: BTreeMap<(u32, i32, i32), u32> = BTreeMap::new();
+    let mut added: BTreeMap<(u32, i32, i32, u32), u32> = BTreeMap::new();
     for line in &mut body.lines {
-        let Some(&(margin, indent)) = wanted.get(line.paragraph_id.as_str()) else {
+        let Some(&(margin, indent, align)) = wanted.get(line.paragraph_id.as_str()) else {
             continue;
         };
         if line.cell_id.is_some() || line.shape_index == 0 {
@@ -266,15 +283,19 @@ fn add_indent_shapes(
         } else {
             chosen
         };
-        if margin == field(0) && indent == chosen {
+        // +12 = 정렬(낮은 12비트 · 높은 비트는 그대로 둔다).
+        let chosen_align = field(12) as u32;
+        let align = align.map_or(chosen_align, |a| (chosen_align & !0xfff) | a);
+        if margin == field(0) && indent == chosen && align == chosen_align {
             continue;
         }
         line.shape_index = *added
-            .entry((line.shape_index, margin, indent))
+            .entry((line.shape_index, margin, indent, align))
             .or_insert_with(|| {
                 let mut record = profile.shapes[at..at + 72].to_vec();
                 record[0..4].copy_from_slice(&margin.to_le_bytes());
                 record[8..12].copy_from_slice(&indent.to_le_bytes());
+                record[12..16].copy_from_slice(&align.to_le_bytes());
                 let profile = profile.to_mut();
                 profile.shapes.to_mut().extend_from_slice(&record);
                 profile.shape_count += 1;
