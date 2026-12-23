@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 
 use crate::submit_check::heading;
-use crate::{EditorParagraph, SubmitIssue, SubmitKind};
+use crate::{CoreError, EditorParagraph, SubmitIssue, SubmitKind};
 
 /// 그림 한 장(제출 전 점검용).
 #[derive(Debug, Clone)]
@@ -112,6 +112,65 @@ const LOOSE_MARKERS: [&str; 7] = [
     "청구의 범위",
 ];
 
+/// 표 줄 끝 · 쪽나눔 문자(`export_kipo` 와 같다).
+const ROW_END: char = '\u{12}';
+const PAGE_BREAK: char = '\u{c}';
+
+/// 표 문단의 꼬리(마지막 줄 끝 뒤)가 【…】 표제면 (표 글 — 줄 끝까지, 꼬리). HLT 에서 표 바로 뒤 문단은 표 문단의 끝 줄이라,
+/// 제출파일(`export_kipo`)은 그 꼬리를 표제 문단으로 따로 세운다 — 점검도 같은 규칙으로 나눠 본다.
+pub(crate) fn table_tail_heading(text: &str) -> Option<(&str, &str)> {
+    let at = text.rfind(ROW_END)? + ROW_END.len_utf8();
+    let (table, tail) = text.split_at(at);
+    let name = tail.trim_matches(PAGE_BREAK).trim();
+    (name.starts_with('【') && name.ends_with('】')).then_some((table, tail))
+}
+
+/// 점검용 문단 목록: 꼬리가 표제인 표 문단을 표 · 표제 둘로 나눈다. 둘은 같은 문단 id 를 쓰고(「가기」가 그 표로 간다)
+/// 표 · 그림 · 번호는 앞 반쪽만 가진다. ⛔ 글을 고치는 길(번호 다시 매기기 · 보정안)에는 쓰지 않는다 — 자리가 실제 문단과 다르다.
+// 꼬리 표제의 글자 서식(E-260)은 보지 않는다: 표 문단의 서식 좌표가 읽은 길(모델 · 파일)마다 달라 거짓 오류가 난다.
+pub(crate) fn split_table_tails(paragraphs: &[EditorParagraph]) -> Vec<EditorParagraph> {
+    let mut out = Vec::with_capacity(paragraphs.len());
+    for paragraph in paragraphs {
+        let Some((table, tail)) = table_tail_heading(&paragraph.text) else {
+            out.push(paragraph.clone());
+            continue;
+        };
+        out.push(EditorParagraph {
+            text: table.to_string(),
+            ..paragraph.clone()
+        });
+        out.push(EditorParagraph {
+            id: paragraph.id.clone(),
+            text: tail.to_string(),
+            wipo_id: None,
+            number: None,
+            has_objects: false,
+            spans: Vec::new(),
+        });
+    }
+    out
+}
+
+/// 글을 고치는 일의 관문: 【`kind` N】 표제가 표 꼬리에 붙어 있으면 거절한다(그 표제를 못 보고 번호 · 자리를 잘못 센다).
+pub(crate) fn refuse_table_tail<'a>(
+    texts: impl IntoIterator<Item = &'a str>,
+    kind: &str,
+) -> Result<(), CoreError> {
+    for text in texts {
+        if let Some((_, tail)) = table_tail_heading(text)
+            && let Some(name) = heading(tail)
+            && name.strip_prefix(kind).is_some_and(|n| n.starts_with(' '))
+        {
+            let mut error = crate::editor::editor_error("heading_in_table_tail");
+            error
+                .details
+                .insert("heading".into(), format!("【{name}】"));
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
 /// 번호 없는 표준 표제의 작성지침 차례(번호 표제 · 모르는 이름은 `None`). 「고안」 · 옛 이름도 받는다.
 pub(crate) fn standard_rank(name: &str) -> Option<usize> {
     let name = normalize(name);
@@ -122,7 +181,8 @@ pub(crate) fn standard_rank(name: &str) -> Option<usize> {
     ORDER.iter().position(|o| *o == base)
 }
 
-fn normalize(name: &str) -> String {
+/// 표제 이름을 표준 이름으로(고안 → 발명 · 옛 이름 → 새 이름). 절을 나누는 다른 점검도 이것으로 맞춘 뒤 견준다.
+pub(crate) fn normalize(name: &str) -> String {
     let name = name.trim().replace("고안", "발명");
     match name.as_str() {
         "특허청구범위" | "실용신안등록청구범위" => "청구범위".into(),
@@ -165,15 +225,13 @@ fn kind(paragraphs: &[EditorParagraph]) -> Option<Kind> {
         .filter_map(|p| heading(&p.text))
         .map(normalize)
         .collect();
-    let spec = names
-        .iter()
-        .any(|n| n == "발명의 설명" || n == "DESCRIPTION" || n == "명세서");
-    if !spec {
+    let domestic = names.iter().any(|n| n == "발명의 설명");
+    if !domestic && !names.iter().any(|n| n == "DESCRIPTION" || n == "명세서") {
         return None;
     }
-    let loose = names
-        .iter()
-        .any(|n| LOOSE_MARKERS.contains(&n.as_str()) || n.is_ascii());
+    // 영문만 든 표제 하나(번역하다 남은 【FIG. 1】)로 느슨해지지 않는다 — 그것이 바로 E-201 이 걸 것이고, 느슨해지면
+    // 필수 표제 관문까지 꺼진다. 자유로운 것은 【발명의 설명】이 없는 문서와 옛 서식 표제가 있는 문서뿐이다.
+    let loose = !domestic || names.iter().any(|n| LOOSE_MARKERS.contains(&n.as_str()));
     Some(if loose { Kind::Loose } else { Kind::Domestic })
 }
 
@@ -218,6 +276,7 @@ fn present_bases(headings: &[(usize, String)]) -> BTreeSet<String> {
 
 /// 빠진 필수 표제(E-245) — 국내 명세서 꼴일 때만. 제출파일 관문(`hlt-cli export-fin`)과 점검 목록이 같이 쓴다.
 pub fn missing_required_headings(paragraphs: &[EditorParagraph]) -> Vec<&'static str> {
+    let paragraphs = &split_table_tails(paragraphs);
     if kind(paragraphs) != Some(Kind::Domestic) {
         return Vec::new();
     }
@@ -234,7 +293,8 @@ pub fn missing_required_headings(paragraphs: &[EditorParagraph]) -> Vec<&'static
 }
 
 /// 서식 · 구조 점검(명세서가 아니면 빈 목록).
-pub fn format_checks(paragraphs: &[EditorParagraph], objects: &CheckObjects) -> Vec<SubmitIssue> {
+pub fn format_checks(whole: &[EditorParagraph], objects: &CheckObjects) -> Vec<SubmitIssue> {
+    let paragraphs = &split_table_tails(whole);
     let Some(kind) = kind(paragraphs) else {
         return Vec::new();
     };
@@ -571,7 +631,8 @@ pub fn format_checks(paragraphs: &[EditorParagraph], objects: &CheckObjects) -> 
         }
     }
     // 표준서식(매뉴얼 4.3.3 · 5.1.1): 본문 줄 간격 280% · 글자 12pt. 실물 228건에 하나도 없다.
-    for p in paragraphs {
+    // 줄 간격은 문단의 것이라 꼬리를 나누지 않은 목록으로 본다(한 문단이 두 번 걸리지 않게).
+    for p in whole {
         let spacing = objects.nonstandard_spacing.contains(&p.id);
         let sized: BTreeSet<u32> = p
             .spans
@@ -860,6 +921,86 @@ mod tests {
             with(|r| replace(r, "【발명의 배경이 되는 기술】", "【배경기술】")),
             Vec::<&str>::new()
         );
+    }
+
+    /// 표 바로 뒤 표제는 표 문단의 꼬리로 온다 — 제출파일처럼 표제로 읽는다(거짓 E-303 · E-245 · E-252 가 없다).
+    #[test]
+    fn a_heading_right_after_a_table_is_read_as_a_heading() {
+        const TABLE: &str = "A\u{13}B\u{13}\u{12}1\u{13}2\u{13}\u{12}";
+        for heading in [
+            "【발명의 내용】",
+            "【발명의 효과】",
+            "【청구범위】",
+            "【청구항 2】",
+            "【요약서】",
+        ] {
+            let mut rows = good();
+            let at = rows.iter().position(|r| *r == heading).unwrap();
+            let joined: &'static str = Box::leak(format!("{TABLE}{heading}").into_boxed_str());
+            rows[at] = joined;
+            assert_eq!(codes(&rows), Vec::<&str>::new(), "{heading}");
+            assert!(missing_required_headings(&doc(&rows)).is_empty());
+        }
+        // 표 둘이 잇따른다: 【표 1】 표 · 꼬리 【표 2】 · 표.
+        let two: &'static str = Box::leak(format!("{TABLE}【표 2】").into_boxed_str());
+        let table: &'static str = TABLE;
+        assert_eq!(
+            with(|r| {
+                let at = r.iter().position(|x| *x == "표 제목").unwrap();
+                r.splice(at + 1..at + 1, [two, "둘째 표 제목", table]);
+            }),
+            Vec::<&str>::new()
+        );
+        // 꼬리 글이 표제 하나가 아니면 그대로 걸린다 · 줄 간격은 한 문단에 한 번만.
+        let stray: &'static str = Box::leak(format!("{TABLE}글【표 2】").into_boxed_str());
+        assert_eq!(with(|r| replace(r, "몸체가 있다.", stray)), ["E-303"]);
+        let mut rows = good();
+        replace(&mut rows, "【발명의 효과】", two);
+        let paragraphs = doc(&rows);
+        let at = paragraphs.iter().find(|p| p.text == two).unwrap();
+        let mut objects = objects(&paragraphs);
+        objects.nonstandard_spacing.insert(at.id.clone());
+        let spaced = format_checks(&paragraphs, &objects)
+            .into_iter()
+            .filter(|i| i.kind == SubmitKind::Format)
+            .count();
+        assert_eq!(spaced, 1);
+    }
+
+    /// 번역하다 남은 영문 표제 하나가 국내 명세서 점검 전체를 끄지 않는다.
+    #[test]
+    fn one_ascii_heading_does_not_loosen_a_domestic_specification() {
+        for (stray, mut expected) in [
+            // 【도 1】 자리에 남은 것: 모르는 표제 + 묶음 표제 바로 아래 그림은 그대로 E-201 하나.
+            ("【FIG. 1】", vec!["E-201"]),
+            ("【Abstract】", vec!["E-201"]),
+            ("【】", vec!["E-211"]),
+        ] {
+            let mut rows = good();
+            replace(&mut rows, "【도 1】", stray);
+            assert_eq!(codes(&rows), expected, "{stray}");
+            // 필수 표제가 빠지면 그대로 걸린다(CLI 관문도 이 목록을 쓴다).
+            let at = rows.iter().position(|r| *r == "【발명의 내용】").unwrap();
+            rows.remove(at);
+            assert_eq!(missing_required_headings(&doc(&rows)), ["발명의 내용"]);
+            expected.push("E-245");
+            assert_eq!(codes(&rows), expected, "{stray}");
+        }
+        // 【발명의 설명】이 없는 영문 문서 · 옛 서식은 그대로 느슨하다.
+        for rows in [
+            &["【DESCRIPTION】", "【Title】", "Device"][..],
+            &["【명세서】", "【발명의 명칭】", "장치", "【그림 1】", "_"][..],
+            &[
+                "【발명의 설명】",
+                "【기술적 과제】",
+                "과제.",
+                "【그림 1】",
+                "_",
+            ][..],
+        ] {
+            assert!(missing_required_headings(&doc(rows)).is_empty(), "{rows:?}");
+            assert_eq!(codes(rows), Vec::<&str>::new(), "{rows:?}");
+        }
     }
 
     #[test]

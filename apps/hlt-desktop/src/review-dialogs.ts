@@ -18,10 +18,13 @@ export const SUBMIT_GROUPS: [SubmitIssueDto['kind'], string][] = [
   ['unnumbered', '빈 식별번호'],
   ['figure_missing', '도면이 없는 「도 N」'],
   ['figure_unmentioned', '본문이 말하지 않는 도면'],
+  ['figure_unlisted', '【도면의 간단한 설명】에 없는 도면'],
   ['sign_unused', '본문에 안 나오는 부호'],
+  ['signs_unread', '읽지 못한 【부호의 설명】'],
   ['sign_names', '같은 부호 · 다른 이름(괄호 안 = 쓰인 수)'],
   ['sign_shared', '같은 이름 · 다른 부호(한두 번만 다른 부호)'],
   ['citation', '청구항 인용'],
+  ['multiple_citation', '다중 인용 항의 다중 인용(「청구항 1 내지 3」 · 「선행 청구항들」 꼴)'],
   ['claim_ending', '마침표로 끝나지 않는 청구항'],
   ['duplicate_heading', '두 번 나온 청구항 · 도면 번호'],
   ['empty_heading', '본문이 없는 표제'],
@@ -368,8 +371,15 @@ export function askCitations(
     range_mis_reference: (cited) => `범위 안에 자기 항 · 뒤 항 · 없는 항(${cited})`,
     and_citation: () => '「및 · 과 · 와」로 묶어 인용(택일적이 아닙니다)',
     range_no_alternative: () => '범위 인용 뒤에 「어느」가 없습니다',
+    range_duplicate_multiple: () => '다중 인용 항을 다시 다중 인용하는지 보세요(중복 다중참조)',
   };
-  const app = new Set<CitationIssueDto['kind']>(['removed', 'range_mis_reference', 'and_citation', 'range_no_alternative']);
+  const app = new Set<CitationIssueDto['kind']>([
+    'removed',
+    'range_mis_reference',
+    'and_citation',
+    'range_no_alternative',
+    'range_duplicate_multiple',
+  ]);
   return ask<boolean>(root, {
     className: 'item-ask citation-ask',
     html: `<strong>청구항 인용 점검 — ${issues.length}건</strong><ul>${issues

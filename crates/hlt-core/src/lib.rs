@@ -197,7 +197,7 @@ pub use read_model::{
     FormatInventory, FormatParagraph, ImageOccurrence, InspectSummary, LineRecord, ParagraphRecord,
     SectionRecord, ShapeRecord, SourceRange, TableRecord, UnresolvedCellFormat, UnresolvedFormat,
 };
-pub use renumber::{RenumberEdit, claim_renumber, figure_renumber};
+pub use renumber::{RenumberCitation, RenumberEdit, RenumberPlan, claim_renumber, figure_renumber};
 pub use review_report::{
     DescriptionNote, FigureNote, Proposal, ProposedClaim, ReviewReport, read_review_report,
     review_from_document_xml,

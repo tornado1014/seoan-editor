@@ -93,6 +93,41 @@ fn refuses_a_specification_without_a_required_heading() {
     assert!(!std::path::Path::new(&case.path("spec.fin")).exists());
 }
 
+/// 번역하다 남은 영문 표제(【FIG. 1】) 하나가 관문을 끄지 않는다.
+#[test]
+fn an_english_heading_does_not_switch_the_gate_off() {
+    let case = Case::new(&spec_xml(""));
+    let session =
+        hlt_core::EditorSession::open(std::path::Path::new(&case.path("spec.HLT"))).unwrap();
+    let last = session
+        .paragraphs()
+        .into_iter()
+        .rfind(|p| p.text == "시험 장치.")
+        .unwrap()
+        .id;
+    std::fs::write(
+        case.path("ops.json"),
+        serde_json::json!({"operations": [{"paragraph_id": last, "text": "시험 장치.\n【FIG. 1】\n그림 자리."}]})
+            .to_string(),
+    )
+    .unwrap();
+    let (code, value) = cli(&[
+        "edit-as-new",
+        &case.path("spec.HLT"),
+        &case.path("fig.HLT"),
+        "--operations",
+        &case.path("ops.json"),
+    ]);
+    assert_eq!(code, Some(0), "{value}");
+    let (code, value) = case.export("fig.HLT", &[]);
+    assert_ne!(code, Some(0), "{value}");
+    assert_eq!(
+        value["error"]["details"]["missing"], "발명의 내용",
+        "{value}"
+    );
+    assert!(!std::path::Path::new(&case.path("spec.fin")).exists());
+}
+
 #[test]
 fn passes_when_the_missing_heading_is_allowed_with_a_reason() {
     let case = Case::new(&spec_xml(""));
