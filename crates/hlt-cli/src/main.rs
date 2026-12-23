@@ -1703,6 +1703,7 @@ fn run_edit_as_new(args: &[String], stdout: &mut impl Write) -> u8 {
             return EXIT_USAGE;
         }
     };
+    let mut warnings = Vec::new();
     let result = (|| {
         if flag != "--operations" {
             return Err(CoreError::new(
@@ -1806,6 +1807,7 @@ fn run_edit_as_new(args: &[String], stdout: &mut impl Write) -> u8 {
                 },
             )?;
             amendment_items = Some(export.amended + export.deleted);
+            warnings = not_included_warnings(&export.not_included);
             amended_fin = Some((fin, export.fin));
         }
         session.save_as(Path::new(output))?;
@@ -1826,7 +1828,11 @@ fn run_edit_as_new(args: &[String], stdout: &mut impl Write) -> u8 {
     })();
     let failed = result.is_err();
     let envelope = match result {
-        Ok(result) => success_envelope(COMMAND, result),
+        Ok(result) => {
+            let mut envelope = success_envelope(COMMAND, result);
+            envelope.warnings = warnings;
+            envelope
+        }
         Err(error) => error_envelope(COMMAND, error),
     };
     if write_envelope(stdout, &envelope).is_err() || failed {
@@ -3010,8 +3016,22 @@ struct AmendmentExportResult {
     output_source: String,
     output_sha256: String,
     output_bytes: String,
+    /// 바뀐 요소 전부(청구항 · 문단 · 도면 · 명칭 · 요약).
     amended_claims: String,
+    /// 지운 청구항.
     deleted_claims: String,
+    /// 청구항이 아닌 지운 요소(문단 · 도면).
+    deleted_items: String,
+    /// 새로 넣은 요소.
+    inserted_items: String,
+}
+
+/// 보정서에 담기지 않은 변경 안내.
+fn not_included_warnings(names: &[String]) -> Vec<String> {
+    names
+        .iter()
+        .map(|name| format!("{name} 변경은 보정서에 담기지 않았습니다 — 통특기에서 보정하세요"))
+        .collect()
 }
 
 fn export_amendment_usage<O: Write>(stdout: &mut O) -> u8 {
@@ -3079,12 +3099,12 @@ fn run_export_amendment<O: Write, E: Write>(
             &kipo,
             &options,
         )
-        .map(|export| (export.fin, export.amended, export.deleted))
+        .map(|export| (export.fin, export.xml, export.not_included))
     } else {
         hlt_core::export_amendment_path(Path::new(before), Path::new(after), &name, &kipo, &options)
-            .map(|export| (export.dta, export.amended, export.deleted))
+            .map(|export| (export.dta, export.xml, export.not_included))
     };
-    let (bytes, amended, deleted) = match exported {
+    let (bytes, xml, not_included) = match exported {
         Ok(value) => value,
         Err(error) => {
             let envelope: CommandEnvelope<AmendmentExportResult> =
@@ -3103,16 +3123,30 @@ fn run_export_amendment<O: Write, E: Write>(
         let _ = write_envelope(stdout, &envelope);
         return EXIT_VERIFY_FAILED;
     }
+    let items = hlt_core::amendment_items(&xml);
+    let count = |method: &str, claim: Option<bool>| {
+        items
+            .iter()
+            .filter(|item| {
+                item.method == method
+                    && claim.is_none_or(|claim| item.target.starts_with("청구항 ") == claim)
+            })
+            .count()
+            .to_string()
+    };
     let result = AmendmentExportResult {
         before_source: file_label(Path::new(before)),
         after_source: file_label(Path::new(after)),
         output_source: name,
         output_sha256: hlt_core::sha256_hex(&bytes),
         output_bytes: bytes.len().to_string(),
-        amended_claims: amended.to_string(),
-        deleted_claims: deleted.to_string(),
+        amended_claims: count("정정", None),
+        deleted_claims: count("삭제", Some(true)),
+        deleted_items: count("삭제", Some(false)),
+        inserted_items: count("추가", None),
     };
-    let envelope = success_envelope("export-amendment", result);
+    let mut envelope = success_envelope("export-amendment", result);
+    envelope.warnings = not_included_warnings(&not_included);
     if write_envelope(stdout, &envelope).is_err() {
         return EXIT_VERIFY_FAILED;
     }

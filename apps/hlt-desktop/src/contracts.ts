@@ -220,6 +220,8 @@ export interface AmendmentDoneDto {
   fin: string;
   order: number;
   items: AmendItemDto[];
+  /** 바뀌었지만 보정서에 담기지 않은 항목(「대표도」 · 「서열목록」 · 없으면 빈 배열) — 통특기에서 따로 보정한다. */
+  not_included: string[];
   /** 보정서 보기(.HLT · dta 옆 · 읽기 전용 새 탭으로 열렸다 · 못 만들었으면 `null`). */
   view: string | null;
 }

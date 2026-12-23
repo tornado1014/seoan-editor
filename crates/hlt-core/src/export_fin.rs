@@ -440,6 +440,28 @@ fn item_name(key: &ElementKey) -> String {
     }
 }
 
+/// 대표도 번호. 보정서에 대표도를 싣는 실물이 없어 `.dta` 에는 담지 않는다 — 바뀌었는지만 본다.
+fn representative_figure(xml: &str) -> Option<String> {
+    xml.split_once("<abstract-figure>")
+        .and_then(|(_, rest)| rest.split_once("</abstract-figure>"))
+        .and_then(|(section, _)| section.split_once("<figref num=\""))
+        .and_then(|(_, rest)| rest.split('"').next())
+        .map(|number| number.trim().trim_start_matches('0').to_string())
+        .filter(|number| !number.is_empty())
+}
+
+/// 바뀌었지만 보정서(`.dta`)에 담기지 않는 항목.
+fn not_in_amendment(before_xml: &str, after: &KipoExport) -> Vec<String> {
+    let mut out = Vec::new();
+    if representative_figure(before_xml) != representative_figure(&after.xml) {
+        out.push("대표도".to_string());
+    }
+    if after.sequence_file.is_some() && !before_xml.contains("<sequence-list-doc>") {
+        out.push("서열목록".to_string());
+    }
+    out
+}
+
 /// 글 · 그림 · 표가 하나도 없는 요소인가.
 fn is_blank(markup: &str) -> bool {
     let content = content_of(markup);
@@ -1169,6 +1191,8 @@ pub struct AmendmentExport {
     pub dta: Vec<u8>,
     pub amended: usize,
     pub deleted: usize,
+    /// 바뀌었지만 보정서에 담기지 않은 항목([`FinAmendmentExport::not_included`]).
+    pub not_included: Vec<String>,
 }
 
 /// 보정 전 HLT 와 보정 후 HLT 를 요소(명칭·문단·청구항·요약) 단위로 대조해 보정서 `.dta` 를 만든다.
@@ -1179,19 +1203,18 @@ pub fn export_amendment_path(
     kipo: &KipoExportOptions,
     options: &AmendmentOptions,
 ) -> Result<AmendmentExport, CoreError> {
-    let before = amendable_elements(
-        &crate::export_kipo_xml_path(
-            before,
-            &KipoExportOptions {
-                number_by_id: true,
-                ..kipo.clone()
-            },
-        )?
-        .xml,
-    )
-    .into_iter()
-    .map(|(key, markup)| (key, Some(markup)))
-    .collect();
+    let before_xml = crate::export_kipo_xml_path(
+        before,
+        &KipoExportOptions {
+            number_by_id: true,
+            ..kipo.clone()
+        },
+    )?
+    .xml;
+    let before = amendable_elements(&before_xml)
+        .into_iter()
+        .map(|(key, markup)| (key, Some(markup)))
+        .collect();
     let (after_export, payloads, refusal) = export_after(after, kipo)?;
     if let Some(error) = refusal {
         return Err(error);
@@ -1208,6 +1231,7 @@ pub fn export_amendment_path(
         dta,
         amended,
         deleted,
+        not_included: not_in_amendment(&before_xml, &after_export),
     })
 }
 
@@ -1220,6 +1244,8 @@ pub struct FinAmendmentExport {
     pub dta: Vec<u8>,
     pub amended: usize,
     pub deleted: usize,
+    /// 바뀌었지만 보정서에 담기지 않은 항목(「대표도」 · 「서열목록」) — 통특기에서 따로 보정한다.
+    pub not_included: Vec<String>,
 }
 
 /// 최종본 `.fin` 읽기: 항목 이름 · `xresult.inf` · 명세서 hlz 의 XML · 그림, 그리고 지금까지의 보정서를
@@ -1562,15 +1588,29 @@ pub fn export_amendment_from_fin(
     let mut entries = diff_elements_by(&before, &after, |old, new| {
         comparable(old) == comparable(new) && same_images(old, new)
     });
-    if !entries.is_empty() {
-        let reread = amendable_elements(&reread_final(&before_xml, &reopened, &stored)?);
+    let mut not_included = not_in_amendment(&before_xml, &after_export);
+    if !entries.is_empty() || !not_included.is_empty() {
+        let reread = reread_final(&before_xml, &reopened, &stored)?;
+        // 서안이 다르게 읽은 대표도는 사용자가 바꾼 것이 아니다.
+        let same_figure =
+            representative_figure(&reread) == representative_figure(&after_export.xml);
+        not_included.retain(|name| name != "대표도" || !same_figure);
+        let reread = amendable_elements(&reread);
         drop_or_refuse_unread(&mut entries, &before, &after, &reread, same_images)?;
     }
     if let Some(error) = refusal {
         return Err(error);
     }
     if entries.is_empty() {
-        return Err(fin_error("amendment_empty"));
+        if not_included.is_empty() {
+            return Err(fin_error("amendment_empty"));
+        }
+        let place = not_included.join(", ");
+        let mut error = fin_error("amendment_not_included");
+        error.message =
+            format!("바뀐 것이 {place}뿐인데 보정서에 담기지 않습니다. 통특기에서 보정하세요");
+        error.details.insert("where".into(), place);
+        return Err(error);
     }
     // 보정서의 그림 이름: 최종본에 있던 그림은 그 이름 · 새 그림은 최종본 그림 다음 번호
     // (예: hlz pat00001~46 뒤 → 수식 교체도 1비트 추가도 pat00047 · `id` 는 우리 XML 그대로 문서 차례).
@@ -1733,6 +1773,7 @@ pub fn export_amendment_from_fin(
         dta,
         amended,
         deleted,
+        not_included,
     })
 }
 

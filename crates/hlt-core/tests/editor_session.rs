@@ -2338,3 +2338,47 @@ fn untouched_elements_do_not_ride_in_the_amendment() {
     let export = amend_final(&fin, &mut session).unwrap();
     assert_eq!(amended_items(&export), ["식별번호 [0003] 삭제"]);
 }
+
+/// 대표도는 보정서에 담기지 않는다 — 다른 고침과 함께면 `not_included` 로 알리고, 대표도만 바꿨으면 「변경 없음」이 아니라
+/// 담기지 않는다고 거절한다.
+#[test]
+fn a_changed_representative_figure_is_reported() {
+    let temp = tempfile::tempdir().unwrap();
+    let fin = synthetic_fin(temp.path());
+    let mut session = EditorSession::open(&fin).unwrap();
+    replace_starting(&mut session, "몸체를", "몸체와 바닥을 포함하는 장치.");
+    let export = amend_final(&fin, &mut session).unwrap();
+    assert!(export.not_included.is_empty(), "{:?}", export.not_included);
+
+    let mut session = EditorSession::open(&fin).unwrap();
+    replace_starting(&mut session, "도 1", "도 2");
+    let error = amend_final(&fin, &mut session).unwrap_err();
+    assert_eq!(error.details["reason"], "amendment_not_included");
+    assert_eq!(error.details["where"], "대표도");
+    replace_starting(&mut session, "몸체를", "몸체와 바닥을 포함하는 장치.");
+    let export = amend_final(&fin, &mut session).unwrap();
+    assert_eq!(export.not_included, ["대표도"]);
+    assert_eq!(amended_items(&export), ["청구항 1 정정"]);
+}
+
+/// 명칭 보정은 보정서에 실리니 보정 표시와 대비표에도 나온다(대비표 맨 앞 줄).
+#[test]
+fn a_changed_title_shows_in_the_marks_and_the_table() {
+    let temp = tempfile::tempdir().unwrap();
+    let fin = synthetic_fin(temp.path());
+    let mut session = EditorSession::open(&fin).unwrap();
+    replace_starting(&mut session, "시험 장치{", "검사 장치{TEST APPARATUS}");
+    replace_starting(&mut session, "본 발명은", "본 발명은 검사 장치에 관한 것이다.");
+    let export = amend_final(&fin, &mut session).unwrap();
+    assert_eq!(
+        amended_items(&export),
+        ["발명의 명칭 정정", "식별번호 [0001] 정정"]
+    );
+    let marks = session.amendment_marks().unwrap();
+    assert_eq!(marks.changed, ["발명의 명칭", "【0001】"]);
+    assert_eq!(marks.paragraphs.len(), 2);
+    let rows = session.amendment_table().unwrap();
+    let labels: Vec<&str> = rows.iter().map(|row| row.label.as_str()).collect();
+    assert_eq!(labels, ["발명의 명칭", "【0001】"]);
+    assert_eq!(rows[0].before, "시험 장치{TEST APPARATUS}");
+}
