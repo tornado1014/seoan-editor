@@ -215,3 +215,50 @@ export function previewDelete(
   }
   return item.page;
 }
+
+type Paragraph = { id: string; text: string };
+
+/** 두 판에서 앞 `head` 개 · 뒤 `tail` 개 문단은 글이 같다 — 그 사이가 바뀐 곳이다. */
+function unchangedEnds(before: Paragraph[], after: Paragraph[]): { head: number; tail: number } {
+  const most = Math.min(before.length, after.length);
+  let head = 0;
+  while (head < most && before[head].text === after[head].text) head += 1;
+  let tail = 0;
+  while (tail < most - head && before[before.length - 1 - tail].text === after[after.length - 1 - tail].text) tail += 1;
+  return { head, tail };
+}
+
+const lengthOf = (paragraph: Paragraph) => Array.from(paragraph.text).length;
+
+/** 앞 판의 자리를 뒤 판에서(문단 id 는 차례라, 문단이 늘거나 줄면 같은 id 가 옆 문단이 된다). 바뀐 곳 안이면 같은 글, 없으면 가까운 문단. */
+export function carry(before: Paragraph[], after: Paragraph[], at: Caret): Caret {
+  const index = before.findIndex((paragraph) => paragraph.id === at.paragraph);
+  if (index < 0 || after.length === 0) return at; // 표 칸
+  const { head, tail } = unchangedEnds(before, after);
+  let to: Paragraph;
+  if (index < head) to = after[index];
+  else if (index >= before.length - tail) to = after[index + after.length - before.length];
+  else {
+    const changed = after.slice(head, after.length - tail);
+    to = changed.find((paragraph) => paragraph.text === before[index].text) ?? after[Math.min(index, Math.max(head, after.length - tail - 1), after.length - 1)];
+  }
+  return { paragraph: to.id, offset: Math.min(at.offset, lengthOf(to)) };
+}
+
+/** 두 판 사이에 바뀐 글의 끝(되돌리기 뒤 커서 자리). 글이 안 바뀌었거나 표가 바뀌었으면 null. */
+export function changeEnd(before: Paragraph[], after: Paragraph[]): Caret | null {
+  const { head, tail } = unchangedEnds(before, after);
+  const last = after[after.length - 1 - tail];
+  if (after.length - tail <= head) {
+    // 문단이 사라지기만 했다 → 그 앞 문단 끝(맨 앞이면 첫 문단 처음).
+    if (before.length === after.length || after.length === 0) return null;
+    return head > 0 ? { paragraph: after[head - 1].id, offset: lengthOf(after[head - 1]) } : { paragraph: after[0].id, offset: 0 };
+  }
+  // 표 문단의 글에는 칸 · 줄 끝 표시(제어 문자)가 들어 있다 — 커서는 칸에만 선다.
+  if (/[\x12\x13]/.test(last.text)) return null;
+  const now = Array.from(last.text);
+  const old = Array.from(before.length - tail > head ? before[before.length - 1 - tail].text : '');
+  let same = 0;
+  while (same < Math.min(now.length, old.length) && now[now.length - 1 - same] === old[old.length - 1 - same]) same += 1;
+  return { paragraph: last.id, offset: now.length - same };
+}

@@ -35,7 +35,7 @@ function view(texts: string[]): EditorViewDto {
     page_count: 1,
     page_width: 595,
     page_height: 842,
-    preparing: false,
+    preparing: viewPreparing,
     paragraph_pages: Object.fromEntries(texts.map((_, i) => [`paragraph:${i}`, 0])),
     paragraphs: texts.map((text, i) => ({
       id: `paragraph:${i}`,
@@ -110,8 +110,16 @@ let saveError: unknown = null;
 /** 서열목록 넣기 답: 'insert' = 넣는다 · 'cancel' = 파일 고르기 취소 · 그 밖 = 그 값을 던진다. */
 let sequenceAnswer: unknown = 'insert';
 const calls: [string, unknown][] = [];
+/** 편집 모델이 아직 안 됐다(큰 문서를 연 직후). */
+let viewPreparing = false;
+/** 이 명령의 답을 약속이 풀릴 때까지 붙든다 · 이 명령은 그 값을 던진다. */
+const gates = new Map<string, Promise<void>>();
+const failures = new Map<string, unknown>();
 
 beforeEach(() => {
+  viewPreparing = false;
+  gates.clear();
+  failures.clear();
   texts = ['가나다', '라마'];
   pageImages = [];
   cellLines = [];
@@ -157,6 +165,8 @@ beforeEach(() => {
   Element.prototype.scrollIntoView = () => {};
   vi.mocked(invoke).mockImplementation((async (command: string, args?: Record<string, unknown>) => {
     calls.push([command, args]);
+    if (gates.has(command)) await gates.get(command);
+    if (failures.has(command)) throw failures.get(command);
     switch (command) {
       case 'editor_open':
       case 'editor_open_dropped':
@@ -1619,7 +1629,8 @@ describe('page editing', () => {
   });
 
   test('도구 → 청구항 번호 다시 매기기: 미리 보기(바뀐 곳만) · 적용은 한 번에 · 이미 차례면 알림 · 최종본이면 경고', async () => {
-    texts = ['【청구항 1】', '장치.', '【청구항 3】', '제1항에 있어서, 부재.'];
+    const long = '부재를 포함하고, 상기 부재는 기판 위에 놓이는 것을 특징으로 하는, 제3항에 있어서 그 밖의 부재를 더 포함하는 장치.';
+    texts = ['【청구항 1】', '장치.', '【청구항 3】', long];
     const root = await open();
     const tool = async (label: string) => {
       q(root, '[data-action="tools"]').click();
@@ -1631,7 +1642,6 @@ describe('page editing', () => {
     renumberAnswer = [];
     await tool('청구항 번호 다시 매기기…');
     expect(root.querySelector('.editor-status')!.textContent).toBe('청구항 번호가 이미 차례대로입니다.');
-    const long = '부재를 포함하고, 상기 부재는 기판 위에 놓이는 것을 특징으로 하는, 제3항에 있어서 그 밖의 부재를 더 포함하는 장치.';
     renumberAnswer = [
       { id: 'paragraph:2', before: '【청구항 3】', after: '【청구항 2】' },
       { id: 'paragraph:3', before: long, after: long.replace('제3항', '제2항') },
@@ -3368,5 +3378,274 @@ describe('파일 끌어다 놓기', () => {
     await settle(20);
     expect(root.querySelector('.editor-status, [role="status"]')?.textContent ?? root.textContent).toContain('열 수 없는 파일입니다 — 메모.txt');
     expect(calls.filter(([command]) => /dropped|source/.test(command))).toEqual([]);
+  });
+});
+
+/** 붙들어 둔 명령을 푸는 함수를 함께 준다. */
+function hold(command: string): () => void {
+  let release = () => {};
+  gates.set(command, new Promise<void>((done) => (release = done)));
+  return () => {
+    gates.delete(command);
+    release();
+  };
+}
+
+describe('처리 중에 친 글', () => {
+  // jsdom 에는 없다.
+  beforeEach(() => {
+    URL.createObjectURL = vi.fn(() => 'blob:x');
+    URL.revokeObjectURL = vi.fn();
+  });
+
+  const status = (root: HTMLElement) => root.querySelector('.editor-status')!.textContent;
+  const errorText = (root: HTMLElement) => root.querySelector('.editor-error')!.textContent;
+  const png = (code: number): PlannedImageDto => ({ object_code: code, image: `image:${code}`, x: 100, top: 300, width: 100, height: 50 });
+
+  test('「편집 준비 끝」을 받는 순간 치고 있던 글을 덮지 않는다', async () => {
+    viewPreparing = true;
+    const root = await open();
+    clickAt(root, 86, 106); // 가나다|
+    viewPreparing = false; // 2초 뒤 물으면 준비가 끝나 있다
+    await settle(1700);
+    for (const ch of 'abcdef') {
+      type(root, ch);
+      await settle(100);
+    }
+    await settle(500);
+    expect(texts[0]).toBe('가나다abcdef');
+    expect(status(root)).not.toContain('준비 중');
+  });
+
+  test('모두 바꾸는 동안 친 글은 바꾼 뒤에 그 문단에 들어간다', async () => {
+    texts = ['가나다', '라마', '가바'];
+    const root = await open();
+    q(root, '[data-action="find"]').click();
+    await settle();
+    root.querySelector<HTMLInputElement>('.find-text')!.value = '가';
+    root.querySelector<HTMLInputElement>('.replace-text')!.value = '하하';
+    const release = hold('editor_replace');
+    q(root, '[data-action="replace-all"]').click();
+    await settle(10);
+    clickAt(root, 74, 126); // 라마|
+    type(root, '!');
+    await settle(10); // 답이 0.4초(글 모으는 동안) 안에 온다
+    expect(calls.filter(([name]) => name === 'editor_replace_text')).toHaveLength(0); // 붙들어 둔다
+    release();
+    await settle(500);
+    expect(texts).toEqual(['하하나다', '라마!', '하하바']);
+    expect(root.querySelector('.find-count')!.textContent).toBe('2곳 바꿈');
+  });
+
+  test('그림 크기를 바꾸는 동안 친 글도 남는다', async () => {
+    pageImages = [png(1)];
+    const root = await open();
+    clickAt(root, 86, 106);
+    type(root, 'x'); // 아직 보내지 않았다
+    const release = hold('editor_resize_image');
+    menus.length = 0;
+    const picture = root.querySelector<HTMLImageElement>('.nk-image')!;
+    picture.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 0, clientY: 0 }));
+    const handle = root.querySelector('.nk-image-handle')!;
+    handle.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 0, clientY: 0 }));
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 60, clientY: 0 }));
+    window.dispatchEvent(new MouseEvent('mouseup', {}));
+    await settle(10);
+    type(root, 'y');
+    await settle(10);
+    release();
+    await settle(500);
+    expect(calls.map(([name]) => name).filter((name) => /resize|replace_text/.test(name))).toEqual([
+      'editor_replace_text',
+      'editor_resize_image',
+      'editor_replace_text',
+    ]);
+    expect(texts[0]).toBe('가나다xy');
+  });
+
+  test('배율을 바꿔도 아직 보내지 않은 칸 글이 남는다', async () => {
+    cellLines = [{ cell: 'cell:0:0:0', text: '칸글' }];
+    settingsAnswer = { autosave_minutes: 2, history_keep: 10, history_days: 30, zoom: 1, marks_default: true, snippets: [], pinned_height: 200, pinned_on: false, live_checks: true };
+    const root = await open();
+    clickAt(root, 50, 146); // |칸글
+    type(root, 'Q');
+    handlers.get('settings-changed')!({ payload: { ...(settingsAnswer as object), zoom: 1.3 } });
+    await settle(500);
+    expect((last('editor_replace_cell_text')![1] as { text: string }).text).toBe('Q칸글');
+  });
+
+  test('제출파일: 점검 창이 떠 있는 동안 끝난 한글 조합까지 보낸 뒤 만든다', async () => {
+    submitAnswer = [{ kind: 'spacing', code: null, paragraph_id: 'paragraph:0', detail: '공백' }];
+    const root = await open();
+    clickAt(root, 86, 106);
+    const input = root.querySelector<HTMLTextAreaElement>('.caret-input')!;
+    q(root, '[data-action="fin"]').click();
+    await settle(10);
+    input.dispatchEvent(new CompositionEvent('compositionstart'));
+    input.value = '한';
+    input.dispatchEvent(new CompositionEvent('compositionend'));
+    root.querySelector<HTMLFormElement>('.submit-ask')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    await settle(60);
+    expect(texts[0]).toBe('가나다한');
+    const order = calls.map(([name]) => name).filter((name) => /replace_text|export_fin/.test(name));
+    expect(order).toEqual(['editor_replace_text', 'editor_export_fin']);
+  });
+
+  test('제출파일: 친 글이 거절되면 빠진 채로 만들지 않는다', async () => {
+    submitAnswer = [{ kind: 'spacing', code: null, paragraph_id: 'paragraph:0', detail: '공백' }];
+    const root = await open();
+    clickAt(root, 86, 106);
+    q(root, '[data-action="fin"]').click();
+    await settle(10);
+    type(root, '≈');
+    root.querySelector<HTMLFormElement>('.submit-ask')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    await settle(60);
+    expect(last('editor_export_fin')).toBeUndefined();
+    expect(errorText(root)).toContain('≈');
+  });
+
+  test('저장은 조합 중이던 글자까지 담는다', async () => {
+    const root = await open();
+    clickAt(root, 86, 106);
+    const input = root.querySelector<HTMLTextAreaElement>('.caret-input')!;
+    input.dispatchEvent(new CompositionEvent('compositionstart'));
+    input.value = '글';
+    // 웹뷰는 포커스가 빠지면 조합을 끝낸다.
+    input.addEventListener('blur', () => input.dispatchEvent(new CompositionEvent('compositionend')), { once: true });
+    input.focus();
+    q(root, '[data-action="save"]').click();
+    await settle(60);
+    expect(texts[0]).toBe('가나다글');
+    expect(calls.map(([name]) => name).filter((name) => /replace_text|editor_save/.test(name))).toEqual(['editor_replace_text', 'editor_save']);
+  });
+
+  test('번호 다시 매기기: 미리 보기 뒤 글이 바뀌었으면 옛 글로 덮지 않는다', async () => {
+    texts = ['【청구항 1】', '장치.', '【청구항 3】', '제1항의 장치.'];
+    renumberAnswer = [{ id: 'paragraph:2', before: '【청구항 3】', after: '【청구항 2】' }];
+    const root = await open();
+    q(root, '[data-action="tools"]').click();
+    await settle(10);
+    menus.at(-1)!.find((item) => item.text === '청구항 번호 다시 매기기…')!.action!();
+    await settle(10);
+    clickAt(root, 50, 146);
+    type(root, 'x');
+    q(root, '.renumber-apply').click();
+    await settle(20);
+    expect(last('editor_replace_texts')).toBeUndefined();
+    expect(errorText(root)).toContain('미리 보기를 연 뒤 글이 바뀌었습니다');
+  });
+
+  test('그림을 바꾸면 같은 번호의 그림을 새로 받고 · 글만 고치면 다시 받지 않는다', async () => {
+    pageImages = [png(1)];
+    const root = await open();
+    const fetched = () => calls.filter(([name]) => name === 'editor_image').length;
+    expect(fetched()).toBe(1);
+    clickAt(root, 86, 106);
+    type(root, 'x');
+    await settle(450);
+    expect(texts[0]).toBe('가나다x');
+    expect(fetched()).toBe(1);
+    root.querySelector('.nk-image')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 0, clientY: 0 }));
+    await settle(10);
+    menus.at(-1)!.find((item) => item.text === '그림 바꾸기…')!.action!();
+    await settle(20);
+    expect(fetched()).toBe(2);
+  });
+
+  test('그림 하나를 못 읽어도 그 쪽의 글은 보이고 까닭을 알린다', async () => {
+    pageImages = [png(1), png(2)];
+    failures.set('editor_image', { code: 'structure_invalid', phase: 'image' });
+    const root = await open();
+    expect(glyphs(root)).toBe('가나다라마');
+    expect(errorText(root)).toContain('1쪽 그림 읽기 실패');
+  });
+
+  test('모두 바꾸기: 정규식이 틀리면 까닭을 알린다', async () => {
+    const root = await open();
+    q(root, '[data-action="find"]').click();
+    await settle();
+    root.querySelector<HTMLInputElement>('.find-text')!.value = '(';
+    findError = { code: 'path_not_allowed', phase: 'editor', details: { message: 'unclosed group' } };
+    q(root, '[data-action="replace-all"]').click();
+    await settle(10);
+    expect(root.querySelector('.find-count')!.textContent).toBe('찾을 글 오류: unclosed group');
+    expect(last('editor_replace')).toBeUndefined();
+  });
+
+  test('되돌리기 · 다시 하기 뒤 커서는 바뀐 자리에 선다(나누기를 되돌려도 옆 문단으로 가지 않는다)', async () => {
+    const root = await open();
+    clickAt(root, 62, 106); // 가|나다
+    press(root, 'Enter');
+    await settle(20);
+    expect(texts).toEqual(['가', '나다', '라마']);
+    vi.mocked(invoke).mockImplementationOnce((async () => {
+      texts = ['가나다', '라마'];
+      viewRevision += 1;
+      return view(texts);
+    }) as never);
+    root.querySelector('.caret-input')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', metaKey: true, bubbles: true }));
+    await settle(20);
+    type(root, 'x');
+    await settle(450);
+    expect(texts).toEqual(['가x나다', '라마']);
+  });
+
+  test('문단을 나누는 동안 누른 자리는 차례가 밀려도 누른 그 글이다', async () => {
+    const root = await open();
+    clickAt(root, 62, 106);
+    const release = hold('editor_replace_text');
+    press(root, 'Enter');
+    await settle(10);
+    clickAt(root, 74, 126); // 라마| — 지금은 둘째 문단, 나눈 뒤엔 셋째
+    release();
+    await settle(20);
+    type(root, 'x');
+    await settle(450);
+    expect(texts).toEqual(['가', '나다', '라마x']);
+  });
+
+  test('⇧Enter 는 앞 결과로 · Ctrl+Y 는 다시 하기 · 세 번 누르면 문단 전체', async () => {
+    texts = ['가나가', '가라'];
+    const root = await open();
+    q(root, '[data-action="find"]').click();
+    await settle();
+    const field = root.querySelector<HTMLInputElement>('.find-text')!;
+    field.value = '가';
+    const enter = async (shiftKey: boolean) => {
+      field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey, bubbles: true }));
+      await settle(10);
+      return root.querySelector('.find-count')!.textContent!.split(' · ')[0];
+    };
+    expect([await enter(false), await enter(false), await enter(true), await enter(true)]).toEqual(['1 / 3', '2 / 3', '1 / 3', '3 / 3']);
+    root.querySelector('.caret-input')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'y', ctrlKey: true, bubbles: true }));
+    await settle(10);
+    expect(last('editor_redo')).toBeDefined();
+    const host = root.querySelector('.nk-page')!;
+    host.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, detail: 3, clientX: 62 * SCALE, clientY: 106 * SCALE }));
+    type(root, '나');
+    await settle(450);
+    expect(texts).toEqual(['나', '가라']);
+  });
+
+  test('자동 저장: 쉬지 않고 쳐도 복구본이 5분 넘게 묵지 않고 · 실패는 한 번만 알린다', async () => {
+    const root = await open();
+    vi.useFakeTimers();
+    try {
+      clickAt(root, 86, 106);
+      const saves = () => calls.filter(([name]) => name === 'editor_autosave').length;
+      for (let minute = 0; minute < 6; minute += 1) {
+        type(root, 'x');
+        await vi.advanceTimersByTimeAsync(60_000); // 2분을 못 채우고 또 친다
+      }
+      expect(saves()).toBe(1);
+      expect(errorText(root)).toContain('자동 저장(복구본) 실패'); // 가짜 바탕은 이 명령을 모른다
+      q(root, '.editor-error').click();
+      type(root, 'y');
+      await vi.advanceTimersByTimeAsync(AUTOSAVE_MS + 1000);
+      expect(saves()).toBeGreaterThan(1);
+      expect((root.querySelector('.editor-error') as HTMLElement).hidden).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
