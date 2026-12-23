@@ -21,10 +21,16 @@ fn next_revision_base() -> u64 {
     REVISION_BASE.fetch_add(1 << 32, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// 되돌리기 깊이(판 수). 판마다 문서 모델을 통째로 들고 있다(잰 값: 문단 623개 문서 판당 1.6MB · 1,523개 3.8MB) —
+/// 종일 고치면 수 GB 가 되던 것을 큰 명세서도 1GB 남짓에서 멈춘다.
+const UNDO_LIMIT: usize = 300;
+
 pub struct EditorSession {
     dir: tempfile::TempDir,
     versions: Vec<Version>,
     current: usize,
+    /// 되돌리기 깊이(`UNDO_LIMIT` · 테스트는 줄여 쓴다).
+    undo_limit: usize,
     /// 판이 바뀔 때마다(`reload`) 느는 번호.
     revision: u64,
     /// 연 판 · 마지막으로 저장한 판(그 판이 되돌리기 뒤 새 고침으로 버려지면 `None`). 지금 판과 다르면 「고친 것이 있다」.
@@ -272,6 +278,7 @@ impl EditorSession {
                 generated: false,
             }],
             current: 0,
+            undo_limit: UNDO_LIMIT,
             revision: next_revision_base(),
             saved: Some(0),
             dialect,
@@ -2932,6 +2939,7 @@ impl EditorSession {
             generated: true,
         });
         self.current = self.versions.len() - 1;
+        self.trim_undo();
         self.reload()?;
         if let Some(model) = self.versions[self.current].model.as_mut() {
             align_cell_ids(&mut model.document, &self.document);
@@ -2946,6 +2954,41 @@ impl EditorSession {
             self.saved = None;
         }
         self.versions.truncate(self.current + 1);
+    }
+
+    /// 되돌리기 깊이를 넘으면 가장 오래된 다시 구운 판부터 버린다. 연 판(0) · 지금 판 · 저장한 판은 남긴다
+    /// (버린 자리 앞으로 되돌리면 저장한 판이나 연 판으로 간다).
+    /// ⛔ 모델만 버렸다가 배치본을 다시 해석하지 않는다 — 배치본의 그림은 1×1 이라 그림을 잃은 채 저장된다.
+    fn trim_undo(&mut self) {
+        while self.versions.len() > self.undo_limit + 1 {
+            let Some(at) = (1..self.versions.len()).find(|&at| {
+                let version = &self.versions[at];
+                // 남는 판의 모델이 이 파일에서 해석된 것이면(검증 저장이 대조한다) 두고 다음 것을 본다.
+                let is_origin = || {
+                    self.versions.iter().enumerate().any(|(other, each)| {
+                        other != at
+                            && each
+                                .model
+                                .as_ref()
+                                .is_some_and(|model| model.origin == version.path)
+                    })
+                };
+                at != self.current && self.saved != Some(at) && version.generated && !is_origin()
+            }) else {
+                return;
+            };
+            let dropped = self.versions.remove(at);
+            for path in std::iter::once(dropped.path).chain(dropped.real) {
+                std::fs::remove_file(path).ok();
+            }
+            // 뒤 판들이 한 칸씩 당겨진다 — 어긋나면 고친 문서가 「저장됨」으로 보인다.
+            if self.current > at {
+                self.current -= 1;
+            }
+            self.saved = self
+                .saved
+                .map(|saved| if saved > at { saved - 1 } else { saved });
+        }
     }
 
     /// 연(또는 마지막으로 저장한) 뒤 고친 것이 있는가(닫을 때 저장을 묻는다). 되돌려 그 판으로 오면 없다.
@@ -2988,6 +3031,7 @@ impl EditorSession {
             generated: false,
         });
         self.current = self.versions.len() - 1;
+        self.trim_undo();
         self.reload()
     }
 
@@ -3813,6 +3857,124 @@ mod tests {
             2,
             "임시 파일이 남지 않는다"
         );
+    }
+
+    /// 새 의견서를 열고 되돌리기 깊이를 줄인 세션 · 본문 문단 글 읽기/바꾸기.
+    fn short_undo(temp: &tempfile::TempDir, limit: usize) -> EditorSession {
+        let path = temp.path().join("의견서.HLT");
+        crate::save_new_opinion_as_new(&path, crate::WriteOptions::default()).unwrap();
+        let mut session = EditorSession::open(&path).unwrap();
+        session.undo_limit = limit;
+        session
+    }
+    fn body(session: &EditorSession) -> String {
+        session.paragraphs()[1].text.clone()
+    }
+    fn edit(session: &mut EditorSession, text: &str) {
+        let id = session.paragraphs()[1].id.clone();
+        session.replace_text(&id, text).unwrap();
+    }
+
+    /// 되돌리기 깊이: 가장 오래된 판부터 버리고 최근 판들은 차례대로 되돌리고 다시 한다. 그 앞은 연 상태로 간다.
+    #[test]
+    fn undo_and_redo_walk_across_the_depth_limit() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut session = short_undo(&temp, 3);
+        let opened = body(&session);
+        for n in 1..=8 {
+            edit(&mut session, &format!("고침 {n}"));
+            assert!(session.versions.len() <= 4);
+        }
+        for text in ["고침 7", "고침 6", opened.as_str()] {
+            assert!(session.undo().unwrap());
+            assert_eq!(body(&session), text);
+        }
+        assert!(!session.undo().unwrap());
+        for text in ["고침 6", "고침 7", "고침 8"] {
+            assert!(session.redo().unwrap());
+            assert_eq!(body(&session), text);
+        }
+        assert!(!session.redo().unwrap());
+        // 되돌린 뒤 고쳐도(뒤 판을 버린다) 깊이와 차례가 맞는다.
+        session.undo().unwrap();
+        for n in 9..=12 {
+            edit(&mut session, &format!("고침 {n}"));
+        }
+        assert_eq!(session.versions.len(), 4);
+        session.undo().unwrap();
+        assert_eq!(body(&session), "고침 11");
+        // 버린 판의 파일이 작업 폴더에 쌓이지 않는다(연 판 · 지금 판).
+        assert_eq!(std::fs::read_dir(session.dir.path()).unwrap().count(), 2);
+    }
+
+    /// 깊이를 넘겨 고쳐도 「저장한 판」은 남고, 되돌려 그 판에 오면 고친 것이 없다 — 다른 판을 저장한 판으로 착각하지 않는다.
+    #[test]
+    fn the_saved_version_survives_the_depth_limit() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut session = short_undo(&temp, 3);
+        let target = temp.path().join("저장.HLT");
+        for n in 1..=5 {
+            edit(&mut session, &format!("고침 {n}"));
+        }
+        session.save_over(&target).unwrap();
+        assert!(!session.is_dirty());
+        for n in 6..=12 {
+            edit(&mut session, &format!("고침 {n}"));
+            assert!(session.is_dirty(), "고침 {n}");
+            assert!(session.versions.len() <= 4);
+        }
+        session.undo().unwrap();
+        assert_eq!(body(&session), "고침 11");
+        assert!(session.is_dirty());
+        session.undo().unwrap();
+        assert_eq!(body(&session), "고침 5");
+        assert!(!session.is_dirty());
+        session.undo().unwrap();
+        assert!(session.is_dirty(), "연 판은 저장한 판이 아니다");
+        session.redo().unwrap();
+        assert!(!session.is_dirty());
+        // 저장한 판이 되돌리기 뒤 새 고침으로 버려지면 어느 판도 「저장됨」이 아니다.
+        session.undo().unwrap();
+        edit(&mut session, "다른 길");
+        assert!(session.is_dirty());
+        session.undo().unwrap();
+        assert!(session.is_dirty());
+    }
+
+    /// 깊이를 넘겨 고치고 되돌려 저장해도 그림은 원본 바이트 그대로다(배치본의 1×1 그림이 섞이지 않는다).
+    #[test]
+    fn pictures_survive_undo_past_the_depth_limit() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut session = short_undo(&temp, 3);
+        let mut png = Vec::new();
+        image::RgbImage::from_fn(40, 20, |x, y| {
+            image::Rgb([(x * 6) as u8, (y * 12) as u8, 90])
+        })
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+        let after = session.paragraphs()[1].id.clone();
+        session.insert_picture(&after, &png).unwrap();
+        let pictures = |session: &mut EditorSession, name: &str| {
+            let path = temp.path().join(name);
+            session.save_over(&path).unwrap();
+            let (_, payloads) = hml_document_from_hlt(&path).unwrap();
+            payloads
+                .into_iter()
+                .map(|payload| payload.bytes)
+                .collect::<Vec<_>>()
+        };
+        let pixels = |bytes: &[u8]| image::load_from_memory(bytes).unwrap().to_rgb8();
+        let before = pictures(&mut session, "넣자마자.HLT");
+        assert_eq!(before.len(), 1);
+        assert_eq!(pixels(&before[0]), pixels(&png));
+        session.mark_unsaved();
+        for n in 1..=8 {
+            edit(&mut session, &format!("고침 {n}"));
+        }
+        session.undo().unwrap();
+        session.undo().unwrap();
+        assert_eq!(body(&session), "고침 6");
+        assert_eq!(pictures(&mut session, "되돌린 뒤.HLT"), before);
     }
 
     /// 크기 바꾸기: 표 칸 안 그림은 칸 폭에서 멈추고, 본문 그림은 쪽 본문 폭(174mm)까지 큰다.
