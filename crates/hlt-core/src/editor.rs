@@ -2987,6 +2987,7 @@ impl EditorSession {
         // 그림 본문은 고칠 때(수식 넣기)만 복사한다 — 글·서식 고침은 빈 목록에 덧붙인 것이 없으면 그대로 나눠 쓴다.
         let mut payloads_for_edit: Vec<GeneratedImagePayload> = Vec::new();
         self.cp949_substitutions.clear();
+        let headings = registered_headings(&document);
         edit(&mut document, &mut payloads_for_edit)?;
         // 모든 모델 고침이 지나는 관문 — 붙여넣은 글의 CP949 밖 글자를 여기서 바꾼다(대응 없는 글자는 고침 거부).
         let substitutions = crate::make_cp949_safe(&mut document)?;
@@ -2994,6 +2995,7 @@ impl EditorSession {
             std::sync::Arc::make_mut(&mut payloads).extend(payloads_for_edit);
         }
         renumber(&mut document);
+        rename_sections(&mut document, &headings);
         let used: std::collections::BTreeSet<&str> = document
             .images
             .iter()
@@ -3347,7 +3349,7 @@ fn renumber(model: &mut HmlDocument) {
         }
     }
     old.sort_by_key(|image| image.occurrence);
-    // 자리 = (닻 문단 차례, 표 칸 그림이면 (표 안 칸 차례, 칸 안 그림 차례)) — 문단 자기 그림이 표 칸 그림보다 앞.
+    // 자리 = (닻 문단 차례, 표 칸 그림이면 (표 안 칸 차례, 칸 안 그림 차례), 문단 안 그림 차례) — 문단 자기 그림이 표 칸 그림보다 앞.
     let place = |image: &crate::HmlImage| {
         let cell = image.cell_id.as_deref().and_then(|cell_id| {
             let cell = model.cells.iter().find(|cell| cell.id == cell_id)?;
@@ -3359,10 +3361,15 @@ fn renumber(model: &mut HmlDocument) {
             let within = cell.image_ids.iter().position(|id| *id == image.id)?;
             Some((rank, within))
         });
-        (
-            paragraph_at(image.paragraph_id.as_deref()).unwrap_or(usize::MAX),
-            cell,
-        )
+        let paragraph = paragraph_at(image.paragraph_id.as_deref());
+        let within = match (cell, paragraph) {
+            (None, Some(at)) => model.paragraphs[at]
+                .image_ids
+                .iter()
+                .position(|id| *id == image.id),
+            _ => None,
+        };
+        (paragraph.unwrap_or(usize::MAX), cell, within)
     };
     for image in fresh {
         let at = place(&image);
@@ -3387,6 +3394,51 @@ fn renumber(model: &mut HmlDocument) {
     }
     model.summary.image_count = model.images.len() as u64;
     model.summary.content_paragraph_count = model.paragraphs.len() as u64;
+}
+
+/// 절마다 표제 문단(그 절의 첫 표제)의 글.
+fn heading_texts(model: &HmlDocument) -> std::collections::BTreeMap<String, String> {
+    let mut out = std::collections::BTreeMap::new();
+    for paragraph in &model.paragraphs {
+        if let (Some(section), Some(_)) = (&paragraph.section_id, &paragraph.marker) {
+            out.entry(section.clone())
+                .or_insert_with(|| paragraph.text.trim().to_string());
+        }
+    }
+    out
+}
+
+/// 구조 창에 적힌 이름(절 기록)이 표제 글과 같은 절.
+fn registered_headings(model: &HmlDocument) -> std::collections::BTreeSet<String> {
+    let texts = heading_texts(model);
+    model
+        .sections
+        .iter()
+        .filter(|section| texts.get(&section.id) == Some(&section.title))
+        .map(|section| section.id.clone())
+        .collect()
+}
+
+/// 표제 글을 고쳤으면(번호 다시 매기기 등) 통특기 왼쪽 구조 창의 이름도 새 글로 — 안 그러면 구조 창만 옛 번호로 남는다.
+/// 연 파일에서 이름과 글이 이미 달랐던 절(`registered` 에 없다)은 건드리지 않는다.
+fn rename_sections(model: &mut HmlDocument, registered: &std::collections::BTreeSet<String>) {
+    /// 절 기록의 이름 칸(바이트).
+    const NAME_BYTES: usize = 51;
+    let texts = heading_texts(model);
+    for section in &mut model.sections {
+        let Some(text) = texts.get(&section.id).filter(|text| {
+            registered.contains(&section.id)
+                && **text != section.title
+                && text.starts_with('【')
+                && text.ends_with('】')
+                && encoding_rs::EUC_KR.encode(text).0.len() <= NAME_BYTES
+        }) else {
+            continue;
+        };
+        section.title.clone_from(text);
+        section.kind = crate::hml::section_kind(text).to_string();
+        section.level = crate::hml::section_level(text, &[]);
+    }
 }
 
 /// 고친 뒤 모델 칸 id 를 다시 읽은 판(쪽 계획 · 화면)의 칸 id(`cell:표:행:차례`)로 맞춘다.
@@ -3523,8 +3575,6 @@ fn cells(inlines: &[HmlInline]) -> Vec<Cell> {
     out
 }
 
-/// 글자열 바꾸기 — 앞뒤 같은 칸은 그대로(서식·그림 유지) · 가운데만 새 글자로. 새 글자는 바로 앞 칸 서식.
-/// 그림은 글자에서 `_` 로 보인다 — 새 글에 `_` 가 남은 만큼 앞뒤 그림이 산다.
 /// 칸 글자 · 그림 차례로 칸의 `inlines` · `text`(그림 뺌) · `image_ids` 를 다시 만든다.
 fn set_cell(cell: &mut crate::HmlCell, edited: &[Cell]) {
     cell.inlines = inlines(edited);
@@ -3638,21 +3688,20 @@ fn format_tag(format: CharacterFormat) -> &'static str {
     }
 }
 
+/// 글자열 바꾸기 — 앞뒤 같은 칸은 그대로(서식·그림 유지) · 가운데만 새 글자로. 새 글자는 바로 앞 칸 서식.
+/// 그림은 글자에서 `_` 로 보인다 — 새 글에 `_` 가 남은 만큼 앞뒤 그림이 산다.
+/// 바뀐 가운데에 그림이 있으면 새 글의 `_` 에 옛 그림을 차례대로 잇는다(`kept_marks`).
 fn splice(old: &[Cell], new: &[char]) -> Vec<Cell> {
-    let visible = |cell: &Cell| match cell {
-        Cell::Char(ch, ..) => *ch,
-        Cell::Image(_) => '_',
-    };
     let prefix = old
         .iter()
         .zip(new)
-        .take_while(|(cell, ch)| visible(cell) == **ch)
+        .take_while(|(cell, ch)| shown(cell) == **ch)
         .count();
     let suffix = old[prefix..]
         .iter()
         .rev()
         .zip(new[prefix..].iter().rev())
-        .take_while(|(cell, ch)| visible(cell) == **ch)
+        .take_while(|(cell, ch)| shown(cell) == **ch)
         .count();
     let mut out: Vec<Cell> = old[..prefix].to_vec();
     let (formats, size) = old[..prefix]
@@ -3664,11 +3713,84 @@ fn splice(old: &[Cell], new: &[char]) -> Vec<Cell> {
             Cell::Image(_) => None,
         })
         .unwrap_or_default();
-    for ch in &new[prefix..new.len() - suffix] {
-        out.push(Cell::Char(*ch, formats.clone(), size));
+    let kept = kept_marks(old, new, prefix, suffix);
+    for (at, ch) in new.iter().enumerate().take(new.len() - suffix).skip(prefix) {
+        out.push(match kept.get(&at) {
+            Some(&mark) => old[mark].clone(),
+            None => Cell::Char(*ch, formats.clone(), size),
+        });
     }
     out.extend_from_slice(&old[old.len() - suffix..]);
     out
+}
+
+/// 화면 · 요청에서 보이는 글자(그림 = `_`).
+fn shown(cell: &Cell) -> char {
+    match cell {
+        Cell::Char(ch, ..) => *ch,
+        Cell::Image(_) => '_',
+    }
+}
+
+/// 앞 `prefix` · 뒤 `suffix` 를 뺀 바뀐 가운데에서, 새 글의 `_` 자리 → 이어 쓸 옛 `_` 칸 자리. 한 문단의 두 곳을 함께 고치면 그 사이
+/// 그림이 바뀐 가운데에 든다 — 글자로만 옮기면 그림이 말없이 `_` 글자가 된다. 수가 다르면(그림 하나를 지웠다 · `_` 를 새로 쳤다)
+/// 앞뒤 글이 가장 많이 같은 것끼리 차례를 지켜 짝짓는다.
+fn kept_marks(
+    old: &[Cell],
+    new: &[char],
+    prefix: usize,
+    suffix: usize,
+) -> std::collections::BTreeMap<usize, usize> {
+    let (old_end, new_end) = (old.len() - suffix, new.len() - suffix);
+    if !old[prefix..old_end]
+        .iter()
+        .any(|cell| matches!(cell, Cell::Image(_)))
+    {
+        return Default::default();
+    }
+    let ours: Vec<usize> = (prefix..old_end)
+        .filter(|&at| shown(&old[at]) == '_')
+        .collect();
+    let theirs: Vec<usize> = (prefix..new_end).filter(|&at| new[at] == '_').collect();
+    if ours.len() == theirs.len() {
+        return theirs.into_iter().zip(ours).collect();
+    }
+    // 짝 수가 먼저, 그다음 이어진 앞뒤 글자 수.
+    let score = |a: usize, b: usize| {
+        let before = old[..a]
+            .iter()
+            .rev()
+            .zip(new[..b].iter().rev())
+            .take_while(|(cell, ch)| shown(cell) == **ch)
+            .count();
+        let after = old[a + 1..]
+            .iter()
+            .zip(&new[b + 1..])
+            .take_while(|(cell, ch)| shown(cell) == **ch)
+            .count();
+        1_000 + before.min(400) + after.min(400)
+    };
+    let mut best = vec![vec![0; theirs.len() + 1]; ours.len() + 1];
+    for i in (0..ours.len()).rev() {
+        for j in (0..theirs.len()).rev() {
+            best[i][j] = best[i + 1][j]
+                .max(best[i][j + 1])
+                .max(score(ours[i], theirs[j]) + best[i + 1][j + 1]);
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    let mut kept = std::collections::BTreeMap::new();
+    while i < ours.len() && j < theirs.len() {
+        if best[i][j] == score(ours[i], theirs[j]) + best[i + 1][j + 1] {
+            kept.insert(theirs[j], ours[i]);
+            (i, j) = (i + 1, j + 1);
+        } else if best[i][j] == best[i + 1][j] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    kept
 }
 
 fn inlines(cells: &[Cell]) -> Vec<HmlInline> {

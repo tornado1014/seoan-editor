@@ -70,6 +70,10 @@ hlt-cli edit-as-new doc.HLT doc-2.HLT --operations ops.json
 ```
 - id 는 모두 **입력 파일**의 `inspect` id 다(거는 차례는 명령이 맞춘다). 문단 id 는 차례라, 나눠 부르면 두 번째부터는 새 파일을 다시 `inspect` 해야 한다. 그래서 한 요청에 담는다.
 - `text` 의 `\n` = 문단 나누기 · `merge` = 앞 문단에 붙이기. 표가 든 문단은 거절한다(칸은 `cell_id`).
+- 그림은 `text` 에서 `_` 한 글자로 보인다. 그림이 든 문단을 고칠 때 `_` 를 그대로 두면 그림이 남고, 빼면 그림이 지워진다(`warnings` 로 알린다).
+- 한 요청에서 서로 덮는 고침(같은 문단에 `text` 둘 · `merge` 로 붙일 자리 앞에 넣는 그림)은 `operations_conflict` 로 거절한다. `details.operation` = 요청의 몇째 고침인지. 모르는 이름의 칸이 있으면 `operation_unknown`.
+- CP949 밖 글자는 대응표로 바뀌고 결과의 `cp949_substitutions` 에 남는다 — 비어 있지 않으면 사용자에게 보여 준다.
+- 표제(【청구항 3】 …)의 글을 고치면 왼쪽 구조 창의 이름도 따라 바뀐다.
 - 고친 파일은 서안이 다시 굽는다(내용 · 서식은 그대로 · 쪽 배치는 다시 잰다).
 - `text` 안에 새 줄로 쓴 【…】은 제출 XML 에서는 표제로 읽히지만 HLT 의 구조(왼쪽 구조 창)에는 등록되지 않는다. 【청구항 N】을 새로 넣는 일은 앱의 「식별항목 넣기」가 낫다.
 
@@ -82,7 +86,7 @@ hlt-cli edit-as-new doc.HLT doc-2.HLT --operations ops.json
    hlt-cli edit-plan-variable doc.HLT --operations ops.json     # 미리 보기: decisions[].status = ready
    hlt-cli save-variable-as-new doc.HLT doc-2.HLT --operations ops.json
    ```
-   `skipped` 의 `reason: source_mismatch` = 문단 글이 바뀌었다 → ops.py 를 다시 돌려라. `plain_code_unavailable` = 빈 문단 · `hidden_controls_unsupported` = 표 · 그림이 든 문단 → `edit-as-new`(칸은 `cell_id`)로 고친다. `section_anchor_unsupported` = 【…】 표제의 길이가 바뀐다(바이트 수가 같을 때만 여기서 된다) → `edit-as-new`.
+   `skipped` 의 `reason: source_mismatch` = 문단 글이 바뀌었다 → ops.py 를 다시 돌려라. `plain_code_unavailable` = 빈 문단 · `hidden_controls_unsupported` = 표가 든 문단 · `image_marker_changed` = 그림 자리 `_` 가 바뀌었다 → `edit-as-new`(칸은 `cell_id`)로 고친다. `section_anchor_unsupported` = 【…】 표제의 길이가 바뀐다(바이트 수가 같을 때만 여기서 되고, 그때도 왼쪽 구조 창의 이름은 그대로 남는다) → `edit-as-new`.
 
 **서식 · 표 · 문단모양** (요청 형식 = `hlt-cli help <명령>` 의 `request_schema`)
 - 글자서식: `format-plan` → `save-formats-as-new` · 표 칸 글자서식: `cell-format-plan` → `save-cell-formats-as-new`

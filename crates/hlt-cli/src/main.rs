@@ -1573,7 +1573,7 @@ struct EditRequest {
 /// 편집기 고침 한 가지: 문단 글(`\n` = 줄 나누기 · 청구항 줄 수가 바뀌는 보정) · 앞 문단에 붙이기(줄 줄이기) · 표 칸 글 ·
 /// 그림 바꾸기(도면 보정) · 그림 넣기(문단 뒤 · 종이보다 크면 줄인다).
 #[derive(serde::Deserialize, schemars::JsonSchema)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 enum EditOperation {
     Text {
         paragraph_id: String,
@@ -1608,6 +1608,8 @@ struct EditResult {
     input_source: String,
     output_source: String,
     operation_count: usize,
+    /// 통특기에 없는 글자를 바꾼 것(`generate-hlt` 와 같은 꼴 · 없으면 빈 목록).
+    cp949_substitutions: Vec<hlt_core::Cp949Substitution>,
     /// `--amendment` 를 줬으면 보정서 항목 수.
     #[serde(skip_serializing_if = "Option::is_none")]
     amendment_items: Option<usize>,
@@ -1625,9 +1627,88 @@ struct EditResult {
     basis: Option<Vec<hlt_core::ClaimBasis>>,
 }
 
+fn request_error(reason: &str, operations: &[usize]) -> CoreError {
+    let mut error = CoreError::new(ErrorCode::VerificationFailed, "operations", false);
+    error.details.insert("reason".into(), reason.into());
+    let places: Vec<String> = operations.iter().map(|at| (at + 1).to_string()).collect();
+    // 요청에 적은 차례(1부터).
+    error.details.insert("operation".into(), places.join(", "));
+    error
+}
+
+/// 요청 읽기 — 틀린 고침이 있으면 몇째인지 알린다(모르는 이름의 칸이 있으면 무시하지 않고 거절한다).
+fn read_operations(path: &Path) -> Result<Vec<EditOperation>, CoreError> {
+    let unread = || CoreError::new(ErrorCode::VerificationFailed, "operations", false);
+    let bytes = std::fs::read(path).map_err(|_| unread())?;
+    if let Ok(request) = serde_json::from_slice::<EditRequest>(&bytes) {
+        return Ok(request.operations);
+    }
+    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| unread())?;
+    let wrong = value["operations"].as_array().and_then(|operations| {
+        operations
+            .iter()
+            .position(|each| serde_json::from_value::<EditOperation>(each.clone()).is_err())
+    });
+    Err(wrong.map_or_else(unread, |at| request_error("operation_unknown", &[at])))
+}
+
+fn paragraph_index(id: &str) -> Option<usize> {
+    id.strip_prefix("paragraph:")?.parse().ok()
+}
+
+/// 거는 차례. id 는 모두 입력 파일 것인데 문단 id 는 차례라, 문단이 늘고 주는 고침은 뒤 문단부터 건다. 붙이기는 글을 다 고친 뒤에
+/// 건다 — 먼저 붙이면 앞 문단의 새 글이 붙인 글까지 덮는다. 서로 덮는 고침(같은 문단에 글 둘 · 붙일 자리에 넣는 그림)은 거절한다.
+fn ordered(operations: &[EditOperation]) -> Result<Vec<&EditOperation>, CoreError> {
+    let mut targets = std::collections::BTreeMap::new();
+    let mut pictures = std::collections::BTreeMap::new();
+    for (at, operation) in operations.iter().enumerate() {
+        let target = match operation {
+            EditOperation::Text { paragraph_id, .. } => ("text", paragraph_id),
+            EditOperation::Merge { merge } => ("merge", merge),
+            EditOperation::Cell { cell_id, .. } => ("cell", cell_id),
+            EditOperation::Picture { image_id, .. } => ("picture", image_id),
+            EditOperation::InsertPicture {
+                insert_picture_after,
+                ..
+            } => {
+                pictures.insert(paragraph_index(insert_picture_after), at);
+                continue;
+            }
+            EditOperation::Review { .. } => continue,
+        };
+        if let Some(first) = targets.insert(target, at) {
+            return Err(request_error("operations_conflict", &[first, at]));
+        }
+    }
+    for (at, operation) in operations.iter().enumerate() {
+        if let EditOperation::Merge { merge } = operation
+            && let Some(before) = paragraph_index(merge).and_then(|index| index.checked_sub(1))
+            && let Some(&picture) = pictures.get(&Some(before))
+        {
+            return Err(request_error("operations_conflict", &[picture, at]));
+        }
+    }
+    let back = |id: &str| std::cmp::Reverse(paragraph_index(id).unwrap_or(0));
+    let mut order: Vec<(usize, &EditOperation)> = operations.iter().enumerate().collect();
+    order.sort_by_key(|(at, operation)| match operation {
+        EditOperation::Picture { .. } | EditOperation::Cell { .. } => (0, back(""), 0, 0),
+        // 같은 문단이면 그 뒤에 넣는 그림이 먼저(글을 나눠도 마지막 조각 뒤에 남는다) · 그림이 여럿이면 뒤에 적은 것부터.
+        EditOperation::InsertPicture {
+            insert_picture_after: id,
+            ..
+        } => (1, back(id), 0, operations.len() - at),
+        EditOperation::Text {
+            paragraph_id: id, ..
+        } => (1, back(id), 1, 0),
+        EditOperation::Merge { merge: id } => (2, back(id), 0, 0),
+        // 보정안은 문단 차례를 바꾸니 맨 나중에(다른 고침의 id 는 입력 파일 기준).
+        EditOperation::Review { .. } => (3, back(""), 0, 0),
+    });
+    Ok(order.into_iter().map(|(_, operation)| operation).collect())
+}
+
 /// 편집기 고침을 걸고 새 이름으로 저장한다(보정서생성 앞 단계: `edit-as-new` → `export-amendment <fin> <after.HLT> <out.fin>`).
-/// id 는 입력 파일의 `inspect` 문단 · 칸 · 그림 id 다. 고칠 때마다 문단 id 가 차례대로 다시 매겨지므로 칸 글 · 그림 바꾸기를
-/// 먼저, 문단 고침은 뒤 문단부터 건다(앞 문단 번호가 밀리지 않는다 · 같은 문단이면 그 뒤에 넣는 그림이 먼저).
+/// id 는 입력 파일의 `inspect` 문단 · 칸 · 그림 id 다(거는 차례 = `ordered`).
 fn run_edit_as_new(args: &[String], stdout: &mut impl Write) -> u8 {
     const COMMAND: &str = "edit-as-new";
     // 보정서까지(선택): `--amendment <새.fin> --dta-name <이름.dta> --date <YYYY-MM-DD>` — 같은 세션에서 낸다.
@@ -1655,44 +1736,34 @@ fn run_edit_as_new(args: &[String], stdout: &mut impl Write) -> u8 {
                 false,
             ));
         }
-        let request: EditRequest = std::fs::read(operations)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .ok_or_else(|| CoreError::new(ErrorCode::VerificationFailed, "operations", false))?;
+        let operations = read_operations(Path::new(operations))?;
+        let order = ordered(&operations)?;
         if Path::new(output).exists() || amendment.is_some_and(|(fin, ..)| Path::new(fin).exists())
         {
             return Err(CoreError::new(ErrorCode::OutputExists, COMMAND, false));
         }
         let mut session = hlt_core::EditorSession::open(Path::new(input))?;
         let mut review_outcome = None;
-        let mut order: Vec<&EditOperation> = request.operations.iter().collect();
-        let index = |id: &str| {
-            id.strip_prefix("paragraph:")
-                .and_then(|n| n.parse::<i64>().ok())
-                .unwrap_or(0)
-        };
-        order.sort_by_key(|operation| match operation {
-            EditOperation::Picture { .. } | EditOperation::Cell { .. } => (0, 0, 0),
-            EditOperation::InsertPicture {
-                insert_picture_after: id,
-                ..
-            } => (1, -index(id), 0),
-            EditOperation::Text {
-                paragraph_id: id, ..
-            }
-            | EditOperation::Merge { merge: id } => (1, -index(id), 1),
-            // 보정안은 문단 차례를 바꾸니 맨 나중에(다른 고침의 id 는 입력 파일 기준).
-            EditOperation::Review { .. } => (2, 0, 0),
-        });
+        let mut cp949_substitutions = Vec::new();
+        // 문단마다 그 고침으로 는 문단 수 — 뒤에 거는 붙이기의 id 를 그만큼 민다.
+        let mut grown = std::collections::BTreeMap::new();
         let read_picture = |path: &str| {
             std::fs::read(path).map_err(|_| CoreError::new(ErrorCode::IoError, COMMAND, false))
         };
         for operation in order {
+            let paragraphs = session.document.paragraphs.len();
+            let pictures = session.document.images.len();
             match operation {
                 EditOperation::Text { paragraph_id, text } => {
                     session.replace_text(paragraph_id, text)?;
                 }
-                EditOperation::Merge { merge } => session.merge_with_previous(merge)?,
+                EditOperation::Merge { merge } => match paragraph_index(merge) {
+                    Some(index) => {
+                        let shift: usize = grown.range(..index).map(|(_, more)| more).sum();
+                        session.merge_with_previous(&format!("paragraph:{}", index + shift))?;
+                    }
+                    None => session.merge_with_previous(merge)?,
+                },
                 EditOperation::Cell { cell_id, text } => {
                     session.replace_cell_text(cell_id, text)?
                 }
@@ -1733,6 +1804,28 @@ fn run_edit_as_new(args: &[String], stdout: &mut impl Write) -> u8 {
                         Some(session.apply_review(&chosen.claims, chosen.tracked, &picked)?);
                 }
             }
+            cp949_substitutions.append(&mut session.cp949_substitutions);
+            let (EditOperation::Text {
+                paragraph_id: id, ..
+            }
+            | EditOperation::InsertPicture {
+                insert_picture_after: id,
+                ..
+            }
+            | EditOperation::Cell { cell_id: id, .. }) = operation
+            else {
+                continue;
+            };
+            if let Some(index) = paragraph_index(id) {
+                *grown.entry(index).or_insert(0) +=
+                    session.document.paragraphs.len().saturating_sub(paragraphs);
+            }
+            let lost = pictures.saturating_sub(session.document.images.len());
+            if lost > 0 {
+                warnings.push(format!(
+                    "{id}: 새 글에 그림 자리(`_`)가 모자라 그림 {lost}개가 빠졌습니다. 그림을 남기려면 글에 `_` 를 그대로 두세요."
+                ));
+            }
         }
         let (mut amendment_items, mut claim_issues, mut marks, mut basis) =
             (None, None, None, None);
@@ -1761,7 +1854,7 @@ fn run_edit_as_new(args: &[String], stdout: &mut impl Write) -> u8 {
                 },
             )?;
             amendment_items = Some(export.amended + export.deleted);
-            warnings = not_included_warnings(&export.not_included);
+            warnings.extend(not_included_warnings(&export.not_included));
             amended_fin = Some((fin, export.fin));
         }
         session.save_as(Path::new(output))?;
@@ -1772,7 +1865,8 @@ fn run_edit_as_new(args: &[String], stdout: &mut impl Write) -> u8 {
         Ok(EditResult {
             input_source: file_name(input),
             output_source: file_name(output),
-            operation_count: request.operations.len(),
+            operation_count: operations.len(),
+            cp949_substitutions,
             amendment_items,
             review: review_outcome,
             claim_issues,
