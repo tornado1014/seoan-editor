@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 
-import { htmlRuns, landingOf, outlineTree, renderPage, richParagraph, repeatedSentences, documentStats } from './editor-view';
+import { htmlRuns, landingOf, outlineTree, renderPage, richParagraph, repeatedSentences, documentStats, sectionOf } from './editor-view';
 import type { OutlineNode } from './editor-view';
 
 describe('renderPage', () => {
@@ -85,6 +85,31 @@ describe('outline', () => {
         { 청구범위: ['청구항 1'] },
         { 요약서: ['요약'] },
         { 도면: ['도 1'] },
+      ],
+    });
+  });
+});
+
+describe('실용신안(【고안의 …】) 표제', () => {
+  const texts = ['【고안의 설명】', '【고안의 명칭】', '장치', '【고안의 내용】', '【해결하고자 하는 과제】', '과제', '【고안의 효과】', '효과', '【실용신안등록청구범위】', '【청구항 1】', '장치.', '【요약서】', '【요약】', '요약'];
+  const paragraphs = texts.map((text, i) => ({ id: `p${i}`, text }));
+
+  it('sectionOf: 상세설명 · 청구항 절을 특허와 같이 나눈다', () => {
+    expect([...sectionOf(paragraphs).values()]).toEqual([
+      ...Array(8).fill('description'),
+      ...Array(3).fill('claims'),
+      ...Array(3).fill('other'),
+    ]);
+  });
+
+  it('outlineTree: 큰 절 · 아래 절을 그대로 세우고 이름은 원래 표제대로 보인다', () => {
+    const shape = (node: OutlineNode): unknown =>
+      node.children.length ? { [node.label]: node.children.map(shape) } : node.label;
+    expect(shape(outlineTree('실용신안', paragraphs))).toEqual({
+      실용신안: [
+        { '고안의 설명': ['고안의 명칭', { '고안의 내용': ['해결하고자 하는 과제', '고안의 효과'] }] },
+        { 실용신안등록청구범위: ['청구항 1'] },
+        { 요약서: ['요약'] },
       ],
     });
   });

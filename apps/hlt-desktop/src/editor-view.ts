@@ -1,5 +1,6 @@
 // 편집 화면 쪽 그리기(P5). 쪽 계획(`page_plan`)의 글자·그림 자리를 그대로 놓는다 — 인쇄와 같은 배치.
 import type { CharacterFormatDto, PlannedPageDto } from './contracts';
+import { standardName } from './text';
 
 export const BOLD = 2;
 export const ITALIC = 4;
@@ -110,25 +111,24 @@ export function landingOf(
   return { paragraph: id, offset: Array.from(paragraphs[at].text).length };
 }
 
-/** 큰 절(뿌리 바로 아래). */
-const TOP = new Set(['발명의 설명', '청구범위', '특허청구범위', '요약서', '도면']);
-/** 둘째 절 아래 셋째 절: 【발명의 내용】 · 【선행기술문헌】 의 아래 칸. */
+/** 큰 절(뿌리 바로 아래) — 표준 이름(실용신안의 「고안」은 「발명」으로 맞춘 뒤 본다). */
+const TOP = new Set(['발명의 설명', '청구범위', '요약서', '도면']);
+/** 둘째 절 아래 셋째 절: 【발명의 내용】 · 【선행기술문헌】 의 아래 칸(표준 이름). */
 const THIRD: Record<string, Set<string>> = {
-  '발명의 내용': new Set(['해결하고자 하는 과제', '해결하려는 과제', '과제의 해결 수단', '발명의 효과']),
+  '발명의 내용': new Set(['해결하려는 과제', '과제의 해결 수단', '발명의 효과']),
   선행기술문헌: new Set(['특허문헌', '비특허문헌']),
 };
 /** 식별항목(통특기 우클릭 「식별항목」 7종 + 번호) — 그때 열린 가장 깊은 절 아래. */
 const ITEM = /^(도|표|청구항|수학식|화학식|반응식|참고도) [A-Za-z0-9]+$/;
 
-/** 문단마다 큰 절: 【발명의 설명】 → 상세설명 · 【청구범위】(【특허청구범위】) → 청구항 · 【요약서】 · 【도면】 · 첫 큰 절 앞 → 그 밖. */
+/** 문단마다 큰 절: 【발명의 설명】(【고안의 설명】) → 상세설명 · 【청구범위】(【특허청구범위】) → 청구항 · 【요약서】 · 【도면】 · 첫 큰 절 앞 → 그 밖. */
 export function sectionOf(paragraphs: { id: string; text: string }[]): Map<string, 'description' | 'claims' | 'other'> {
   const out = new Map<string, 'description' | 'claims' | 'other'>();
   let section: 'description' | 'claims' | 'other' = 'other';
   for (const paragraph of paragraphs) {
     const heading = /^\s*【([^】]+)】\s*$/.exec(paragraph.text)?.[1];
-    if (heading && TOP.has(heading)) {
-      section = heading === '발명의 설명' ? 'description' : heading === '청구범위' || heading === '특허청구범위' ? 'claims' : 'other';
-    }
+    const name = heading && standardName(heading.trim());
+    if (name && TOP.has(name)) section = name === '발명의 설명' ? 'description' : name === '청구범위' ? 'claims' : 'other';
     out.set(paragraph.id, section);
   }
   return out;
@@ -143,12 +143,13 @@ export function outlineTree(title: string, paragraphs: { id: string; text: strin
   for (const paragraph of paragraphs) {
     if (!/^\s*【[^】]+】\s*$/.test(paragraph.text)) continue;
     const node: OutlineNode = { id: paragraph.id, label: paragraph.text.trim().slice(1, -1), children: [] };
-    if (TOP.has(node.label)) {
+    const name = standardName(node.label);
+    if (TOP.has(name)) {
       root.children.push(node);
       [top, second, third] = [node, null, null];
     } else if (ITEM.test(node.label)) {
       (third ?? second ?? top ?? root).children.push(node);
-    } else if (second && THIRD[second.label]?.has(node.label)) {
+    } else if (second && THIRD[standardName(second.label)]?.has(name)) {
       second.children.push(node);
       third = node;
     } else {

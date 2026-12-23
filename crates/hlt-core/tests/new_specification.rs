@@ -169,3 +169,71 @@ fn a_new_utility_model_specification_is_editable() {
     );
     assert_eq!(shape(&saved).len(), shape(&out).len(), "문단 수가 그대로");
 }
+
+/// 빈 틀의 표제 아래마다 글을 채우고 도면에 그림을 넣은 명세서.
+fn filled(kind: SpecKind, body: &str) -> (tempfile::TempDir, EditorSession) {
+    let temp = tempfile::tempdir().unwrap();
+    let out = temp.path().join("명세서.HLT");
+    let options = SpecOptions {
+        drawings: true,
+        ..Default::default()
+    };
+    save_new_specification(&out, kind, options).unwrap();
+    let mut session = EditorSession::open(&out).unwrap();
+    let paragraphs = session.paragraphs();
+    let mut edits = Vec::new();
+    for pair in paragraphs.windows(2) {
+        let text = match pair[0].text.trim() {
+            "【고안의 명칭】" | "【발명의 명칭】" => "시험 장치{TEST APPARATUS}",
+            "【도면의 간단한 설명】" => "도 1은 장치를 나타낸다.",
+            "【고안을 실시하기 위한 구체적인 내용】" | "【발명을 실시하기 위한 구체적인 내용】" => {
+                body
+            }
+            "【부호의 설명】" => "10: 몸체",
+            "【청구항 1】" => "몸체를 포함하는 장치.",
+            "【대표도】" => "도 1",
+            "【도 1】" => continue,
+            _ => "시험 문단이다.",
+        };
+        if pair[0].text.trim().starts_with('【') && pair[1].text.is_empty() {
+            edits.push((pair[1].id.clone(), text.to_string()));
+        }
+    }
+    session.replace_texts(&edits).unwrap();
+    let mut png = Vec::new();
+    image::RgbImage::from_pixel(80, 40, image::Rgb([0, 0, 0]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let figure = session
+        .paragraphs()
+        .into_iter()
+        .find(|p| p.text.trim() == "【도 1】")
+        .unwrap()
+        .id;
+    session.insert_picture(&figure, &png).unwrap();
+    (temp, session)
+}
+
+/// 다 채운 실용신안(【고안의 …】)은 특허와 같이 걸리는 것이 없고, 상세설명 점검(도면 · 부호)은 특허와 같이 걸린다.
+#[test]
+fn a_filled_utility_model_is_checked_like_a_patent() {
+    let body = "도 1을 참조하면 장치는 몸체(10)를 포함한다.";
+    for kind in [SpecKind::Patent, SpecKind::Utility] {
+        let (_temp, session) = filled(kind, body);
+        assert_eq!(session.submission_checks(), [], "{kind:?}");
+        let (_temp, session) = filled(kind, "도 1과 도 5를 참조하면 장치는 몸체로 이루어진다.");
+        let details: Vec<String> = session
+            .submission_checks()
+            .into_iter()
+            .map(|issue| issue.detail)
+            .collect();
+        assert_eq!(
+            details,
+            [
+                "「도 5」을 말하는데 【도 5】 도면이 없습니다",
+                "부호 10: 본문에 한 번도 나오지 않습니다"
+            ],
+            "{kind:?}"
+        );
+    }
+}

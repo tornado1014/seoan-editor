@@ -3,6 +3,7 @@
 
 use serde::Serialize;
 
+use crate::kipo_rules::normalize;
 use crate::{CitationIssue, CitationKind, EditorParagraph};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -85,9 +86,10 @@ fn sections(paragraphs: &[EditorParagraph]) -> Vec<Section> {
     paragraphs
         .iter()
         .map(|paragraph| {
-            match heading(&paragraph.text) {
+            // 실용신안의 【고안의 설명】도 상세설명이다.
+            match heading(&paragraph.text).map(normalize).as_deref() {
                 Some("발명의 설명") => section = Section::Description,
-                Some("청구범위" | "특허청구범위") => section = Section::Claims,
+                Some("청구범위") => section = Section::Claims,
                 Some("도면") => section = Section::Drawings,
                 Some("요약서") => section = Section::Other,
                 _ => {}
@@ -181,12 +183,11 @@ impl From<SubmitIssue> for LiveIssue {
 
 /// 요약 글자 한도(공백 빼고).
 const ABSTRACT_LIMIT: usize = 400;
-/// 아래 표제를 묶기만 하는 표제(바로 다음이 표제여도 된다).
-const CONTAINERS: [&str; 7] = [
+/// 아래 표제를 묶기만 하는 표제(바로 다음이 표제여도 된다) — `normalize` 한 이름.
+const CONTAINERS: [&str; 6] = [
     "발명의 설명",
     "발명의 내용",
     "청구범위",
-    "특허청구범위",
     "요약서",
     "도면",
     "선행기술문헌",
@@ -223,7 +224,7 @@ fn structure_issues(paragraphs: &[EditorParagraph]) -> Vec<SubmitIssue> {
     for &(at, name) in &headings {
         let paragraph = &paragraphs[at];
         let lines = body(at);
-        if !CONTAINERS.contains(&name) && lines.is_empty() {
+        if !CONTAINERS.contains(&normalize(name).as_str()) && lines.is_empty() {
             out.push(issue(
                 SubmitKind::EmptyHeading,
                 Some(paragraph),
@@ -528,7 +529,7 @@ fn unnumbered(description: &[&EditorParagraph]) -> Vec<SubmitIssue> {
     let (mut in_title, mut in_citations, mut in_sequence) = (false, false, false);
     for (at, p) in description.iter().enumerate() {
         if let Some(name) = heading(&p.text) {
-            in_title = name == "발명의 명칭";
+            in_title = normalize(name) == "발명의 명칭";
             // 【특허문헌】 · 【비특허문헌】 목록은 첫 줄만 번호를 받는다(실물 제출본 그대로).
             in_citations = matches!(name, "특허문헌" | "비특허문헌");
             // 【서열목록】 첨부 줄은 통특기도 번호를 매기지 않는다(제출 XML 에서만 번호를 받는다).
@@ -1408,6 +1409,47 @@ mod tests {
         );
         assert_eq!(kinds(&issues, SubmitKind::Citation).len(), 1);
         assert_eq!(kinds(&issues, SubmitKind::Citation)[0].0, "p13");
+    }
+
+    /// 실용신안(【고안의 …】)도 같은 절로 나눈다 — 걸린 글에는 원래 표제가 보인다.
+    #[test]
+    fn utility_model_headings_are_the_same_sections() {
+        let paragraphs = doc(&[
+            ("【고안의 설명】", None),
+            ("【고안의 명칭】", None),
+            ("시험 장치", None),
+            ("【고안의 내용】", None),
+            ("【고안의 효과】", None),
+            ("【고안을 실시하기 위한 구체적인 내용】", None),
+            ("몸체(10)를 갖는다(도 1).", Some("0001")),
+            ("덮개를 더 갖는다.", None),
+            ("【부호의 설명】", None),
+            ("10: 본체", Some("0002")),
+            ("【실용신안등록청구범위】", None),
+            ("【청구항 1】", None),
+            ("장치.", None),
+            ("【도면】", None),
+            ("【도 1】", None),
+            ("_", None),
+        ]);
+        let found: Vec<(SubmitKind, String)> = submission_checks(&paragraphs, &[])
+            .into_iter()
+            .filter(|i| i.kind != SubmitKind::RepresentativeMissing)
+            .map(|i| (i.kind, i.detail))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                // 명칭 글은 번호를 받지 않는다 · 묶음 표제(【고안의 설명】 · 【고안의 내용】)는 빈 표제가 아니다.
+                (
+                    SubmitKind::Unnumbered,
+                    "식별번호 없음: 덮개를 더 갖는다.".to_string()
+                ),
+                (SubmitKind::SignNames, "부호 10: 몸체(1) · 본체(1)".into()),
+                (SubmitKind::EmptyHeading, "【고안의 효과】".into()),
+            ]
+        );
+        assert_eq!(sign_table(&paragraphs).len(), 1);
     }
 
     #[test]

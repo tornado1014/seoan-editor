@@ -203,7 +203,7 @@ fn units(paragraphs: &[EditorParagraph]) -> Vec<Unit<'_>> {
     out
 }
 
-/// 번호를 받을 상세설명 문단 차례(【발명의 설명】 안 · 표제와 【발명의 명칭】 글은 빼고 【표 N】 · 【수학식 N】 · 【화학식 N】은 넣는다).
+/// 번호를 받을 상세설명 문단 차례(【발명의 설명】 · 【고안의 설명】 안 · 표제와 【발명의 명칭】 글은 빼고 【표 N】 · 【수학식 N】 · 【화학식 N】은 넣는다).
 pub(crate) fn description_body(paragraphs: &[EditorParagraph]) -> Vec<usize> {
     let (mut inside, mut title) = (false, false);
     let mut out = Vec::new();
@@ -219,9 +219,10 @@ pub(crate) fn description_body(paragraphs: &[EditorParagraph]) -> Vec<usize> {
                 }
                 continue;
             }
-            match name {
+            let name = crate::kipo_rules::normalize(name);
+            match name.as_str() {
                 "발명의 설명" => inside = true,
-                "청구범위" | "특허청구범위" | "요약서" | "도면" => inside = false,
+                "청구범위" | "요약서" | "도면" => inside = false,
                 _ => {}
             }
             title = name == "발명의 명칭";
@@ -1510,6 +1511,19 @@ mod tests {
         number_unnumbered(&mut gone, &mut kept);
         assert_eq!(numbers(&gone), [None, n("0001"), n("이전 0002"), n("0002")]);
         assert_eq!(amendment_marks(&gone, &kept).removed, ["【이전 0002】"]);
+
+        // 실용신안(【고안의 설명】)도 같은 문단이 번호를 받는다(명칭 글 · 청구항은 빼고).
+        let utility = plain(&[
+            "【고안의 설명】",
+            "【고안의 명칭】",
+            "장치",
+            "【기술분야】",
+            "가",
+            "【실용신안등록청구범위】",
+            "【청구항 1】",
+            "장치.",
+        ]);
+        assert_eq!(description_body(&utility), [4]);
 
         // 한쪽이라도 번호가 있으면(최종본 · 보정 명세서) 건드리지 않는다 — 대비표 길은 이 동작 그대로.
         let mut numbered = plain(&["【발명의 설명】", "가"]);

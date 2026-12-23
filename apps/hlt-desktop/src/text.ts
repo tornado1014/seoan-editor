@@ -52,7 +52,7 @@ export const STANDARD_HEADINGS = [
 export function standardName(name: string): string {
   const plain = name.replace(/고안/g, '발명');
   return (
-    ({ 특허청구범위: '청구범위', 배경기술: '발명의 배경이 되는 기술', '해결하고자 하는 과제': '해결하려는 과제' } as Record<string, string>)[plain] ??
+    ({ 특허청구범위: '청구범위', 실용신안등록청구범위: '청구범위', 배경기술: '발명의 배경이 되는 기술', '해결하고자 하는 과제': '해결하려는 과제' } as Record<string, string>)[plain] ??
     plain
   );
 }

@@ -122,7 +122,8 @@ pub(crate) fn standard_rank(name: &str) -> Option<usize> {
     ORDER.iter().position(|o| *o == base)
 }
 
-fn normalize(name: &str) -> String {
+/// 표제 이름을 표준 이름으로(고안 → 발명 · 옛 이름 → 새 이름). 절을 나누는 다른 점검도 이것으로 맞춘 뒤 견준다.
+pub(crate) fn normalize(name: &str) -> String {
     let name = name.trim().replace("고안", "발명");
     match name.as_str() {
         "특허청구범위" | "실용신안등록청구범위" => "청구범위".into(),
