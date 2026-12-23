@@ -1038,12 +1038,27 @@ fn structured_equations_are_refused_and_plain_ones_stay_text() {
         ["수학식 앞 문단", "[수식]"]
     );
 
+    // 책갈피 · 맞춤법 표시가 끼어도 글자뿐인 수식이다(워드는 마지막 고친 자리에 `_GoBack` 책갈피를 넣는다).
     let plain = body_docx(&format!(
-        r#"<w:p><w:r><w:t xml:space="preserve">여기서 </w:t></w:r><m:oMath>{}{}</m:oMath><w:r><w:t>이다.</w:t></w:r></w:p>"#,
+        r#"<w:p><w:r><w:t xml:space="preserve">여기서 </w:t></w:r><m:oMath>{}<w:bookmarkStart w:id="0" w:name="_GoBack"/><w:bookmarkEnd w:id="0"/><w:proofErr w:type="spellStart"/>{}</m:oMath><w:r><w:t>이다.</w:t></w:r></w:p>"#,
         run("n="),
         run("3")
     ));
     assert_eq!(read_texts(&plain), ["여기서 n=3이다."]);
+
+    // 문단 밖에 놓인 수식도 조용히 빠지지 않는다. 글만 읽는 길은 그대로 넘어간다.
+    let outside = body_docx(&format!(
+        "<w:p><w:r><w:t>앞 문단</w:t></w:r></w:p><m:oMathPara><m:oMath>{}</m:oMath></m:oMathPara>",
+        run("a=b")
+    ));
+    assert_eq!(
+        refusal(&outside),
+        ("equation".to_string(), "「a=b」 문단".to_string())
+    );
+    assert_eq!(
+        hlt_core::docx_paragraph_texts(outside.path()).unwrap(),
+        ["앞 문단"]
+    );
 }
 
 /// 표 한 칸(`cell` = 칸 안 문단들)짜리 문서.
@@ -1159,6 +1174,51 @@ fn soft_line_breaks_split_the_paragraph() {
             (paragraph.align.as_str(), paragraph.indent_raw),
             ("center", 1000)
         );
+    }
+}
+
+/// 명칭과 표 제목은 한 문단짜리 자리다 — 줄을 바꿔 써도 나누지 않는다(나누면 제출 XML 에 한 줄만 실린다).
+#[test]
+fn line_breaks_in_a_title_do_not_split_it() {
+    let p = |lines: &[&str]| {
+        let lines: Vec<String> = lines.iter().map(|x| format!("<w:t>{x}</w:t>")).collect();
+        format!("<w:p><w:r>{}</w:r></w:p>", lines.join("<w:br/>"))
+    };
+    let table = r#"<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>"#;
+    for (body, texts) in [
+        (
+            p(&["【발명의 명칭】"]) + &p(&["표시 장치 및", "그 제조 방법", "{DISPLAY", "DEVICE}"]),
+            vec![
+                "【발명의 명칭】",
+                "표시 장치 및 그 제조 방법{DISPLAY DEVICE}",
+            ],
+        ),
+        (
+            p(&[
+                "【고안의 명칭】",
+                "걸이",
+                "{HANGER}",
+                "【기술분야】",
+                "하나",
+                "둘",
+            ]),
+            vec![
+                "【고안의 명칭】",
+                "걸이{HANGER}",
+                "【기술분야】",
+                "하나",
+                "둘",
+            ],
+        ),
+        (
+            p(&["【표 1】"])
+                + &p(&["물성 시험", "(단위: mm)"])
+                + table
+                + &p(&["【표 2】", "가", "나"]),
+            vec!["【표 1】", "물성 시험 (단위: mm)", "【표 2】", "가 나"],
+        ),
+    ] {
+        assert_eq!(read_texts(&body_docx(&body)), texts);
     }
 }
 
@@ -1361,7 +1421,7 @@ fn grouped_pictures_are_imported_once() {
     }
 }
 
-/// 표 바로 뒤의 표제는 표의 꼬리로 삼키지 않는다. 【표 N】과 본문 글은 종전대로 꼬리다.
+/// 표 바로 뒤의 표제는 표의 꼬리로 삼키지 않는다. 【표 N】(띄어 쓰지 않은 것도)과 본문 글은 종전대로 꼬리다.
 #[test]
 fn a_heading_right_after_a_table_stays_a_heading() {
     let table = r#"<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>"#;
@@ -1371,8 +1431,11 @@ fn a_heading_right_after_a_table_stays_a_heading() {
             body_docx(&[p("【발명의 설명】"), table.to_string(), after.to_string()].concat());
         inspect_docx_path(file.path()).unwrap().document
     };
-    for heading in ["【청구범위】", "【발명을 실시하기 위한 구체적인 내용】"]
-    {
+    for heading in [
+        "【청구범위】",
+        "【발명을 실시하기 위한 구체적인 내용】",
+        "【표시부의 구성】",
+    ] {
         let direct = read(&[p(heading), p("다음 글")].concat());
         assert_eq!(direct.paragraphs[1].tail_text, "");
         assert_eq!(direct.paragraphs[2].marker.as_deref(), Some(heading));
@@ -1382,7 +1445,7 @@ fn a_heading_right_after_a_table_stays_a_heading() {
         assert_eq!(direct.paragraphs, spaced.paragraphs);
         assert_eq!(direct.sections, spaced.sections);
     }
-    for tail in ["【표 2】", "표 뒤 문단"] {
+    for tail in ["【표 2】", "【표2】", "표 뒤 문단"] {
         let document = read(&[p(tail), p("다음 글")].concat());
         assert_eq!(document.paragraphs[1].tail_text, tail);
         assert_eq!(document.sections.len(), 1);

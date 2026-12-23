@@ -270,6 +270,11 @@ impl<'a> WordReader<'a> {
                     self.notes.leave();
                     self.notes.add(ImportNoteKind::OtherObject, 1);
                 }
+                // 문단 밖(본문 바로 아래)에 놓인 수식 — 블록이 아니라 그냥 두면 조용히 빠진다.
+                "omath" | "omathpara" if !self.read_only => {
+                    self.enter(child);
+                    return Err(self.equation());
+                }
                 "ins" | "moveto" if self.read_only => self.collect_blocks(child, blocks)?,
                 "del" | "movefrom" if self.read_only => {}
                 "ins" | "del" | "moveto" | "movefrom" => {
@@ -674,7 +679,7 @@ fn append_word_paragraph(
     Ok(())
 }
 
-/// 읽은 문단을 의미 모델로 — 조각마다 문단 하나(정렬 · 들여쓰기는 같다).
+/// 읽은 문단을 의미 모델로 — 조각마다 문단 하나(정렬 · 들여쓰기는 같다). 명칭 · 표 제목 자리만은 한 문단으로 잇는다.
 fn append_word_draft(
     document: &mut HmlDocument,
     current_section: &mut Option<String>,
@@ -683,7 +688,14 @@ fn append_word_draft(
     draft: ParagraphDraft,
     reader: &WordReader<'_>,
 ) -> Result<(), CoreError> {
-    for piece in draft.pieces {
+    let mut pieces = draft.pieces.into_iter().peekable();
+    while let Some(mut piece) = pieces.next() {
+        let is_text = |piece: &Vec<_>| section_marker(&seed_text(piece)).is_none();
+        if expects_one_line(document) && is_text(&piece) {
+            while let Some(next) = pieces.next_if(is_text) {
+                join_in_line(&mut piece, next);
+            }
+        }
         let paragraph_id = format!("paragraph:{}", document.paragraphs.len() + 1);
         let (mut inlines, image_ids) = materialize_docx_inlines(
             document,
@@ -749,6 +761,31 @@ fn append_word_draft(
         });
     }
     Ok(())
+}
+
+/// 다음 문단이 한 문단짜리 자리인가: 명칭(「장치」 줄바꿈 「{DEVICE}」)과 표 제목. 나누면 제출 XML 의
+/// 명칭에는 마지막 줄만, 표 제목에는 첫 줄만 실린다.
+fn expects_one_line(document: &HmlDocument) -> bool {
+    document
+        .paragraphs
+        .last()
+        .and_then(|paragraph| section_marker(&paragraph.text))
+        .is_some_and(|title| is_table_heading(&title) || is_name_heading(&title))
+}
+
+/// 【발명의 명칭】 · 【고안의 명칭】.
+pub(crate) fn is_name_heading(title: &str) -> bool {
+    matches!(
+        title.trim_matches(['【', '】', ' ']),
+        "발명의 명칭" | "고안의 명칭"
+    )
+}
+
+/// 【표 N】(띄어 쓰지 않은 「【표2】」도 — 제출 XML 도 같은 표제로 읽는다).
+pub(crate) fn is_table_heading(title: &str) -> bool {
+    title.strip_prefix("【표").is_some_and(|number| {
+        number.starts_with(|ch: char| ch.is_whitespace() || ch.is_ascii_digit())
+    })
 }
 
 /// 표 문단을 붙인다. `tail` = 표 바로 뒤 문단 — 첫 조각만 표의 꼬리가 되고 남은 조각은 돌려준다(보통 문단).
@@ -868,7 +905,7 @@ fn append_word_table(
         .as_mut()
         .filter(|draft| {
             section_marker(&seed_text(&draft.pieces[0]))
-                .is_none_or(|title| title.starts_with("【표 "))
+                .is_none_or(|title| is_table_heading(&title))
         })
         .map(|draft| draft.pieces.remove(0));
     let (tail_inlines, tail_image_ids) = materialize_docx_inlines(
@@ -1095,11 +1132,12 @@ fn collect_paragraph_runs(
             "ins" | "moveto" if reader.read_only => collect_paragraph_runs(child, inlines, reader)?,
             "del" | "movefrom" if reader.read_only => {}
             "ins" | "del" | "moveto" | "movefrom" => return Err(reader.tracked_changes()),
-            // 분수 · 첨자 · 합 기호는 구조라 글자만 이으면 다른 식이 된다. 글자뿐인 수식(「x=1」)은 보통 글로 받는다.
+            // 분수 · 첨자 · 합 기호는 구조라 글자만 이으면 다른 식이 된다. 글자뿐인 수식(「x=1」)은 보통 글로 받는다
+            // (워드가 마지막 고친 자리에 넣는 책갈피 · 맞춤법 표시는 속이 비어 있다).
             "omath"
-                if !child
-                    .child_elements()
-                    .all(|part| part.name.eq_ignore_ascii_case("r")) =>
+                if !child.child_elements().all(|part| {
+                    part.name.eq_ignore_ascii_case("r") || part.child_elements().next().is_none()
+                }) =>
             {
                 if !reader.read_only {
                     return Err(reader.equation());
@@ -1577,7 +1615,7 @@ fn split_at_breaks(seeds: Vec<DocxInlineSeed>) -> Vec<Vec<DocxInlineSeed>> {
 }
 
 /// 칸은 글 한 줄이라 문단 · 줄바꿈 사이에 빈칸 하나를 둔다(한글 입력의 칸 줄바꿈과 같다) — 「10」「20」이 「1020」이 되지 않게.
-/// 그림 옆이나 이미 빈칸이 있는 자리에는 넣지 않는다.
+/// 그림 옆이나 이미 빈칸이 있는 자리, 영문 명칭의 괄호(「장치{DEVICE}」) 앞에는 넣지 않는다.
 fn join_in_line(line: &mut Vec<DocxInlineSeed>, next: Vec<DocxInlineSeed>) {
     if let (
         Some(DocxInlineSeed::Text {
@@ -1586,7 +1624,7 @@ fn join_in_line(line: &mut Vec<DocxInlineSeed>, next: Vec<DocxInlineSeed>) {
         Some(DocxInlineSeed::Text { text: after, .. }),
     ) = (line.last(), next.first())
         && !before.ends_with(char::is_whitespace)
-        && !after.starts_with(char::is_whitespace)
+        && !after.starts_with(|ch: char| ch.is_whitespace() || matches!(ch, '{' | '}'))
     {
         let size = *size;
         push_docx_text(line, " ".to_string(), Vec::new(), size);

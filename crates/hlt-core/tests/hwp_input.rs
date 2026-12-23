@@ -148,6 +148,15 @@ fn unreadable_hwp_is_refused_with_a_reason() {
 
 /// `kipo-form.hwpx` 의 다섯째 글 뒤에 컨트롤 하나를 끼운 사본.
 fn form_with_control(dir: &Path, control: &str) -> PathBuf {
+    form_with(dir, |xml| {
+        let (at, end) = xml.match_indices("</hp:t>").nth(4).unwrap();
+        let at = at + end.len();
+        [&xml[..at], control, &xml[at..]].concat()
+    })
+}
+
+/// `kipo-form.hwpx` 의 본문 XML 을 고친 사본.
+fn form_with(dir: &Path, edit: impl Fn(&str) -> String) -> PathBuf {
     let bytes = std::fs::read(fixture("kipo-form.hwpx")).unwrap();
     let mut source = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
     let path = dir.join("알림.hwpx");
@@ -157,10 +166,7 @@ fn form_with_control(dir: &Path, control: &str) -> PathBuf {
         let mut content = Vec::new();
         entry.read_to_end(&mut content).unwrap();
         if entry.name() == "Contents/section0.xml" {
-            let xml = String::from_utf8(content).unwrap();
-            let (at, end) = xml.match_indices("</hp:t>").nth(4).unwrap();
-            let at = at + end.len();
-            content = [&xml[..at], control, &xml[at..]].concat().into_bytes();
+            content = edit(std::str::from_utf8(&content).unwrap()).into_bytes();
         }
         target
             .start_file(entry.name(), zip::write::SimpleFileOptions::default())
@@ -169,6 +175,51 @@ fn form_with_control(dir: &Path, control: &str) -> PathBuf {
     }
     target.finish().unwrap();
     path
+}
+
+/// 명칭 안의 줄바꿈은 문단을 나누지 않는다 — 나누면 제출 XML 의 명칭에 마지막 줄만 실린다.
+#[test]
+fn a_line_break_inside_the_title_keeps_one_paragraph() {
+    let dir = tempfile::tempdir().unwrap();
+    let title = |broken: &str| {
+        let input = form_with(dir.path(), |xml| {
+            let after = xml.find("【발명의 명칭】").unwrap() + "【발명의 명칭】".len();
+            let at = after + xml[after..].find("<hp:t>").unwrap() + "<hp:t>".len();
+            let end = at + xml[at..].find("</hp:t>").unwrap();
+            [&xml[..at], broken, &xml[end..]].concat()
+        });
+        let (document, _, _) = hlt_core::load_generation_source_with_notes(&input).unwrap();
+        let at = document
+            .paragraphs
+            .iter()
+            .position(|p| p.text == "【발명의 명칭】")
+            .unwrap();
+        (document.paragraphs[at + 1].text.clone(), document)
+    };
+    let (text, broken) = title("시험 장치<hp:lineBreak/>{TEST DEVICE}");
+    assert_eq!(text, "시험 장치{TEST DEVICE}");
+    assert_eq!(
+        broken.paragraphs,
+        title("시험 장치{TEST DEVICE}").1.paragraphs
+    );
+}
+
+/// 표 안의 표에서 남긴 글은 칸 글과 빈칸으로 떨어진다 — 붙으면 「1」「1」이 「11」이 된다.
+#[test]
+fn nested_table_text_does_not_run_into_the_cell_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let nested = form_with(dir.path(), |xml| {
+        let table = &xml[xml.find("<hp:tbl").unwrap()..];
+        let table = &table[..table.find("</hp:tbl>").unwrap() + "</hp:tbl>".len()];
+        let after = xml.find("【표 1】").unwrap();
+        let cell = after + xml[after..].find("<hp:tbl").unwrap();
+        let at = cell + xml[cell..].find("</hp:t>").unwrap() + "</hp:t>".len();
+        [&xml[..at], table, &xml[at..]].concat()
+    });
+    let (document, _, _) = hlt_core::load_generation_source_with_notes(&nested).unwrap();
+    assert_eq!(document.tables.len(), 1);
+    assert_eq!(document.cells[0].text, "1 1 2 3 4 5 6 7 8 9 10 11 12");
+    assert_eq!(document.cells[1].text, "2");
 }
 
 /// 옮기지 않는 것은 알림으로 낸다. 온전한 원고에는 알림이 없다.

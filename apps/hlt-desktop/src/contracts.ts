@@ -1,5 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 
+import { withoutDocumentText } from './describe-error';
+
 // ── 편집 화면(P5) ─────────────────────────────────────────────
 
 export interface PlannedGlyphDto {
@@ -151,7 +153,7 @@ export const BODY_INDENT = 800;
 export const editorShiftIndent = (paragraphIds: string[], step: number) =>
   invoke<EditorViewDto>('editor_shift_indent', { paragraphIds, step });
 /** 편집기 기록 파일(앱 기록 폴더의 editor.log)에 한 줄. */
-export const editorLog = (line: string) => invoke<void>('editor_log', { line });
+export const editorLog = (line: string) => invoke<void>('editor_log', { line: withoutDocumentText(line) });
 export const editorMergeParagraph = (paragraphId: string) =>
   invoke<EditorViewDto>('editor_merge_paragraph', { paragraphId });
 export const editorUndo = () => invoke<EditorViewDto>('editor_undo');
