@@ -2735,10 +2735,7 @@ impl EditorSession {
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        let staged = (0..)
-            .map(|n| parent.join(format!(".seoan-save-{}-{n}.HLT", std::process::id())))
-            .find(|path| !path.exists())
-            .expect("unbounded");
+        let staged = staged_path(parent);
         let before = self.saved;
         let written = self.save_as(&staged).and_then(|()| {
             let expected = file_digest(&staged)?;
@@ -3046,6 +3043,18 @@ impl EditorSession {
         self.refresh_spans();
         Ok(())
     }
+}
+
+/// `save_over` 가 `parent` 에 먼저 써 두는 임시 파일 이름. 부를 때마다 다른 이름이다 — 큰 문서는 굽는 데 오래 걸려 파일이 늦게
+/// 생기므로, 「아직 없는 이름」만 보면 같은 폴더에 함께 저장하는 두 탭이 한 이름을 골라 서로의 문서를 바꿔 끼울 수 있다.
+fn staged_path(parent: &Path) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    std::iter::repeat_with(|| {
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        parent.join(format!(".seoan-save-{}-{n}.HLT", std::process::id()))
+    })
+    .find(|path| !path.exists())
+    .expect("unbounded")
 }
 
 /// 다시 굽는 법: 본문 규칙(방언) + 틀(내장 프로필 또는 원본 파일에서 뽑은 프로필).
@@ -3873,6 +3882,15 @@ mod tests {
     fn edit(session: &mut EditorSession, text: &str) {
         let id = session.paragraphs()[1].id.clone();
         session.replace_text(&id, text).unwrap();
+    }
+
+    /// 같은 폴더에 함께 저장하는 두 문서가 임시 파일을 나눠 쓰지 않는다(파일이 생기기 전에 골라도 이름이 다르다).
+    #[test]
+    fn two_saves_in_one_folder_never_share_a_staged_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let (one, other) = (staged_path(temp.path()), staged_path(temp.path()));
+        assert_ne!(one, other);
+        assert_eq!(one.parent(), Some(temp.path()));
     }
 
     /// 되돌리기 깊이: 가장 오래된 판부터 버리고 최근 판들은 차례대로 되돌리고 다시 한다. 그 앞은 연 상태로 간다.
