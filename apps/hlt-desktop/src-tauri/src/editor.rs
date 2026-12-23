@@ -700,13 +700,30 @@ pub async fn editor_renumber_plan(
     figures: bool,
 ) -> Result<Vec<hlt_core::RenumberEdit>, CoreError> {
     with_session(&state, &window, |session| {
-        let paragraphs = session.paragraphs();
-        if figures {
-            hlt_core::figure_renumber(&paragraphs)
-        } else {
-            hlt_core::claim_renumber(&paragraphs)
-        }
+        Ok(renumber_plan(session, figures)?.edits)
     })
+}
+
+/// 번호 다시 매기기 미리 보기(계획 전체): 바꿀 문단에 더해 지운 항 · 도면을 가리키는 인용과 고치지 않은 번호.
+#[tauri::command]
+pub async fn editor_renumber_preview(
+    window: Window,
+    state: State<'_, EditorState>,
+    figures: bool,
+) -> Result<hlt_core::RenumberPlan, CoreError> {
+    with_session(&state, &window, |session| renumber_plan(session, figures))
+}
+
+fn renumber_plan(
+    session: &EditorSession,
+    figures: bool,
+) -> Result<hlt_core::RenumberPlan, CoreError> {
+    let paragraphs = session.paragraphs();
+    if figures {
+        hlt_core::figure_renumber(&paragraphs)
+    } else {
+        hlt_core::claim_renumber(&paragraphs)
+    }
 }
 
 /// 여러 문단 글을 한 번에(되돌리기 한 번) — 번호 다시 매기기 적용.
