@@ -2436,6 +2436,31 @@ fn blank_lines_of_a_final_keep_their_place() {
     );
 }
 
+/// 최종본이 번호를 매긴 【실시예 1】 은 표제가 아니라 그 번호의 글이다 — 표제로 읽으면 고치지 않아도 보정서가 지운다.
+#[test]
+fn a_numbered_bracket_paragraph_is_text() {
+    let temp = tempfile::tempdir().unwrap();
+    let fin = final_with(
+        temp.path(),
+        "<description-of-embodiments><p num=\"0002\">실시 글이다.</p>\n<p num=\"0003\">【실시예 1】</p>\n<p num=\"0004\">실시예 글이다.</p></description-of-embodiments>",
+    );
+    let mut session = EditorSession::open(&fin).unwrap();
+    replace_starting(&mut session, "실시예 글이다.", "실시예 글을 고친다.");
+    let export = amend_final(&fin, &mut session).unwrap();
+    assert_eq!(amended_items(&export), ["식별번호 [0004] 정정"]);
+    replace_starting(&mut session, "【실시예 1】", "【실시예 1A】");
+    let export = amend_final(&fin, &mut session).unwrap();
+    assert_eq!(
+        amended_items(&export),
+        ["식별번호 [0003] 정정", "식별번호 [0004] 정정"]
+    );
+    assert!(
+        export.xml.contains("<p num=\"0003\">【실시예 1A】</p>"),
+        "{}",
+        export.xml
+    );
+}
+
 /// 【부호의 설명】 · 【도면의 간단한 설명】 표제 바로 아래에 새로 쓴 줄(번호가 없다)은 그 번호 문단 맨 앞 줄로 실린다 —
 /// 따로 내면 뒤 문단과 번호가 겹쳐 새 줄이 말없이 사라진다.
 #[test]

@@ -277,9 +277,14 @@ pub(crate) fn export_with_refusal(
     let mut expanded: Vec<ParagraphRecord> = Vec::with_capacity(document.paragraphs.len() + 4);
     // 꼬리를 표제로 떼어 낸 표 문단 — 꼬리 번호 문단을 따로 내지 않는다.
     let mut split_tables = std::collections::BTreeSet::new();
+    // 최종본이 번호를 매긴 【…】 문단(`<p num="0008">【실시예 1】</p>`)은 표제가 아니라 그 번호의 글이다 — 표제로 읽으면 글자가
+    // 빠져 보정서가 그 번호를 지운다. 제출파일에 제자리가 있는 표제(【표 N】 · 식은 제 번호를 든다)는 그대로 표제다.
+    let literal = |raw: &str| final_numbers && !exports_heading(raw.trim_matches(['【', '】']));
     for paragraph in &document.paragraphs {
         if let Some((head, tail)) = paragraph.text.rsplit_once(ROW_END)
-            && is_marker(tail.trim_matches(PAGE_BREAK).trim())
+            && let tail_line = tail.trim_matches(PAGE_BREAK).trim()
+            && is_marker(tail_line)
+            && !literal(tail_line)
         {
             let mut table_part = paragraph.clone();
             table_part.text = format!("{head}{ROW_END}");
@@ -296,7 +301,7 @@ pub(crate) fn export_with_refusal(
     }
     for paragraph in &expanded {
         let raw = paragraph.text.trim_matches(PAGE_BREAK).trim();
-        if is_marker(raw) {
+        if is_marker(raw) && !(has_number(paragraph) && literal(raw)) {
             leftover_title(&mut table_title, &marker, &mut refusal);
             flush_claim(
                 &mut claims,
