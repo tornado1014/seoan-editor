@@ -93,12 +93,26 @@ export interface Cp949FindingDto {
   count: number;
   context: string;
 }
+/** 원고에서 옮기지 못했거나 글만 옮긴 것 한 종류. `message` = 보여 줄 말 · `place` = 처음 나온 자리(없으면 빈 글). */
+export interface ImportNoteDto {
+  kind:
+    | 'footnote' | 'comment' | 'text_box' | 'shape' | 'chart' | 'picture' | 'equation' | 'caption' | 'numbering'
+    | 'nested_table' | 'header_footer' | 'char_overlap' | 'form' | 'table_of_contents' | 'placeholder' | 'other_object';
+  count: number;
+  place: string;
+  message: string;
+}
+/** 불러오기 결과. `notes` 는 확인 표가 먼저 뜰 때(`review`)나 새 탭에서 열 때(`view` 가 `null`)도 온다. 취소면 다 비어 있다. */
+export interface ImportResultDto {
+  view: EditorViewDto | null;
+  review: Cp949FindingDto[];
+  notes: ImportNoteDto[];
+}
 /** 불러오기: 연 화면, 또는 CP949 밖 글자 확인 표(`review` — 고른 뒤 `editorImportFinish`). */
-export const editorImport = () =>
-  invoke<{ view: EditorViewDto | null; review: Cp949FindingDto[] }>('editor_import');
+export const editorImport = () => invoke<ImportResultDto>('editor_import');
 /** 놓은 파일 불러오기(고르기 창만 건너뛴다 · `editorImport` 와 같은 몸통). */
 export const editorImportDropped = (path: string) =>
-  invoke<{ view: EditorViewDto | null; review: Cp949FindingDto[] }>('editor_import_dropped', { path });
+  invoke<ImportResultDto>('editor_import_dropped', { path });
 /** 확인 표 뒤: 고른 대응(글자 → 바꿀 글 · 빈 글 = 지움)으로 굽고 연다. `null` = 취소. */
 export const editorImportFinish = (choices: Record<string, string> | null) =>
   invoke<EditorViewDto | null>('editor_import_finish', { choices });

@@ -111,6 +111,8 @@ struct PendingImport {
 pub struct ImportDto {
     pub view: Option<EditorViewDto>,
     pub review: Vec<hlt_core::Cp949Finding>,
+    /// 원고에서 옮기지 못한 것(각주 · 글상자 · 자동 번호 …). 확인 표가 먼저 뜰 때나 새 탭에서 열 때도 함께 온다.
+    pub notes: Vec<hlt_core::ImportNote>,
 }
 
 impl ImportDto {
@@ -118,6 +120,7 @@ impl ImportDto {
         Self {
             view: None,
             review: Vec::new(),
+            notes: Vec::new(),
         }
     }
 }
@@ -637,10 +640,10 @@ async fn import_picked(
     };
     refuse_if_open_elsewhere(state, window, &output)?;
     let source = input.clone();
-    let (document, payloads, review) = tauri::async_runtime::spawn_blocking(move || {
-        let (document, payloads) = hlt_core::load_generation_source(&source)?;
+    let (document, payloads, notes, review) = tauri::async_runtime::spawn_blocking(move || {
+        let (document, payloads, notes) = hlt_core::load_generation_source_with_notes(&source)?;
         let review = hlt_core::scan_cp949(&document);
-        Ok::<_, CoreError>((document, payloads, review))
+        Ok::<_, CoreError>((document, payloads, notes, review))
     })
     .await
     .map_err(|_| CoreError::new(ErrorCode::VerificationFailed, "worker", false))??;
@@ -658,12 +661,17 @@ async fn import_picked(
             .lock()
             .map_err(|_| CoreError::new(ErrorCode::VerificationFailed, "import_lock", false))?
             .insert(window.label().to_string(), pending);
-        return Ok(ImportDto { view: None, review });
+        return Ok(ImportDto {
+            view: None,
+            review,
+            notes,
+        });
     }
     let view = bake_import(window, app, state, pending, hlt_core::Cp949Choices::new()).await?;
     Ok(ImportDto {
         view,
-        ..ImportDto::cancelled()
+        review: Vec::new(),
+        notes,
     })
 }
 
