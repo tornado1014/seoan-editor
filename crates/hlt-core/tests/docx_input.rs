@@ -1348,3 +1348,62 @@ fn grouped_pictures_are_imported_once() {
         assert_eq!(document.images[0].width, Some(width), "{name}");
     }
 }
+
+/// 표 바로 뒤의 표제는 표의 꼬리로 삼키지 않는다. 【표 N】과 본문 글은 종전대로 꼬리다.
+#[test]
+fn a_heading_right_after_a_table_stays_a_heading() {
+    let table = r#"<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>"#;
+    let p = |text: &str| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
+    let read = |after: &str| {
+        let file =
+            body_docx(&[p("【발명의 설명】"), table.to_string(), after.to_string()].concat());
+        inspect_docx_path(file.path()).unwrap().document
+    };
+    for heading in ["【청구범위】", "【발명을 실시하기 위한 구체적인 내용】"]
+    {
+        let direct = read(&[p(heading), p("다음 글")].concat());
+        assert_eq!(direct.paragraphs[1].tail_text, "");
+        assert_eq!(direct.paragraphs[2].marker.as_deref(), Some(heading));
+        assert_eq!(direct.sections[1].title, heading);
+        // 빈 줄을 사이에 둔 것과 같은 문서다.
+        let spaced = read(&["<w:p/>".to_string(), p(heading), p("다음 글")].concat());
+        assert_eq!(direct.paragraphs, spaced.paragraphs);
+        assert_eq!(direct.sections, spaced.sections);
+    }
+    for tail in ["【표 2】", "표 뒤 문단"] {
+        let document = read(&[p(tail), p("다음 글")].concat());
+        assert_eq!(document.paragraphs[1].tail_text, tail);
+        assert_eq!(document.sections.len(), 1);
+    }
+
+    // 만든 HLT 에서도 필수 표제로 선다.
+    let heading = "【발명을 실시하기 위한 구체적인 내용】";
+    let file = body_docx(
+        &[
+            p("【발명의 설명】"),
+            table.to_string(),
+            p(heading),
+            p("다음 글"),
+        ]
+        .concat(),
+    );
+    let (document, payloads, _) = hlt_core::load_generation_input(file.path()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let hlt = dir.path().join("표제.HLT");
+    hlt_core::save_generated_hlt_as_new(
+        file.path(),
+        &document,
+        hlt_core::GenerationDialect::PatentSpecificationKo,
+        &payloads,
+        &hlt,
+        hlt_core::WriteOptions::default(),
+    )
+    .unwrap();
+    let paragraphs = hlt_core::EditorSession::open(&hlt).unwrap().paragraphs();
+    assert!(paragraphs.iter().any(|p| p.text == heading));
+    assert!(
+        !hlt_core::missing_required_headings(&paragraphs)
+            .iter()
+            .any(|name| heading.contains(name))
+    );
+}
