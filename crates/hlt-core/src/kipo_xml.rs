@@ -169,6 +169,8 @@ struct SemanticBuilder {
     document: HmlDocument,
     current_section: Option<String>,
     dialect: KipoXmlDialect,
+    /// 마지막 표가 뒤 `<p>`(빈 것도)를 꼬리로 받았는가.
+    table_tail: bool,
     /// 그림으로 넣은 표(`<tables><img/></tables>`) 수 — 【표 N】 번호를 진짜 표와 함께 센다.
     picture_tables: u32,
 }
@@ -200,6 +202,7 @@ impl SemanticBuilder {
             },
             current_section: None,
             dialect,
+            table_tail: false,
             picture_tables: 0,
         }
     }
@@ -384,10 +387,12 @@ impl SemanticBuilder {
                     self.emit_section(&format!("【{label} {number}】"));
                 }
             }
-            for seeds in inline_segments(paragraph) {
-                // 번호 문단 안 빈 줄(`…다.<br/> </p>`)은 둔다 — 번호 없는 줄은 보정서에서 앞 줄에 `<br/>` 로 이어진다.
+            let segments = inline_segments(paragraph);
+            let starts_blank = segments.len() > 1 && !is_blank_node(paragraph);
+            for seeds in segments {
+                // 번호 문단 안 빈 줄(`…다.<br/> </p>` · 첫 줄 `<br/>글`)은 둔다 — 번호 없는 줄은 보정서에서 앞 줄에 `<br/>` 로 이어진다.
                 if number.is_some()
-                    && self.document.paragraphs.len() > first_new
+                    && (self.document.paragraphs.len() > first_new || starts_blank)
                     && seed_text(&seeds).trim().is_empty()
                     && seeds
                         .iter()
@@ -452,11 +457,13 @@ impl SemanticBuilder {
         // 통특기 실물(pct_a.HLT, KIPO XML 들여오기, 2026-09-07): 표 문단 바로 뒤에 표가 오면 뒤 표의
         // 【표 N】 표제는 제 문단이 아니라 **앞 표 문단의 꼬리 줄**이다(표 1 청크 꼬리 = 「【표 2】」).
         // 절 레지스터 레코드는 그대로 둔다(정본 레지스터에도 【표 1】【표 2】 둘 다 있다).
-        // 앞이 글 문단이면(noop_v15 【표 1】) 표제는 제 청크다.
-        let hang_on_previous =
-            self.document.paragraphs.last().is_some_and(|previous| {
+        // 앞이 글 문단이면(noop_v15 【표 1】) 표제는 제 청크다. 두 표 사이에 빈 `<p num>` 이 있으면 그것이 앞 표의 꼬리다 —
+        // 거기에 표제를 앉히면 번호 하나가 없어져 뒤 번호가 밀린다.
+        let hang_on_previous = !self.table_tail
+            && self.document.paragraphs.last().is_some_and(|previous| {
                 previous.table_id.is_some() && previous.tail_text.is_empty()
             });
+        self.table_tail = tail.is_some();
         if hang_on_previous {
             let previous = self
                 .document
@@ -988,6 +995,11 @@ fn normalize_patent(
         }
     }
     Ok(builder.finish())
+}
+
+/// 글도 그림도 없는가.
+fn is_blank_node(node: &XmlNode) -> bool {
+    node.text().trim().is_empty() && !contains_any(node, &["img"])
 }
 
 fn inline_segments(node: &XmlNode) -> Vec<Vec<InlineSeed>> {
