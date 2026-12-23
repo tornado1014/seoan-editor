@@ -230,6 +230,13 @@ pub(crate) fn export_with_refusal(
     let final_numbers = numbered_by_id
         && (document.summary.document_type_raw & 0x7fff == 111
             || !options.paragraph_numbers.is_empty());
+    // 최종본의 문단이 든 번호. 번호 없는 문단이 이 번호를 받으면 `<p>` 가 둘이 되어 하나가 보정서에서 사라진다.
+    let taken: std::collections::BTreeSet<u32> = document
+        .paragraphs
+        .iter()
+        .filter(|paragraph| final_numbers && has_number(paragraph))
+        .filter_map(|paragraph| paragraph.wipo_id)
+        .collect();
     let sync = |counter: &mut u32, paragraph: &ParagraphRecord| {
         if !numbered_by_id {
             return;
@@ -250,6 +257,8 @@ pub(crate) fn export_with_refusal(
     let mut joined_element: &'static str = "";
     // 모은 줄에 번호 든 줄이 있는가.
     let mut joined_number = false;
+    // 표제(【표 N】 · 식)나 이 문단이 든 번호를 아직 `<p>` 로 내지 않았는가.
+    let mut owed = false;
     let mut table_title: Option<String> = None;
     let mut table_pending = false;
     let mut claim_open: Option<String> = None;
@@ -302,6 +311,7 @@ pub(crate) fn export_with_refusal(
                 joined_element,
             );
             sync(&mut counter, paragraph);
+            owed = has_number(paragraph);
             // 새 문단만 있는 절(이을 번호 문단이 없다): 통특기는 절 요소 통째 보정을 내는데 번호가 `65535`(0xFFFFFFFF 의 16비트)다
             // (`<AmendBody elementName="technical-field" status="A"><technical-field><p num="65535">…`). 따라 하지 않고 거절한다.
             if !pending_new.is_empty() {
@@ -352,6 +362,7 @@ pub(crate) fn export_with_refusal(
             joined_number = true;
         }
         sync(&mut counter, paragraph);
+        owed |= has_number(paragraph);
         if marker == crate::sequence_listing::HEADING {
             // 통특기: 첨부 줄만 번호를 받고(경로는 빼고 「서열목록 전자파일 첨부」) 빈 줄은 안 낸다.
             if let Some(path) = crate::sequence_listing::link_path(raw) {
@@ -481,11 +492,13 @@ pub(crate) fn export_with_refusal(
             let section = sections
                 .last_mut()
                 .ok_or_else(|| export_error("no_section"))?;
-            let continues = numbered_by_id && paragraph.wipo_id.is_none_or(|id| id == 0);
+            // 새로 쓴 문헌 줄도 앞 문헌과 같은 `<p>` 에 든다 — 새 번호를 매기면 뒤 문단의 번호와 겹친다.
+            let continues = numbered_by_id && !has_number(paragraph);
             match section.body.strip_suffix("</p>\n") {
                 Some(open) if continues => section.body = format!("{open}{cited}</p>\n"),
                 _ => {
                     counter += 1;
+                    owed = false;
                     section
                         .body
                         .push_str(&format!("<p num=\"{counter:04}\">{cited}</p>\n"));
@@ -526,6 +539,7 @@ pub(crate) fn export_with_refusal(
                 .get(table.id.as_str())
                 .ok_or_else(|| export_error("table_cells"))?;
             counter += 1;
+            owed = false;
             // 셀 안 그림: 셀 id 별로 <img/> 를 미리 만들어 문서 순서대로 수출 목록에 올린다
             // (예: 표 안 구조식 16장이 entry 글자 자리에 <img/> 로 들어간다).
             let mut cell_images: BTreeMap<&str, Vec<String>> = BTreeMap::new();
@@ -588,7 +602,15 @@ pub(crate) fn export_with_refusal(
         }
         // 번호를 못 받은 새 문단은 통특기 보정서가 앞 번호 문단에 <br/> 로 잇는다(`p A 0012` = "새 글<br/>옛 글").
         // 절 첫머리라 앞 번호 문단이 없으면 다음 번호 문단 앞에 붙인다(【기술분야】 첫머리 → `p A 0001` = "새 문단<br/>옛 0001").
-        if numbered_by_id && paragraph.wipo_id == Some(NEW_PARAGRAPH_ID) {
+        // 표제 바로 아래에 쓴 줄 · 넣은 그림은 번호 칸이 비어 온다 — 제 차례 번호가 뒤 문단의 것이면 역시 새 문단이다.
+        let unnumbered = formula_pending.is_none()
+            && !has_number(paragraph)
+            && !owed
+            && taken.contains(&(counter + 1));
+        if unnumbered && paragraph.wipo_id != Some(NEW_PARAGRAPH_ID) && markup.trim().is_empty() {
+            continue;
+        }
+        if numbered_by_id && (unnumbered || paragraph.wipo_id == Some(NEW_PARAGRAPH_ID)) {
             let section = sections
                 .last_mut()
                 .ok_or_else(|| export_error("no_section"))?;
@@ -621,6 +643,7 @@ pub(crate) fn export_with_refusal(
             );
         }
         counter += 1;
+        owed = false;
         push_paragraph(
             &mut sections,
             format!("<p num=\"{counter:04}\">{markup}</p>\n"),

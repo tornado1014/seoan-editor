@@ -2368,6 +2368,124 @@ fn a_new_line_right_under_the_reference_signs_heading_rides_in_the_amendment() {
     }
 }
 
+/// 보정하면서 넣은 것은 번호가 없어 뒤 문단의 번호와 겹친다: 글 · 그림 · 문헌은 앞(없으면 뒤) 번호 문단에 이어 싣고,
+/// 이을 수 없는 표 · 식과 같은 도면의 둘째 그림은 거절한다 — 어느 것도 말없이 빠지지 않는다.
+#[test]
+fn what_an_amendment_adds_is_carried_or_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let fin = final_with(
+        temp.path(),
+        concat!(
+            "<background-art><p num=\"0002\">배경 글이다.</p></background-art>",
+            "<citation-list><patent-literature><p num=\"0003\"><patcit num=\"0001\"><text>KR 10-2099-0000001 A</text></patcit></p></patent-literature></citation-list>",
+            "<description-of-embodiments><p num=\"0004\">실시 글이다.</p></description-of-embodiments>",
+            "<reference-signs-list><p num=\"0005\">10: 몸체</p></reference-signs-list>"
+        ),
+    );
+    let mut png = Vec::new();
+    image::RgbImage::from_pixel(40, 20, image::Rgb([90, 90, 90]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let id = |session: &EditorSession, text: &str| {
+        let paragraphs = session.paragraphs();
+        let found = paragraphs.iter().find(|p| p.text.trim() == text);
+        found.unwrap_or_else(|| panic!("{text}")).id.clone()
+    };
+    let amend = |edit: &dyn Fn(&mut EditorSession)| {
+        let mut session = EditorSession::open(&fin).unwrap();
+        edit(&mut session);
+        amend_final(&fin, &mut session)
+    };
+
+    let heading = "【발명을 실시하기 위한 구체적인 내용】";
+    let export = amend(&|session| {
+        replace_starting(session, heading, &format!("{heading}\n새 글이다."));
+    })
+    .unwrap();
+    assert_eq!(amended_items(&export), ["식별번호 [0004] 정정"]);
+    assert!(
+        export
+            .xml
+            .contains("<p num=\"0004\">새 글이다.<br/>실시 글이다.</p>")
+    );
+
+    let export = amend(&|session| {
+        let after = id(session, "배경 글이다.");
+        session.insert_picture(&after, &png).unwrap();
+    })
+    .unwrap();
+    assert_eq!(amended_items(&export), ["식별번호 [0002] 정정"]);
+    assert!(
+        export
+            .xml
+            .contains("<p num=\"0002\">배경 글이다.<br/><img "),
+        "{}",
+        export.xml
+    );
+
+    let cited = "(특허문헌 1) KR 10-2099-0000001 A";
+    let export = amend(&|session| {
+        let text = format!("{cited}\n(특허문헌 2) KR 10-2099-0000002 A");
+        replace_starting(session, cited, &text);
+    })
+    .unwrap();
+    assert_eq!(amended_items(&export), ["식별번호 [0003] 정정"]);
+    assert_eq!(
+        export.xml.matches("<patcit num=").count(),
+        2,
+        "{}",
+        export.xml
+    );
+
+    let refused: [(&str, &dyn Fn(&mut EditorSession)); 3] = [
+        ("【0003】", &|session| {
+            let after = id(session, "배경 글이다.");
+            session.insert_table(&after, 2, 2).unwrap();
+        }),
+        ("【0005】", &|session| {
+            let at = id(session, "실시 글이다.");
+            session.insert_item(&at, false, "표", "1").unwrap();
+            let after = id(session, "【표 1】");
+            session.insert_table(&after, 2, 2).unwrap();
+        }),
+        ("도 1", &|session| {
+            let after = id(session, "【도 1】");
+            session.insert_picture(&after, &png).unwrap();
+        }),
+    ];
+    for (place, edit) in refused {
+        let error = amend(edit).unwrap_err();
+        assert_eq!(error.details["reason"], "amendment_repeated_number");
+        assert_eq!(error.details["where"], place);
+    }
+}
+
+/// 보정하면서 넣은 【표 N】 표제가 저장본에서 뒤 절 문단의 식별번호를 가져가지 않는다.
+#[test]
+fn an_inserted_table_heading_leaves_the_following_numbers_alone() {
+    let temp = tempfile::tempdir().unwrap();
+    let fin = final_with(
+        temp.path(),
+        "<background-art><p num=\"0002\">배경 글이다.</p></background-art><reference-signs-list><p num=\"0003\">10: 몸체</p></reference-signs-list>",
+    );
+    let mut session = EditorSession::open(&fin).unwrap();
+    let paragraphs = session.paragraphs();
+    let at = paragraphs
+        .iter()
+        .find(|p| p.text == "배경 글이다.")
+        .unwrap();
+    session.insert_item(&at.id, false, "표", "1").unwrap();
+    let saved = temp.path().join("저장본.HLT");
+    session.save_as(&saved).unwrap();
+    let number = |text: &str| {
+        let paragraphs = EditorSession::open(&saved).unwrap().paragraphs();
+        let found = paragraphs.into_iter().find(|p| p.text.trim() == text);
+        found.unwrap().number
+    };
+    assert_eq!(number("10: 몸체").as_deref(), Some("0003"));
+    assert_eq!(number("【표 1】"), None);
+}
+
 /// 도면 · 청구항의 내용을 다 지워 표제만 남아도 보정 표시가 멈추지 않는다.
 #[test]
 fn an_emptied_figure_is_marked_as_changed() {

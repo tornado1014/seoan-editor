@@ -429,6 +429,34 @@ fn drop_or_refuse_unread(
     Err(error)
 }
 
+/// 보정서는 번호로 자리를 찾으니 같은 번호가 둘이면 하나만 실린다 — 보정하면서 넣은 표 · 식(번호가 없어 뒤 문단의
+/// 번호와 겹친다) · 같은 번호로 넣은 청구항 · 도면의 둘째 그림이 말없이 사라진다. 전부터 겹쳐 있던 번호는 그대로 둔다.
+fn refuse_repeated(before_xml: &str, after_xml: &str) -> Result<(), CoreError> {
+    let count = |xml: &str| {
+        let mut counts: BTreeMap<ElementKey, usize> = BTreeMap::new();
+        for (key, markup) in element_list(xml) {
+            *counts.entry(key).or_default() += usize::from(!is_blank(&markup));
+        }
+        counts
+    };
+    let before = count(before_xml);
+    let repeated: Vec<String> = count(after_xml)
+        .iter()
+        .filter(|(key, count)| **count > before.get(*key).copied().unwrap_or_default().max(1))
+        .map(|(key, _)| item_name(key))
+        .collect();
+    if repeated.is_empty() {
+        return Ok(());
+    }
+    let place = repeated.join(", ");
+    let mut error = fin_error("amendment_repeated_number");
+    error.message = format!(
+        "{place} — 같은 번호의 항목이 둘이라 하나가 보정서에서 빠집니다. 겹친 청구항 · 도면 번호를 고치고, 새로 넣은 표 · 수식이면 통특기에서 보정서를 만드세요"
+    );
+    error.details.insert("where".into(), place);
+    Err(error)
+}
+
 /// 보정 항목 이름(오류 · 안내에 쓴다).
 fn item_name(key: &ElementKey) -> String {
     match AMENDABLE[key.0] {
@@ -657,7 +685,12 @@ pub type ElementKey = (usize, usize, String);
 /// KIPO XML 에서 보정 대상 요소의 마크업(여는 태그부터 닫는 태그까지)을 뽑는다. 문단은 `<description>` 안의 것만
 /// (요약서의 `<p num="0001a">` 는 `summary` 통째로 다룬다).
 pub fn amendable_elements(xml: &str) -> BTreeMap<ElementKey, String> {
-    let mut out = BTreeMap::new();
+    element_list(xml).into_iter().collect()
+}
+
+/// [`amendable_elements`] 의 요소 전부 — 같은 번호가 둘이면 둘 다(차례대로).
+fn element_list(xml: &str) -> Vec<(ElementKey, String)> {
+    let mut out = Vec::new();
     let mut take = |rank: usize, text: &str, open: &str, close: &str, numbered: bool| {
         let mut rest = text;
         while let Some(at) = rest.find(open) {
@@ -670,7 +703,7 @@ pub fn amendable_elements(xml: &str) -> BTreeMap<ElementKey, String> {
             } else {
                 ""
             };
-            out.insert((rank, number.len(), number.to_string()), markup.to_string());
+            out.push(((rank, number.len(), number.to_string()), markup.to_string()));
             rest = &rest[at + end + close.len()..];
             if !numbered {
                 break;
@@ -1219,6 +1252,7 @@ pub fn export_amendment_path(
     if let Some(error) = refusal {
         return Err(error);
     }
+    refuse_repeated(&before_xml, &after_export.xml)?;
     let after = amendable_elements(&after_export.xml);
     let entries = diff_elements(&before, &after);
     let amended = entries.iter().filter(|entry| entry.status == "A").count();
@@ -1601,6 +1635,7 @@ pub fn export_amendment_from_fin(
     if let Some(error) = refusal {
         return Err(error);
     }
+    refuse_repeated(&before_xml, &after_export.xml)?;
     if entries.is_empty() {
         if not_included.is_empty() {
             return Err(fin_error("amendment_empty"));
