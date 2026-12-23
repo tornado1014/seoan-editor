@@ -2293,7 +2293,7 @@ fn pick_save_beside(
     let mut dialog = app
         .dialog()
         .file()
-        .set_file_name(name)
+        .set_file_name(file_name_from_title(name))
         .add_filter(extension, &[extension]);
     if let Some(folder) = beside
         .and_then(std::path::Path::parent)
@@ -2302,6 +2302,11 @@ fn pick_save_beside(
         dialog = dialog.set_directory(folder);
     }
     dialog.blocking_save_file()?.into_path().ok()
+}
+
+/// 탭 이름에서 온 기본 이름에서 쌍점을 뺀다 — 복구본 · 이전 판의 탭 이름은 「복구: 명세서」 꼴인데 윈도의 파일 이름에는 쌍점을 못 쓴다.
+fn file_name_from_title(name: &str) -> String {
+    name.replace(':', "")
 }
 
 /// 저장 대화상자의 기본 이름: 이 탭의 파일과 같은 이름(파일이 없는 문서면 `fallback`).
@@ -3155,6 +3160,16 @@ mod tests {
         );
         assert_eq!(default_name(None, "편집본", false, "HLT"), "편집본.HLT");
         assert_eq!(default_name(None, "인쇄", false, "pdf"), "인쇄.pdf");
+        // 복구본 · 이전 판은 탭 이름에서 온다 — 윈도가 못 쓰는 쌍점을 뺀다.
+        for (title, name) in [
+            ("복구: 명세서.HLT", "복구 명세서.HLT"),
+            (
+                "이전 판: 명세서.HLT (2026-10-24 15:30:12)",
+                "이전 판 명세서.HLT",
+            ),
+        ] {
+            assert_eq!(file_name_from_title(&format!("{}.HLT", stem(title))), name);
+        }
     }
 
     #[test]
