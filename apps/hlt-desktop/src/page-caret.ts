@@ -100,6 +100,33 @@ export function lineEdge(lines: CaretLine[], caret: Caret, end: boolean): Caret 
   return { ...caret, offset: start + size(item.line) - (continues ? 1 : 0) };
 }
 
+/** 글자 갈래: 공백 · 낱말 글자(한글 · 영문 · 숫자 …) · 그 밖(괄호 · 문장부호 — 「몸체(10)는」이 셋으로 끊긴다). */
+const kindOf = (ch: string) => (/\s/.test(ch) ? 0 : /[\p{L}\p{N}\p{M}_]/u.test(ch) ? 1 : 2);
+
+/** 낱말 하나 앞(-1) · 뒤(+1) 자리. 뒤로 갈 때 맥은 낱말 끝, 윈도(`toNext`)는 다음 낱말 처음에 선다. */
+export function wordEdge(chars: string[], offset: number, step: -1 | 1, toNext = false): number {
+  let at = offset;
+  const spaces = () => {
+    if (step < 0) while (at > 0 && kindOf(chars[at - 1]) === 0) at -= 1;
+    else while (at < chars.length && kindOf(chars[at]) === 0) at += 1;
+  };
+  const word = () => {
+    if (step < 0 ? at <= 0 : at >= chars.length) return;
+    const kind = kindOf(chars[step < 0 ? at - 1 : at]);
+    if (kind === 0) return;
+    if (step < 0) while (at > 0 && kindOf(chars[at - 1]) === kind) at -= 1;
+    else while (at < chars.length && kindOf(chars[at]) === kind) at += 1;
+  };
+  if (step > 0 && toNext) {
+    word();
+    spaces();
+  } else {
+    spaces();
+    word();
+  }
+  return at;
+}
+
 /** 고른 구간 [a, b)의 칠할 상자들(쪽 · x · 윗변 · 폭 pt). */
 export function selectionBoxes(
   lines: CaretLine[],

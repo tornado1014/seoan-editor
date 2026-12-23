@@ -479,6 +479,101 @@ describe('page editing', () => {
     expect(texts).toEqual(['가!Z나다', '라마']);
   });
 
+  /** 숨은 입력 칸에 누른 키(⌘ · ⌥ · ⇧ 와 함께). */
+  const stroke = (root: HTMLElement, key: string, held: KeyboardEventInit = {}) =>
+    root.querySelector('.caret-input')!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...held }));
+  const clipboardWith = (writeText: (text: string) => Promise<void>) =>
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+
+  test('잘라내기: 클립보드에 쓴 뒤에만 지운다 · 못 쓰면 글을 그대로 두고 알린다 · 기다리는 동안 친 키는 뒤에 잇는다', async () => {
+    const root = await open();
+    clickAt(root, 63, 104); // 「나」 앞
+    stroke(root, 'ArrowRight', { shiftKey: true });
+    clipboardWith(async () => {
+      throw new DOMException('denied', 'NotAllowedError');
+    });
+    stroke(root, 'x', { metaKey: true });
+    await settle(10);
+    expect(glyphs(root)).toBe('가나다라마');
+    expect(root.querySelector('.editor-status')!.textContent).toContain('글을 지우지 않았습니다');
+    // 이번엔 써진다 — 다 쓰기 전에 친 글은 지운 자리에 들어간다.
+    const written: string[] = [];
+    let wrote = () => {};
+    clipboardWith((text) => (written.push(text), new Promise<void>((resolve) => (wrote = resolve))));
+    stroke(root, 'x', { metaKey: true });
+    type(root, 'Z');
+    expect(glyphs(root), '아직 안 지웠다').toBe('가나다라마');
+    wrote();
+    await settle(10);
+    expect(written).toEqual(['나']);
+    expect(glyphs(root)).toBe('가Z다라마');
+    await settle(500);
+    expect(texts).toEqual(['가Z다', '라마']);
+  });
+
+  test('잘라내기: 클립보드가 끝내 답하지 않으면 3초 뒤 포기하고 글을 지우지 않는다', async () => {
+    const root = await open();
+    clickAt(root, 63, 104);
+    stroke(root, 'ArrowRight', { shiftKey: true });
+    clipboardWith(() => new Promise(() => {}));
+    stroke(root, 'x', { metaKey: true });
+    await settle(3100);
+    expect(glyphs(root)).toBe('가나다라마');
+    type(root, 'Q'); // 고른 글을 덮어 친다 — 키가 다시 살아 있다.
+    expect(glyphs(root)).toBe('가Q다라마');
+    await settle(500);
+  });
+
+  test('⇧→ 는 문단 끝을 넘어 다음 문단까지 고른다', async () => {
+    const root = await open();
+    clickAt(root, 85, 104); // 「다」 뒤
+    stroke(root, 'ArrowRight', { shiftKey: true });
+    stroke(root, 'ArrowRight', { shiftKey: true });
+    stroke(root, 'Backspace');
+    await settle(10);
+    expect(last('editor_delete_range')![1]).toEqual({ fromId: 'paragraph:0', fromOffset: 3, toId: 'paragraph:1', toOffset: 1 });
+    expect(texts).toEqual(['가나다마']);
+  });
+
+  test('맥: ⌥← 낱말 · ⌥⌫ 낱말 지우기 · ⌘→ 줄 끝 · ⌘↓ 문서 끝', async () => {
+    texts = ['제1 몸체(10)는 돈다', '끝 문단'];
+    const root = await open();
+    clickAt(root, 49, 104);
+    stroke(root, 'ArrowRight', { metaKey: true }); // 줄 끝
+    stroke(root, 'ArrowLeft', { altKey: true }); // 「돈다」 앞
+    type(root, '잘 ');
+    expect(glyphs(root)).toBe('제1몸체(10)는잘돈다끝문단');
+    stroke(root, 'Backspace', { altKey: true }); // 방금 친 「잘 」
+    expect(glyphs(root)).toBe('제1몸체(10)는돈다끝문단');
+    stroke(root, 'ArrowDown', { metaKey: true });
+    type(root, '!');
+    expect(glyphs(root)).toBe('제1몸체(10)는돈다끝문단!');
+    await settle(500);
+    expect(texts).toEqual(['제1 몸체(10)는 돈다', '끝 문단!']);
+  });
+
+  test('⌘F 는 Caps Lock 이 켜져 있어도 찾기 막대를 연다', async () => {
+    const root = await open();
+    const event = new KeyboardEvent('keydown', { key: 'F', metaKey: true, bubbles: true, cancelable: true });
+    document.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    expect(root.querySelector<HTMLElement>('.find-bar')!.hidden).toBe(false);
+    expect(document.activeElement).toBe(root.querySelector('.find-text'));
+  });
+
+  test('같은 탭에 다른 문서를 열면 앞 문서의 커서가 남지 않는다(친 글이 엉뚱한 문단에 들어가지 않게)', async () => {
+    const root = await open();
+    clickAt(root, 63, 124);
+    expect(root.querySelector('.nk-caret')).not.toBeNull();
+    texts = ['새 문서', '둘째'];
+    q(root, '[data-action="open"]').click();
+    await settle(10);
+    expect(root.querySelector('.nk-caret')).toBeNull();
+    type(root, 'X');
+    await settle(500);
+    expect(texts).toEqual(['새 문서', '둘째']);
+  });
+
   test('paste keeps Word/Seoan formatting via HTML; plain clipboard keeps the old path', async () => {
     const root = await open();
     const paste = (data: Record<string, string>) => {

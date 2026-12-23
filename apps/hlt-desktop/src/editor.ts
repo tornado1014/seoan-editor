@@ -1,7 +1,7 @@
 // 편집 화면(P5): 도구 막대 · 구조 창 · 쪽 화면 · 문단 고치기 창.
 // 쪽은 보일 때 한 쪽씩 받아 그린다. 고치면 문서 전체가 다시 구워지고 보이는 쪽을 다시 받는다.
 import { listen } from '@tauri-apps/api/event';
-import { isWindows, osKeys } from './keys';
+import { caretMove, isWindows, osKeys, type MoveUnit } from './keys';
 
 /** 윈도는 창 탭이 없어 새 창으로 열린다 — 이름도 그렇게. */
 const NEW_TAB = isWindows() ? '새 창' : '새 탭';
@@ -135,6 +135,7 @@ import {
   selectionBoxes,
   vertical,
   isCell,
+  wordEdge,
 } from './page-caret';
 import {
   type Figure,
@@ -191,6 +192,20 @@ const SHORTCUTS: [string, string][] = [
   ['⌘Enter', '강제 쪽나눔'],
   ['Tab · ⇧Tab', '표 칸 이동 · 본문은 탭 넣기 · 들여쓰기 취소'],
   ['⌘A · ⌘C · ⌘X · ⌘V', '모두 선택 · 복사 · 잘라내기 · 붙여넣기'],
+  // 커서 움직임은 맥 · 윈도의 관습이 달라 글자 바꿈(osKeys)으로 안 된다.
+  ...((isWindows()
+    ? [
+        ['Ctrl+← · Ctrl+→', '낱말씩 이동(Shift 와 함께 누르면 고르기)'],
+        ['Ctrl+Backspace · Ctrl+Delete', '앞 · 뒤 낱말 지우기'],
+        ['Ctrl+Home · Ctrl+End', '문서 처음 · 끝'],
+      ]
+    : [
+        ['⌥← · ⌥→', '낱말씩 이동(⇧ 와 함께 누르면 고르기)'],
+        ['⌥⌫ · ⌥⌦', '앞 · 뒤 낱말 지우기'],
+        ['⌘← · ⌘→ · ⌘⌫', '줄 처음 · 줄 끝 · 줄 처음까지 지우기'],
+        ['⌘↑ · ⌘↓', '문서 처음 · 끝'],
+      ]) as [string, string][]),
+  ['Page Up · Page Down', '한 화면 위 · 아래로 넘기기(커서는 그대로)'],
   ['Esc', '창 · 찾기 막대 · 투어 닫기'],
 ];
 
@@ -199,6 +214,9 @@ const TOUR_SEEN = 'seoan.tour.seen';
 
 /** 자동 저장: 마지막 고침 뒤 이만큼 손을 멈추면 복구본을 둔다(설정 「자동 저장 간격」의 기본값). */
 export const AUTOSAVE_MS = 120_000;
+
+/** 잘라내기가 클립보드를 기다리는 한도(ms) — 답이 없으면 글을 지우지 않는다. */
+const CLIPBOARD_WAIT = 3_000;
 
 /** 문서 배율 한 걸음 · 범위(50~200%). */
 export function nextZoom(zoom: number, step: -1 | 0 | 1): number {
@@ -539,14 +557,18 @@ export function mountEditor(root: HTMLElement): void {
     const host = pagesRoot.querySelector<HTMLElement>(`.nk-page[data-index="${index}"]`);
     if (!host || host.dataset.drawn === '1') return;
     host.dataset.drawn = '1';
+    // 받는 사이 다시 구웠거나(고침) 다른 문서를 열었으면 버린다 — 옛 쪽이 새 판 위에 그려지지 않게(새 판이 쪽을 다시 부른다).
+    const edition = pages;
     let page = pages.get(index);
     if (!page) {
       page = await editorPage(index);
+      if (pages !== edition) return;
       pages.set(index, page);
     }
     for (const image of page.images) {
       if (!images.has(image.object_code)) {
         const bytes = await editorImage(image.object_code);
+        if (pages !== edition) return;
         images.set(image.object_code, URL.createObjectURL(new Blob([bytes], { type: 'image/png' })));
       }
     }
@@ -823,6 +845,29 @@ export function mountEditor(root: HTMLElement): void {
     syncLive(opening);
   }
 
+  /** 앞 문서에 매인 것(그림 · 커서 · 고른 곳 · 찾기 결과)을 비운다 — 새 문서의 같은 id 문단에 남지 않게. */
+  function forgetDocument() {
+    for (const url of images.values()) URL.revokeObjectURL(url);
+    images.clear();
+    window.clearTimeout(commitTimer);
+    dirtyId = null;
+    caret = anchor = null;
+    selected = null;
+    found = [];
+    foundAt = -1;
+    foundKey = '';
+    foundView = null;
+    setScope(null);
+    leftNotes = [];
+    leftButton.hidden = true;
+  }
+
+  /** 이 탭에 다른 문서를 처음부터 보인다(열기 · 불러오기 · 새로 만들기 · 이전 판이 다 이 길로 온다). */
+  function showDocument(opened: EditorViewDto) {
+    forgetDocument();
+    layout(opened, false);
+  }
+
   /** 문서 닫기 뒤: 쪽 · 구조 창 · 커서 · 찾기 결과를 비우고 처음 화면으로(단추는 다시 잠근다). */
   function clearDocument() {
     view = null;
@@ -839,16 +884,8 @@ export function mountEditor(root: HTMLElement): void {
     hidePinned();
     live.stop();
     liveStrip.hidden = true;
-    images.clear();
-    caret = anchor = null;
-    selected = null;
-    found = [];
-    foundAt = -1;
-    foundKey = '';
-    foundView = null;
+    forgetDocument();
     q<HTMLElement>('.find-bar').hidden = true;
-    setScope(null);
-    leftButton.hidden = true;
     paint();
     enable();
     say('문서를 닫았습니다.');
@@ -1173,9 +1210,10 @@ export function mountEditor(root: HTMLElement): void {
     window.clearTimeout(preparingTimer);
     if (!next.preparing) return;
     say(`${next.title} · ${next.page_count}쪽 · 편집 준비 중(큰 문서는 수십 초) — 그동안 보기·찾기는 됩니다`);
-    preparingTimer = window.setTimeout(async () => {
+    const mine = (preparingTimer = window.setTimeout(async () => {
       try {
         const latest = await editorView();
+        if (mine !== preparingTimer) return; // 묻는 사이 다른 판 · 다른 문서가 그려졌다
         if (!latest.preparing) {
           view = { ...latest };
           say(`${latest.title} · ${latest.page_count}쪽 · 편집 준비 끝`);
@@ -1183,7 +1221,7 @@ export function mountEditor(root: HTMLElement): void {
       } catch {
         // 문서를 닫았다.
       }
-    }, 2000);
+    }, 2000));
   }
 
   // ── 쪽 위 편집(WYSIWYG) ────────────────────────────────────
@@ -1246,11 +1284,11 @@ export function mountEditor(root: HTMLElement): void {
   };
   const pageHost = (index: number) => pagesRoot.querySelector<HTMLElement>(`.nk-page[data-index="${index}"]`);
   /** 그 문단으로 가서 커서를 둔다(쪽을 먼저 보여 그리게 한 뒤 커서 줄을 화면 가운데로). */
-  function jumpTo(id: string, offset = 0) {
+  function jumpTo(id: string, offset = 0, extend = false) {
     const page = view?.paragraph_pages[id];
     if (page !== undefined) pageHost(page)?.scrollIntoView({ block: 'start' });
     revealBlock = 'center';
-    place({ paragraph: id, offset }, false);
+    place({ paragraph: id, offset }, extend);
   }
   /** 옆 창(구조 · 고정 · 원문)에서 눌러 커서를 옮길 때(셋 다 이 관문): 표제를 누르면 표제 뒤 첫 본문 문단으로(`landingOf`) ·
    *  입력 포커스를 숨은 입력 칸으로 돌려 바로 이어 칠 수 있게(쪽을 누를 때의 mousedown 처럼). */
@@ -1280,6 +1318,10 @@ export function mountEditor(root: HTMLElement): void {
     return null;
   }
   const act = (job: () => void) => (holding > 0 ? backlog.push(job) : job());
+  /** 모아 둔 키를 차례로 처리한다(처리하다 다시 기다리게 되면 거기서 멈춘다). */
+  const flush = () => {
+    while (holding === 0 && backlog.length > 0) backlog.shift()!();
+  };
 
   function overlay(host: HTMLElement, className: string, x: number, top: number, width: number) {
     const element = document.createElement('div');
@@ -1415,7 +1457,7 @@ export function mountEditor(root: HTMLElement): void {
       paint();
     } finally {
       holding -= 1;
-      while (holding === 0 && backlog.length > 0) backlog.shift()!();
+      flush();
     }
   }
 
@@ -1481,7 +1523,7 @@ export function mountEditor(root: HTMLElement): void {
         holding -= 1;
         focusDocument();
         if (fix) insert(fix);
-        while (holding === 0 && backlog.length > 0) backlog.shift()!();
+        flush();
       }
     })();
   }
@@ -1577,48 +1619,59 @@ export function mountEditor(root: HTMLElement): void {
     }));
   }
 
-  function key(name: string, shift: boolean) {
+  /** 커서에서 한 단위(글자 · 낱말 · 줄) 앞 · 뒤 자리. 문단 가장자리면 앞 · 뒤 문단으로 넘어간다(표 칸은 안 넘어간다). */
+  function stepFrom(at: Caret, step: -1 | 1, unit: MoveUnit): Caret {
+    if (unit === 'line') return lineEdge(caretLines(pages), at, step > 0);
+    const chars = charsOf(at.paragraph);
+    if (step < 0 ? at.offset > 0 : at.offset < chars.length) {
+      return { ...at, offset: unit === 'word' ? wordEdge(chars, at.offset, step, isWindows()) : at.offset + step };
+    }
+    const other = neighbour(at.paragraph, step);
+    return other ? { paragraph: other, offset: step < 0 ? charsOf(other).length : 0 } : at;
+  }
+
+  /** 문서 처음 · 끝으로(그 쪽을 먼저 보여 그리게 한다). */
+  function documentEdge(end: boolean, extend: boolean) {
+    const id = view?.paragraphs.at(end ? -1 : 0)?.id;
+    if (id) jumpTo(id, end ? charsOf(id).length : 0, extend);
+  }
+
+  function key(name: string, shift: boolean, unit: MoveUnit = 'char') {
     if (!caret) return;
-    const length = charsOf(caret.paragraph).length;
     const selection = span();
     const lines = caretLines(pages);
     switch (name) {
       case 'ArrowLeft':
       case 'ArrowRight': {
         const step = name === 'ArrowLeft' ? -1 : 1;
-        if (selection && !shift) return place(step < 0 ? selection.from : selection.to, false);
-        const offset = caret.offset + step;
-        if (offset >= 0 && offset <= length) return place({ ...caret, offset }, shift);
-        const other = neighbour(caret.paragraph, step);
-        if (other && !shift) place({ paragraph: other, offset: step < 0 ? charsOf(other).length : 0 }, false);
-        return;
+        if (selection && !shift && unit === 'char') return place(step < 0 ? selection.from : selection.to, false);
+        return place(stepFrom(caret, step, unit), shift);
       }
       case 'ArrowUp':
       case 'ArrowDown': {
+        if (unit === 'document') return documentEdge(name === 'ArrowDown', shift);
         goalX ??= caretPoint(lines, caret)?.x ?? 0;
         return place(vertical(lines, caret, name === 'ArrowUp' ? -1 : 1, goalX), shift, true);
       }
       case 'Home':
       case 'End':
+        if (unit === 'document') return documentEdge(name === 'End', shift);
         return place(lineEdge(lines, caret, name === 'End'), shift);
+      case 'PageUp':
+      case 'PageDown':
+        // 화면만 한 쪽 넘긴다(커서는 그대로 — 다시 치면 커서로 돌아온다). 한 줄쯤 겹쳐 읽던 자리를 잃지 않게.
+        reveal = false;
+        pagesRoot.scrollTop += (name === 'PageUp' ? -1 : 1) * Math.max(40, pagesRoot.clientHeight - 40);
+        return;
       case 'Backspace':
+      case 'Delete': {
         if (!canEdit()) return;
         if (selection) return deleteSelection();
-        if (caret.offset > 0) return deleteRange(caret.offset - 1, caret.offset);
-        {
-          const previous = neighbour(caret.paragraph, -1);
-          if (previous) merge(previous, caret.paragraph);
-        }
-        return;
-      case 'Delete':
-        if (!canEdit()) return;
-        if (selection) return deleteSelection();
-        if (caret.offset < length) return deleteRange(caret.offset, caret.offset + 1);
-        {
-          const next = neighbour(caret.paragraph, 1);
-          if (next) merge(caret.paragraph, next);
-        }
-        return;
+        const step = name === 'Backspace' ? -1 : 1;
+        const to = stepFrom(caret, step, unit);
+        if (to.paragraph === caret.paragraph) return deleteRange(Math.min(caret.offset, to.offset), Math.max(caret.offset, to.offset));
+        return step < 0 ? merge(to.paragraph, caret.paragraph) : merge(caret.paragraph, to.paragraph);
+      }
       case 'Enter':
         return insertText('\n');
       case 'Escape':
@@ -1797,6 +1850,13 @@ export function mountEditor(root: HTMLElement): void {
       act(() => pageBreak());
       return;
     }
+    const move = caretMove(event);
+    if (move) {
+      event.preventDefault();
+      const { shiftKey } = event;
+      act(() => key(move.name, shiftKey, move.unit));
+      return;
+    }
     if (meta) return;
     // Tab: 포커스를 옮기지 않고 탭 문자를 넣는다(통특기도 본문에 0x09 를 그대로 둔다).
     if (event.key === 'Tab' && !event.altKey) {
@@ -1814,10 +1874,10 @@ export function mountEditor(root: HTMLElement): void {
       act(() => insertText('\t'));
       return;
     }
-    if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'Backspace', 'Delete', 'Enter', 'Escape'].includes(event.key)) {
+    if (event.key === 'Enter' || event.key === 'Escape') {
       event.preventDefault();
-      const { key: name, shiftKey } = event;
-      act(() => key(name, shiftKey));
+      const { key: name } = event;
+      act(() => key(name, false));
     }
   });
   // 한글 조합: 조합 중인 글은 커서 자리에 덧그리고, 조합이 끝나면 넣는다. 입력 칸은 늘 넣은 뒤 비운다
@@ -1857,8 +1917,25 @@ export function mountEditor(root: HTMLElement): void {
         .write([new ClipboardItem({ 'text/plain': new Blob([text], { type: 'text/plain' }), 'text/html': html })])
         .catch(() => navigator.clipboard.writeText(text));
     }
-    // 잘라내기는 HTML 을 읽은 뒤에 지운다(먼저 지우면 고른 문단이 사라져 읽지 못한다).
-    if (cut && canEdit()) void written.finally(() => act(() => key('Backspace', false)));
+    const unwritten = (after: string) => warn(`클립보드에 쓰지 못했습니다 — ${after}`);
+    if (!cut || !canEdit()) return void written.catch(() => unwritten('다시 복사하세요.'));
+    // 잘라내기는 클립보드에 쓴 것을 확인한 뒤에 지운다(먼저 지우면 고른 문단이 사라져 HTML 도 읽지 못한다) · 그동안 친 키는 모아 둔다.
+    holding += 1;
+    const late = new Promise((_, reject) => window.setTimeout(() => reject(new Error('clipboard_timeout')), CLIPBOARD_WAIT));
+    void Promise.race([written, late])
+      .then(
+        () => () => {
+          if (pieces(whole).map(([id, a, b]) => charsOf(id).slice(a, b).join('')).join('\n') !== text) return unwritten('그사이 글이 바뀌어 지우지 않았습니다.');
+          [anchor, caret] = [whole.from, whole.to];
+          deleteSelection();
+        },
+        () => () => unwritten('글을 지우지 않았습니다. 다시 잘라내세요.'),
+      )
+      .then((finish) => {
+        holding -= 1;
+        finish();
+        flush();
+      });
   }
 
   function selectAll() {
@@ -2502,10 +2579,11 @@ export function mountEditor(root: HTMLElement): void {
       void go();
       return;
     }
-    if ((event.metaKey || event.ctrlKey) && event.key === 'f' && view) {
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f' && !event.shiftKey && view) {
       event.preventDefault();
       q<HTMLElement>('.find-bar').hidden = false;
       q<HTMLInputElement>('.find-text').focus();
+      q<HTMLInputElement>('.find-text').select();
     }
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k' && !root.querySelector('.palette-shade')) {
       event.preventDefault();
@@ -2722,8 +2800,7 @@ export function mountEditor(root: HTMLElement): void {
         try {
           const opened = await editorHistoryOpen(Number(button.dataset.index));
           if (opened) {
-            images.clear();
-            layout(opened, false);
+            showDocument(opened);
           }
         } catch (error) {
           fail('이전 판 열기', error);
@@ -2850,9 +2927,7 @@ export function mountEditor(root: HTMLElement): void {
     try {
       const opened = await editorOpenPending();
       if (!opened) return;
-      images.clear();
-      caret = null;
-      layout(opened, false);
+      showDocument(opened);
     } catch (error) {
       fail('열기', error);
     }
@@ -3056,8 +3131,7 @@ export function mountEditor(root: HTMLElement): void {
     try {
       const opened = await editorSetFinAmendments(changed);
       if (opened) {
-        images.clear();
-        layout(opened, false);
+        showDocument(opened);
         say(`보정서 상태를 바꿨습니다(${changed.length}건). 최종본을 새 기준으로 다시 열었습니다.`);
       }
     } catch (error) {
@@ -3193,8 +3267,7 @@ export function mountEditor(root: HTMLElement): void {
     try {
       const opened = await pick();
       if (opened) {
-        images.clear();
-        layout(opened, false);
+        showDocument(opened);
       } else say('');
     } catch (error) {
       fail(`열기`, error);
@@ -3212,8 +3285,7 @@ export function mountEditor(root: HTMLElement): void {
         opened = await editorImportFinish(choices);
       }
       if (opened) {
-        images.clear();
-        layout(opened, false);
+        showDocument(opened);
       } else say('');
     } catch (error) {
       fail('HLT 만들기', error);
@@ -3313,8 +3385,7 @@ export function mountEditor(root: HTMLElement): void {
             // 이 탭에 문서가 있으면 새 탭으로 연다(null) — 빈 탭이면 여기서.
             const opened = await editorNewOpinion(action.text);
             if (opened) {
-              images.clear();
-              layout(opened, false);
+              showDocument(opened);
             }
           }
         } catch (error) {
@@ -3329,8 +3400,7 @@ export function mountEditor(root: HTMLElement): void {
         try {
           const opened = await editorOpenReadOnly();
           if (opened) {
-            images.clear();
-            layout(opened, false);
+            showDocument(opened);
           }
         } catch (error) {
           fail('읽기 전용으로 열기', error);
@@ -3364,8 +3434,7 @@ export function mountEditor(root: HTMLElement): void {
         try {
           const opened = await editorNewSpecification(asked.kind, asked.options);
           if (opened) {
-            images.clear();
-            layout(opened, false);
+            showDocument(opened);
           } else say('');
         } catch (error) {
           fail('새 명세서', error);
@@ -3377,8 +3446,7 @@ export function mountEditor(root: HTMLElement): void {
         try {
           const opened = await editorNewOpinion();
           if (opened) {
-            images.clear();
-            layout(opened, false);
+            showDocument(opened);
           } else say('');
         } catch (error) {
           fail('새 의견서', error);
