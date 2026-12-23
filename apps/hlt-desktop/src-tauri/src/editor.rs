@@ -125,6 +125,9 @@ pub struct EditorState {
     windows: Mutex<HashMap<String, Tab>>,
     /// 창 이름 → 열 파일(Finder 더블클릭 · 다른 탭에서 연 파일) — 그 창 화면이 준비되면 `editor_open_pending` 으로 가져간다.
     pending: Mutex<HashMap<String, PathBuf>>,
+    /// 창 이름 → 지금 읽고 있는 파일(큰 문서는 수십 초 · 「열까요?」 물음 동안도). 다 읽을 때까지 그 창은 찬 창이다 —
+    /// 비었다고 보면 그 사이 연 다른 문서(와 그 고침)를 늦게 끝난 문서가 말없이 밀어낸다.
+    opening: Mutex<HashMap<String, PathBuf>>,
     tabs: AtomicUsize,
     /// 앱을 끝내는 중(⌘Q) — 탭을 하나씩 닫으며 저장을 묻고, 다 닫히면 끝낸다. 취소하면 멈춘다.
     pub quitting: std::sync::atomic::AtomicBool,
@@ -136,6 +139,18 @@ pub struct EditorState {
     batch_stop: std::sync::atomic::AtomicBool,
     /// 창 → 여는 방식(읽기 전용 · 이전 판).
     modes: Mutex<HashMap<String, OpenMode>>,
+}
+
+/// 「여는 중」 표 — 어떻게 끝나든(열림 · 취소 · 오류) 떨어지면서 지운다.
+struct Opening<'a> {
+    state: &'a EditorState,
+    label: String,
+}
+
+impl Drop for Opening<'_> {
+    fn drop(&mut self) {
+        locked(&self.state.opening).remove(&self.label);
+    }
 }
 
 /// 불러온 원본(CP949 바꾸기 전) · 굽을 자리.
@@ -182,16 +197,51 @@ impl EditorState {
         faces
     }
 
-    /// 문서가 열려 있는가(열기 · Finder 파일을 이 창에 둘지 새 탭에 둘지).
+    /// 문서가 열려 있거나 · 열 파일을 맡겼거나 · 여는 중인가(열기 · Finder 파일을 이 창에 둘지 새 탭에 둘지).
+    /// ⛔ 이 차례로 본다(맡김 → 여는 중 → 열림) — 거꾸로 보면 그 사이 다음 단계로 넘어간 파일을 놓친다.
     pub fn has_document(&self, label: &str) -> bool {
+        let holds = |files: &Mutex<HashMap<String, PathBuf>>| locked(files).contains_key(label);
+        holds(&self.pending) || holds(&self.opening) || self.has_session(label)
+    }
+
+    fn has_session(&self, label: &str) -> bool {
         self.faces()
             .iter()
             .any(|(each, face)| each == label && face.has_document)
-            || self
-                .pending
-                .lock()
-                .map(|pending| pending.contains_key(label))
-                .unwrap_or(true)
+    }
+
+    /// 이 창에서 `path` 를 열기 시작한다. 빈 창이 아니면 `None` — 새 탭에서 연다.
+    fn begin(&self, label: &str, path: &std::path::Path) -> Option<Opening<'_>> {
+        let mut opening = locked(&self.opening);
+        if opening.contains_key(label)
+            || locked(&self.pending).contains_key(label)
+            || self.has_session(label)
+        {
+            return None;
+        }
+        opening.insert(label.to_string(), path.to_path_buf());
+        Some(Opening {
+            state: self,
+            label: label.to_string(),
+        })
+    }
+
+    /// 이 창에 맡긴 파일을 꺼내 열기 시작한다(맡김 → 여는 중을 한 번에 — 그 사이 빈 창으로 보이지 않게).
+    /// 맡긴 뒤 이 창에 다른 문서가 열렸거나 열리는 중이면 표는 `None` — 밀어내지 않고 새 탭에서 연다.
+    fn begin_pending(&self, label: &str) -> Option<(PathBuf, Option<Opening<'_>>)> {
+        let mut opening = locked(&self.opening);
+        let path = locked(&self.pending).remove(label)?;
+        if opening.contains_key(label) || self.has_session(label) {
+            return Some((path, None));
+        }
+        opening.insert(label.to_string(), path.clone());
+        Some((
+            path,
+            Some(Opening {
+                state: self,
+                label: label.to_string(),
+            }),
+        ))
     }
 
     /// 문서가 열린 창들(닫을 때 저장을 물을 차례).
@@ -219,23 +269,27 @@ impl EditorState {
             .unwrap_or(false)
     }
 
-    /// 그 파일을 든 창(열린 문서 · 열려고 맡긴 파일). 다른 일로 바쁜 탭(긴 다시 굽기)도 찾는다.
+    /// 그 파일을 든 창(열려고 맡긴 파일 · 여는 중인 파일 · 열린 문서). 다른 일로 바쁜 탭(긴 다시 굽기)도 찾는다.
     pub fn window_of(&self, path: &std::path::Path) -> Option<String> {
-        self.faces()
-            .into_iter()
-            .find(|(_, face)| {
-                face.source
-                    .as_deref()
-                    .is_some_and(|source| same_file(source, path))
-            })
-            .map(|(label, _)| label)
+        let within = |files: &Mutex<HashMap<String, PathBuf>>| {
+            // 파일을 견주는 동안(네트워크 드라이브면 느리다) 잠금을 쥐지 않는다.
+            let files = locked(files).clone();
+            files
+                .into_iter()
+                .find(|(_, file)| same_file(file, path))
+                .map(|(label, _)| label)
+        };
+        within(&self.pending)
+            .or_else(|| within(&self.opening))
             .or_else(|| {
-                self.pending
-                    .lock()
-                    .ok()?
-                    .iter()
-                    .find(|(_, pending)| same_file(pending, path))
-                    .map(|(label, _)| label.clone())
+                self.faces()
+                    .into_iter()
+                    .find(|(_, face)| {
+                        face.source
+                            .as_deref()
+                            .is_some_and(|source| same_file(source, path))
+                    })
+                    .map(|(label, _)| label)
             })
     }
 
@@ -245,19 +299,14 @@ impl EditorState {
         }
     }
 
+    fn take_mode(&self, label: &str) -> Option<OpenMode> {
+        locked(&self.modes).remove(label)
+    }
+
     pub fn set_pending(&self, label: &str, path: PathBuf) {
         if let Ok(mut pending) = self.pending.lock() {
             pending.insert(label.to_string(), path);
         }
-    }
-
-    /// 그 창이 문서를 들었거나 열 파일이 맡겨져 있다.
-    pub fn is_taken(&self, label: &str) -> bool {
-        self.has_document(label)
-            || self
-                .pending
-                .lock()
-                .is_ok_and(|pending| pending.contains_key(label))
     }
 
     /// 창을 닫으면 그 문서를 놓는다.
@@ -268,9 +317,8 @@ impl EditorState {
         if let Ok(mut pending) = self.pending.lock() {
             pending.remove(label);
         }
-        if let Ok(mut modes) = self.modes.lock() {
-            modes.remove(label);
-        }
+        locked(&self.opening).remove(label);
+        self.take_mode(label);
     }
 }
 
@@ -546,14 +594,11 @@ async fn open_here(
     path: PathBuf,
     mode: Option<OpenMode>,
 ) -> Result<Option<EditorViewDto>, CoreError> {
-    if state.has_document(window.label()) {
+    let Some(opening) = state.begin(window.label(), &path) else {
         new_tab_with(app, Some(window.label()), Some(path), mode)?;
         return Ok(None);
-    }
-    if let Some(mode) = mode {
-        state.set_mode(window.label(), mode);
-    }
-    open_path(state, window, path).await
+    };
+    open_path(state, window, path, mode, Some(opening)).await
 }
 
 /// 지금 문서의 이전 판(새것부터 · 저장할 때 덮인 판).
@@ -1026,12 +1071,7 @@ async fn bake_import(
     })
     .await
     .map_err(|_| CoreError::new(ErrorCode::VerificationFailed, "worker", false))??;
-    // 열기와 같다: 이 탭에 문서가 있으면 새 탭에서.
-    if state.has_document(window.label()) {
-        new_tab(app, Some(window.label()), Some(output))?;
-        return Ok(None);
-    }
-    open_path(state, window, output).await
+    open_here(app, state, window, output, None).await
 }
 
 /// 새 의견서: 의견서 서식(빈 문서 + 【의견내용】)으로 새 `.HLT` 를 만들고 연다(이 탭에 문서가 있으면 새 탭).
@@ -1057,11 +1097,7 @@ pub async fn editor_new_opinion(
     })
     .await
     .map_err(|_| CoreError::new(ErrorCode::VerificationFailed, "worker", false))??;
-    if state.has_document(window.label()) {
-        new_tab(&app, Some(window.label()), Some(output))?;
-        return Ok(None);
-    }
-    open_path(&state, &window, output).await
+    open_here(&app, &state, &window, output, None).await
 }
 
 /// 새 명세서(통특기 「국내출원 새문서」): 종류 + 선택사항으로 빈 명세서를 만들고 연다(이 탭에 문서가 있으면 새 탭).
@@ -1085,11 +1121,7 @@ pub async fn editor_new_specification(
     })
     .await
     .map_err(|_| CoreError::new(ErrorCode::VerificationFailed, "worker", false))??;
-    if state.has_document(window.label()) {
-        new_tab(&app, Some(window.label()), Some(output))?;
-        return Ok(None);
-    }
-    open_path(&state, &window, output).await
+    open_here(&app, &state, &window, output, None).await
 }
 
 /// 닫기(⌘W · 창 닫기 단추 · 앱 끝내기): 화면이 친 글을 다 보낸 뒤 부른다. 고친 것이 있으면 저장을 묻는다.
@@ -1332,31 +1364,39 @@ pub async fn editor_open_pending(
     window: Window,
     state: State<'_, EditorState>,
 ) -> Result<Option<EditorViewDto>, CoreError> {
-    let path = state
-        .pending
-        .lock()
-        .ok()
-        .and_then(|mut pending| pending.remove(window.label()));
-    match path {
-        Some(path) => {
-            let opened = open_path(&state, &window, path).await?;
-            // 큰 문서 「취소」: 이 문서만 열려고 만든 빈 탭이 남지 않게(다른 창이 있을 때만 닫는다).
-            let windows = window.app_handle().webview_windows().len();
-            if crate::large_prompt::should_close_empty_tab(opened.is_none(), windows) {
-                let _ = window.close();
-            }
-            Ok(opened)
-        }
-        None => Ok(None),
+    let label = window.label();
+    let Some((path, opening)) = state.begin_pending(label) else {
+        return Ok(None);
+    };
+    let mode = state.take_mode(label);
+    let Some(opening) = opening else {
+        new_tab_with(window.app_handle(), Some(label), Some(path), mode)?;
+        return Ok(None);
+    };
+    let opened = open_path(&state, &window, path, mode, Some(opening)).await?;
+    // 큰 문서 「취소」: 이 문서만 열려고 만든 빈 탭이 남지 않게(다른 창이 있을 때만 닫는다).
+    let windows = window.app_handle().webview_windows().len();
+    if crate::large_prompt::should_close_empty_tab(opened.is_none(), windows)
+        && !state.has_document(label)
+    {
+        let _ = window.close();
     }
+    Ok(opened)
 }
 
 /// 문서를 여는 모든 길의 끝. 큰 문서면 묻고(`large_prompt`) 「취소」면 `Ok(None)` — 현재 문서 · 탭은 그대로.
+/// `opening` = 빈 창에서 여는 표(끝날 때까지 쥔다). `None` 은 이 창의 문서를 그 자리에서 다시 여는 것(보정서 상태)뿐이다.
 async fn open_path(
     state: &State<'_, EditorState>,
     window: &Window,
     path: PathBuf,
+    mode: Option<OpenMode>,
+    opening: Option<Opening<'_>>,
 ) -> Result<Option<EditorViewDto>, CoreError> {
+    // 읽는 사이 창이 닫혀도 닫힌 창의 문서를 되살리지 않게 자리를 먼저 잡는다(닫히면 이 자리째 버려진다).
+    let slot = state.slot(window.label());
+    // 표지는 읽기 전에 — 읽는 사이 다른 곳에서 바뀐 것을 저장할 때 알아챈다.
+    let stamp = stamp_of(&path);
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -1369,17 +1409,8 @@ async fn open_path(
     .await
     .map_err(|_| CoreError::new(ErrorCode::VerificationFailed, "worker", false))??;
     let Some(mut session) = session else {
-        // 취소: 이 창에 맡겨 둔 여는 방식도 거둔다(다음 열기가 물려받지 않게).
-        if let Ok(mut modes) = state.modes.lock() {
-            modes.remove(window.label());
-        }
         return Ok(None);
     };
-    let mode = state
-        .modes
-        .lock()
-        .ok()
-        .and_then(|mut modes| modes.remove(window.label()));
     // 복구본: 원래 파일에 덮지 않게 「새 문서」로 둔다(저장하면 이름을 묻는다) · 고친 문서로 친다 · 복구본은 이 탭의 것으로 옮긴다
     // (⛔ 바로 지우면 다음 자동 저장까지 고친 것이 메모리에만 있다 — 그 사이 또 끝나면 잃는다).
     let recovered = crate::recovery::entry_of(window.app_handle(), &path);
@@ -1398,13 +1429,18 @@ async fn open_path(
     let read_only = session.read_only;
     let label = title(&session);
     let dto = view(&mut session, label);
-    let slot = state.slot(window.label());
     let mut slot = slot
         .lock()
         .map_err(|_| CoreError::new(ErrorCode::VerificationFailed, "editor_lock", false))?;
+    // 빈 창에서 열기 시작했는데 그 사이 문서가 생겼으면(표가 막지만 한 번 더) 밀어내지 않고 새 탭에서 연다.
+    if opening.is_some() && slot.session.is_some() {
+        drop(slot);
+        new_tab_with(window.app_handle(), Some(window.label()), Some(path), mode)?;
+        return Ok(None);
+    }
     slot.swap_session(Some(session));
     slot.set_source((recovered.is_none() && copy.is_none()).then(|| path.clone()));
-    slot.stamp = slot.source.as_deref().and_then(stamp_of);
+    slot.stamp = stamp.filter(|_| slot.source.is_some());
     drop(slot);
     if let Some(title) = copy {
         let _ = window.set_title(&title);
@@ -2637,7 +2673,7 @@ pub async fn editor_set_fin_amendments(
     keep_history(&app, &fin);
     write_replacing(&fin, &bytes)
         .map_err(|_| CoreError::new(ErrorCode::IoError, "fin_amendments", false))?;
-    open_path(&state, &window, fin).await
+    open_path(&state, &window, fin, None, None).await
 }
 
 /// 보정 전후 대비표(워드): 고른 기준(`base` — `None` = 연 상태(최종본 · 보정서 기준) · `"file"` = 고른 파일 · 이전 판 · 워드 ·
@@ -2996,6 +3032,59 @@ mod tests {
         assert!(!changed_since(None, &path));
         std::fs::remove_file(&path).unwrap();
         assert!(!changed_since(stamp, &path));
+    }
+
+    /// 여는 중인 창은 찬 창이다: 둘째 파일은 새 탭으로 가고, 같은 파일을 또 열면 그 창을 찾는다. 표는 어떻게 끝나든 지워진다.
+    #[test]
+    fn a_window_still_loading_a_file_is_not_empty() {
+        let dir = scratch("opening");
+        let (slow, other) = (dir.join("큰 문서.HLT"), dir.join("작은 문서.HLT"));
+        std::fs::write(&slow, "a").unwrap();
+        std::fs::write(&other, "b").unwrap();
+        let state = EditorState::default();
+        // Finder 가 맡긴 파일을 꺼내 읽기 시작했다.
+        state.set_pending("main", slow.clone());
+        let (path, opening) = state.begin_pending("main").unwrap();
+        assert_eq!(path, slow);
+        let opening = opening.expect("빈 창이다");
+        assert!(state.has_document("main"));
+        assert_eq!(state.window_of(&slow).as_deref(), Some("main"));
+        assert!(state.begin("main", &other).is_none(), "둘째 파일은 새 탭");
+        // 아직 문서는 없으니 닫을 때 저장을 묻지 않는다(「취소」한 빈 탭이 그냥 닫힌다).
+        assert!(state.open_windows().is_empty());
+        // 그 사이 이 창에 또 맡긴 파일은 꺼내되 여기서 열지 않는다.
+        state.set_pending("main", other.clone());
+        assert!(matches!(state.begin_pending("main"), Some((path, None)) if path == other));
+        assert!(state.begin_pending("main").is_none());
+        // 취소 · 오류: 표가 지워져 다시 빈 창이다.
+        drop(opening);
+        assert!(!state.has_document("main"));
+        assert_eq!(state.window_of(&slow), None);
+        // 창을 닫으면 표도 놓는다.
+        let opening = state.begin("main", &slow).unwrap();
+        state.forget("main");
+        assert!(!state.has_document("main"));
+        drop(opening);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 문서가 든 창에 맡긴 파일은 그 문서를 밀어내지 않는다.
+    #[test]
+    fn a_pending_file_does_not_replace_an_open_document() {
+        let dir = scratch("pending");
+        let path = dir.join("고치던 글.HLT");
+        hlt_core::save_new_opinion_as_new(&path, hlt_core::WriteOptions::default()).unwrap();
+        let state = EditorState::default();
+        state
+            .slot("main")
+            .lock()
+            .unwrap()
+            .swap_session(Some(EditorSession::open(&path).unwrap()));
+        state.set_pending("main", dir.join("다른.HLT"));
+        assert!(matches!(state.begin_pending("main"), Some((_, None))));
+        assert!(state.begin("main", &path).is_none());
+        assert_eq!(state.open_windows(), ["main"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
