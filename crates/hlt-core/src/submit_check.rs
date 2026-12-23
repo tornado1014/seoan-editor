@@ -15,8 +15,12 @@ pub enum SubmitKind {
     FigureMissing,
     /// 【도 N】 도면이 있는데 본문이 한 번도 말하지 않는다.
     FigureUnmentioned,
+    /// 본문이 말하는 【도 N】 도면이 (글이 있는) 【도면의 간단한 설명】에는 없다(확인용).
+    FigureUnlisted,
     /// 【부호의 설명】에 있는데 상세설명 본문에 한 번도 안 나온다.
     SignUnused,
+    /// 【부호의 설명】에 글이 있는데 「10: 이름」 꼴이 하나도 없어 부호 점검을 못 했다(확인용).
+    SignsUnread,
     /// 같은 부호가 서로 다른 이름으로 쓰인다(「몸체(10)」 · 「본체(10)」 · 【부호의 설명】 「10: 몸체」).
     SignNames,
     /// 같은 이름이 서로 다른 부호로 쓰인다(「몸체(10)」 · 「몸체(20)」 — 「10」 · 「10a」는 같은 요소의 부분).
@@ -118,6 +122,7 @@ pub fn submission_checks(
     let mut out = unnumbered(&description);
     out.extend(figure_issues(paragraphs, &sections, &description));
     out.extend(unused_signs(&description));
+    out.extend(unread_signs(&description));
     out.extend(sign_names(&description));
     out.extend(structure_issues(paragraphs));
     out.extend(spacing(whole));
@@ -160,7 +165,10 @@ pub enum Severity {
 /// 오류 = 매뉴얼 오류코드가 붙었고 「확인용」 넷이 아닌 것 · 청구항 인용 문제. 나머지는 경고.
 pub fn severity(issue: &SubmitIssue) -> Severity {
     // 앱만 보는 새 규칙은 실물 최종본으로 다시 재기 전까지 경고다.
-    if matches!(issue.kind, SubmitKind::MultipleCitation) {
+    if matches!(
+        issue.kind,
+        SubmitKind::MultipleCitation | SubmitKind::FigureUnlisted | SubmitKind::SignsUnread
+    ) {
         return Severity::Warning;
     }
     let coded = issue
@@ -640,6 +648,90 @@ fn figure_issues(
             });
         }
     }
+    // 본문은 말하는데 【도면의 간단한 설명】에는 없는 도면. 어디에도 없는 것은 위에서 걸렸고, 빈 절은 빈 표제로 걸린다.
+    let Some((at, brief)) = section_of(description, "도면의 간단한 설명") else {
+        return out;
+    };
+    if brief.iter().all(|p| p.text.trim().is_empty()) {
+        return out;
+    }
+    let listed: Vec<String> = brief.iter().flat_map(|p| listed_figures(&p.text)).collect();
+    let mut missing: Vec<&String> = Vec::new();
+    for (name, _) in &drawn {
+        if mentioned.iter().any(|mention| covers(mention, name))
+            && !listed.iter().any(|known| covers(known, name))
+            && !missing.contains(&name)
+        {
+            missing.push(name);
+        }
+    }
+    let unlisted = |detail: String| SubmitIssue {
+        code: None,
+        kind: SubmitKind::FigureUnlisted,
+        paragraph_id: Some(at.id.clone()),
+        detail,
+    };
+    if listed.is_empty() && !missing.is_empty() {
+        out.push(unlisted(
+            "【도면의 간단한 설명】에서 「도 N」을 하나도 읽지 못했습니다".into(),
+        ));
+    } else {
+        out.extend(missing.into_iter().map(|name| {
+            unlisted(format!(
+                "【도 {name}】이 【도면의 간단한 설명】에 없습니다(본문에는 나옵니다)"
+            ))
+        }));
+    }
+    out
+}
+
+/// 상세설명 안 `name` 절: (표제 문단, 다음 표제 앞까지의 문단). 절 안의 【표 N】 · 【수학식 N】 등은 절을 끝내지 않는다.
+fn section_of<'a>(
+    description: &[&'a EditorParagraph],
+    name: &str,
+) -> Option<(&'a EditorParagraph, Vec<&'a EditorParagraph>)> {
+    let at = description
+        .iter()
+        .position(|p| heading(&p.text).is_some_and(|known| normalize(known) == name))?;
+    let inside = |p: &EditorParagraph| {
+        heading(&p.text).is_none_or(|name| {
+            ["표 ", "수학식 ", "화학식 ", "반응식 "]
+                .iter()
+                .any(|kind| name.starts_with(kind))
+        })
+    };
+    let body = description[at + 1..]
+        .iter()
+        .take_while(|p| inside(p))
+        .copied()
+        .collect();
+    Some((description[at], body))
+}
+
+/// 【도면의 간단한 설명】 한 줄이 말하는 도면 — 본문보다 넓게 읽는다(「도 1-3」 · 「도면 1」 · 「제1도」): 못 읽은 꼴을
+/// 빠진 도면이라 하지 않게.
+fn listed_figures(text: &str) -> Vec<String> {
+    let text: String = text
+        .replace("도면", "도")
+        .chars()
+        .map(|ch| match ch {
+            '-' | '–' | '—' | '∼' | '～' => '~',
+            _ => ch,
+        })
+        .collect();
+    let mut out = figure_mentions(&text);
+    for (at, _) in text.match_indices('제') {
+        let rest = text[at + '제'.len_utf8()..].trim_start();
+        let name: String = rest
+            .chars()
+            .take_while(char::is_ascii_alphanumeric)
+            .collect();
+        if name.starts_with(|ch: char| ch.is_ascii_digit())
+            && rest[name.len()..].trim_start().starts_with('도')
+        {
+            out.push(name.to_lowercase());
+        }
+    }
     out
 }
 
@@ -713,7 +805,8 @@ fn figure_mentions(text: &str) -> Vec<String> {
     out
 }
 
-/// 범위 사이 이름들(양 끝 말고): 「3 내지 5」 → 4 · 「3a 내지 3c」 → 3b. 모르는 꼴이면 없음.
+/// 범위 사이 이름들(양 끝 말고): 「3 내지 5」 → 4 · 「3a 내지 3c」 → 3b · 번호가 다른 「1a 내지 3b」 → 1 · 2 · 3(글자 없이 —
+/// 그 번호의 낱낱을 다 말한다). 모르는 꼴이면 없음.
 fn expand(from: &str, to: &str) -> Vec<String> {
     if let (Ok(a), Ok(b)) = (from.parse::<u32>(), to.parse::<u32>()) {
         return (a + 1..b).take(200).map(|n| n.to_string()).collect();
@@ -729,7 +822,10 @@ fn expand(from: &str, to: &str) -> Vec<String> {
         (&[a], &[b]) if da == db && a.is_ascii_lowercase() && a < b => (a as u8 + 1..b as u8)
             .map(|c| format!("{da}{}", c as char))
             .collect(),
-        _ => Vec::new(),
+        _ => match (da.parse::<u32>(), db.parse::<u32>()) {
+            (Ok(a), Ok(b)) if a < b => (a..=b).take(200).map(|n| n.to_string()).collect(),
+            _ => Vec::new(),
+        },
     }
 }
 
@@ -767,6 +863,38 @@ fn unused_signs(description: &[&EditorParagraph]) -> Vec<SubmitIssue> {
             detail: format!("부호 {sign}: 본문에 한 번도 나오지 않습니다"),
         })
         .collect()
+}
+
+/// 【부호의 설명】에 글은 있는데 「10: 이름」 꼴이 하나도 없다 — 부호 점검이 말없이 비지 않게 알린다.
+/// 표 · 그림으로 적은 목록은 여기서 말하지 않는다(그 절의 표는 따로 걸린다) · 「해당 없음」도.
+fn unread_signs(description: &[&EditorParagraph]) -> Option<SubmitIssue> {
+    let (at, list) = section_of(description, "부호의 설명")?;
+    if at.has_objects
+        || list
+            .iter()
+            .any(|p| p.has_objects || p.text.contains('\u{12}') || !sign_labels(&p.text).is_empty())
+    {
+        return None;
+    }
+    let text: String = list
+        .iter()
+        .flat_map(|p| p.text.chars())
+        .filter(|ch| !ch.is_whitespace() && !matches!(ch, '.' | '-' | '_'))
+        .collect();
+    if text.is_empty()
+        || ["없음", "없다", "없습니다", "생략", "생략한다"]
+            .iter()
+            .any(|word| text.ends_with(word))
+    {
+        return None;
+    }
+    Some(SubmitIssue {
+        code: None,
+        kind: SubmitKind::SignsUnread,
+        paragraph_id: Some(at.id.clone()),
+        detail: "【부호의 설명】에서 「10: 이름」 꼴을 하나도 읽지 못해 부호를 점검하지 못했습니다"
+            .into(),
+    })
 }
 
 /// 이름 · 처음 나온 문단 · 쓰인 수.
@@ -1466,6 +1594,109 @@ mod tests {
             ]
         );
         assert_eq!(sign_table(&paragraphs).len(), 1);
+    }
+
+    /// 그려진 도면이 본문에는 나오는데 【도면의 간단한 설명】에 없다 — 범위 · 3 ↔ 3a · 표 안 글은 말한 것으로 본다.
+    #[test]
+    fn figures_absent_from_the_brief_description_are_listed() {
+        let found = |brief: &[&str], drawn: &[&str]| -> Vec<(SubmitKind, Option<String>, String)> {
+            let figures: Vec<String> = drawn.iter().map(|n| format!("【도 {n}】")).collect();
+            let mut rows = vec![("【발명의 설명】", None), ("【도면의 간단한 설명】", None)];
+            rows.extend(brief.iter().map(|text| (*text, None)));
+            rows.push(("【발명을 실시하기 위한 구체적인 내용】", None));
+            rows.push(("도 1 내지 도 9를 참조한다.", None));
+            rows.push(("【청구범위】", None));
+            rows.push(("【도면】", None));
+            for figure in &figures {
+                rows.push((figure, None));
+                rows.push(("_", None));
+            }
+            submission_checks(&doc(&rows), &[])
+                .into_iter()
+                .filter(|i| {
+                    matches!(
+                        i.kind,
+                        SubmitKind::FigureUnlisted | SubmitKind::FigureUnmentioned
+                    )
+                })
+                .map(|i| {
+                    assert_eq!(severity(&i), Severity::Warning);
+                    (i.kind, i.paragraph_id, i.detail)
+                })
+                .collect()
+        };
+        let missing = |name: &str| {
+            (
+                SubmitKind::FigureUnlisted,
+                Some("p1".to_string()),
+                format!("【도 {name}】이 【도면의 간단한 설명】에 없습니다(본문에는 나옵니다)"),
+            )
+        };
+        assert_eq!(found(&["도 1은 사시도이다."], &["1", "2"]), [missing("2")]);
+        assert_eq!(
+            found(&["도 3a는 사시도이다."], &["3a", "3b"]),
+            [missing("3b")]
+        );
+        for (brief, drawn) in [
+            (&["도 1 내지 도 3은 사시도이다."][..], &["1", "2", "3"][..]),
+            (&["도 1-3은 사시도이다."], &["1", "2", "3"]),
+            (
+                &["도 1a 내지 3b는 사시도이다."],
+                &["1a", "1b", "2", "3a", "3b"],
+            ),
+            (&["도 3은 사시도이다."], &["3a", "3b"]),
+            (&["도 3a 및 도 3b는 사시도이다."], &["3"]),
+            (&["제1도는 사시도이고, 도면 2는 단면도이다."], &["1", "2"]),
+            // 표로 적은 설명(【표 1】 표제가 있어도).
+            (
+                &[
+                    "【표 1】",
+                    "도 1\u{13}사시도\u{13}\u{12}도 2\u{13}단면도\u{13}\u{12}",
+                ],
+                &["1", "2"],
+            ),
+            // 빈 절은 빈 표제로 걸린다.
+            (&[], &["1"]),
+            (&[" "], &["1"]),
+        ] {
+            assert_eq!(found(brief, drawn), [], "{brief:?}");
+        }
+        // 하나도 못 읽으면 도면마다가 아니라 한 줄.
+        let unread = found(&["사시도 · 단면도이다."], &["1", "2"]);
+        assert_eq!(unread.len(), 1);
+        assert!(unread[0].2.contains("읽지 못했습니다"), "{unread:?}");
+        // 어디에도 없는 도면은 원래 경고 하나만.
+        let nowhere = found(&["도 1은 사시도이다."], &["1", "12"]);
+        assert_eq!(nowhere.len(), 1);
+        assert_eq!(nowhere[0].0, SubmitKind::FigureUnmentioned);
+    }
+
+    /// 【부호의 설명】을 하나도 못 읽었으면 알린다 — 표 · 그림 · 「없음」 · 읽은 부호가 있으면 말하지 않는다.
+    #[test]
+    fn an_unreadable_sign_list_is_noticed() {
+        let found = |list: &[&str]| -> Vec<(Option<String>, Severity)> {
+            let mut rows = vec![("【발명의 설명】", None), ("【부호의 설명】", None)];
+            rows.extend(list.iter().map(|text| (*text, None)));
+            rows.push(("【청구범위】", None));
+            submission_checks(&doc(&rows), &[])
+                .into_iter()
+                .filter(|i| i.kind == SubmitKind::SignsUnread)
+                .map(|i| (i.paragraph_id.clone(), severity(&i)))
+                .collect()
+        };
+        let notice = [(Some("p1".to_string()), Severity::Warning)];
+        assert_eq!(found(&["10 몸체", "99 ... 없는부재"]), notice);
+        assert_eq!(found(&["S100: 단계"]), notice);
+        for quiet in [
+            &["10 몸체", "20: 덮개"][..],
+            &["10\u{13}몸체\u{13}\u{12}"],
+            &["【표 1】", "10\u{13}몸체\u{13}\u{12}"],
+            &["해당 없음."],
+            &[""],
+            &[],
+        ] {
+            assert_eq!(found(quiet), [], "{quiet:?}");
+        }
     }
 
     /// 앱만 읽는 꼴의 중복 다중참조는 따로 된 종류(경고)로, 나머지 인용 문제는 그대로 오류로 낸다.

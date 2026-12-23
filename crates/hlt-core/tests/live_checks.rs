@@ -36,7 +36,11 @@ fn severity_splits_coded_rules_from_confirm_only_ones() {
         Severity::Error
     );
     // 앱만 보는 확인용 규칙.
-    for kind in [SubmitKind::MultipleCitation] {
+    for kind in [
+        SubmitKind::MultipleCitation,
+        SubmitKind::FigureUnlisted,
+        SubmitKind::SignsUnread,
+    ] {
         assert_eq!(severity(&issue(kind, None)), Severity::Warning, "{kind:?}");
     }
 }
