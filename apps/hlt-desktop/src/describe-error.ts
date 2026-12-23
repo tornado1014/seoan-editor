@@ -24,6 +24,7 @@ export function describe(error: unknown): string {
       open_elsewhere: '그 파일은 다른 탭에 열려 있습니다 — 그 탭에서 저장하거나 닫은 뒤 하세요',
       read_only_save: '읽기 전용으로 연 문서입니다 — 「다른 이름으로 저장」으로 사본을 만드세요',
       history_none: '이전 판이 없습니다',
+      font_batang_missing: '바탕체(batang.ttc)가 없어 PDF 로 인쇄할 수 없습니다 — 맥은 Microsoft Word 나 바탕체를, 윈도는 설정 「선택적 기능」의 「한국어 추가 글꼴」을 설치한 뒤 다시 하세요',
       picture_unreadable: '이 워드에는 서안이 읽지 못하는 그림(EMF 등)이 있어 HLT 로 만들 수 없습니다. 그림을 PNG · JPG 로 바꾼 KIPO 포맷 워드로 다시 시도하세요.',
       sequence_not_st26: 'ST.26(XML) 서열목록 파일이 아닙니다 — WIPO Sequence 로 만든 .xml 을 고르세요(ST.25 .app 은 2022.7.1. 이전 출원용)',
       sequence_file_missing: '서열목록 파일이 없습니다 — 옮겼거나 지웠다면 「서열목록 넣기…」로 다시 고르세요',

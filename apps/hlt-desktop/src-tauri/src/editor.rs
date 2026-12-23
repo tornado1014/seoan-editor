@@ -2328,8 +2328,13 @@ pub async fn editor_print_pdf(
     app: AppHandle,
     state: State<'_, EditorState>,
 ) -> Result<Option<String>, CoreError> {
-    let font = system_batang()
-        .ok_or_else(|| CoreError::new(ErrorCode::IoError, "font_batang_missing", false))?;
+    let font = system_batang().ok_or_else(|| {
+        let mut error = CoreError::new(ErrorCode::IoError, "font_batang_missing", false);
+        error
+            .details
+            .insert("reason".into(), "font_batang_missing".into());
+        error
+    })?;
     let source = state
         .slot(window.label())
         .lock()
@@ -2791,21 +2796,65 @@ pub async fn editor_remove_items(
     })
 }
 
-/// 맥에 깔린 바탕체(`batang.ttc` · 1번 = BatangChe). Office 가 사용자 글꼴 폴더에 깐다.
+/// 이 컴퓨터에 깔린 바탕체(`batang.ttc` · 1번 = BatangChe).
 fn system_batang() -> Option<Vec<u8>> {
-    let home = std::env::var_os("HOME").map(PathBuf::from)?;
-    [
-        home.join("Library/Fonts/batang.ttc"),
-        PathBuf::from("/Library/Fonts/batang.ttc"),
-        PathBuf::from("/Applications/Microsoft Word.app/Contents/Resources/DFonts/batang.ttc"),
-    ]
-    .into_iter()
-    .find_map(|path| std::fs::read(path).ok())
+    let folder = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    let windows = cfg!(windows).then(|| {
+        (
+            folder("WINDIR").unwrap_or_else(|| "C:\\Windows".into()),
+            folder("LOCALAPPDATA"),
+        )
+    });
+    batang_places(folder("HOME"), windows)
+        .into_iter()
+        .find_map(|path| std::fs::read(path).ok())
+}
+
+/// 바탕체를 찾을 자리. 맥(`home`)은 Office 가 사용자 글꼴 폴더에 깔고, 윈도(`windows` = 윈도 폴더 · 사용자 앱 자료 폴더)는
+/// 선택적 기능 「한국어 추가 글꼴」이 윈도 폴더에, 직접 깔면 사용자 폴더에 둔다. 윈도의 앱에는 `HOME` 이 없는 것이 보통이다.
+fn batang_places(
+    home: Option<PathBuf>,
+    windows: Option<(PathBuf, Option<PathBuf>)>,
+) -> Vec<PathBuf> {
+    let mut places = Vec::new();
+    if let Some(home) = home {
+        places.push(home.join("Library/Fonts/batang.ttc"));
+        places.push("/Library/Fonts/batang.ttc".into());
+        places.push("/Applications/Microsoft Word.app/Contents/Resources/DFonts/batang.ttc".into());
+    }
+    if let Some((system, local)) = windows {
+        places.push(system.join("Fonts").join("batang.ttc"));
+        places.extend(local.map(|local| {
+            local
+                .join("Microsoft")
+                .join("Windows")
+                .join("Fonts")
+                .join("batang.ttc")
+        }));
+    }
+    places
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 바탕체 자리: 윈도 앱에는 `HOME` 이 없어도 윈도 글꼴 폴더 · 사용자 글꼴 폴더를 본다. 맥은 종전 세 곳.
+    #[test]
+    fn looks_for_batang_where_each_system_keeps_fonts() {
+        let (system, local) = (PathBuf::from("W"), PathBuf::from("L"));
+        assert_eq!(
+            batang_places(None, Some((system.clone(), Some(local.clone())))),
+            [
+                system.join("Fonts/batang.ttc"),
+                local.join("Microsoft/Windows/Fonts/batang.ttc")
+            ]
+        );
+        let mac = batang_places(Some("/Users/a".into()), None);
+        assert_eq!(mac.len(), 3);
+        assert_eq!(mac[0], PathBuf::from("/Users/a/Library/Fonts/batang.ttc"));
+        assert!(batang_places(None, None).is_empty());
+    }
 
     #[test]
     fn comparison_table_titles() {
