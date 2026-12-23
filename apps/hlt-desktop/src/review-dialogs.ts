@@ -35,6 +35,8 @@ export const SUBMIT_GROUPS: [SubmitIssueDto['kind'], string][] = [
   ['image', '도면 · 대표도 그림'],
   ['claim_body', '청구항 번호 · 내용'],
   ['table', '표'],
+  ['table_without_table', '표가 없는 【표】(제출파일을 만들 수 없습니다)'],
+  ['table_in_section', '표를 실을 수 없는 항목의 표(제출파일을 만들 수 없습니다)'],
   ['format', '표준서식과 다른 줄 간격 · 글자 크기(280% · 12pt)'],
 ];
 /** 점검 창에만 보이는 알림(제출파일 만들기를 막지 않고 · 일괄 점검에서도 세지 않는다). */

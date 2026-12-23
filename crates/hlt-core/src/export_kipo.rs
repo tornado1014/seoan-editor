@@ -125,6 +125,22 @@ pub fn export_kipo_xml(
     cell_formats: &CellFormatInventory,
     options: &KipoExportOptions,
 ) -> Result<KipoExport, CoreError> {
+    let (export, refusal) = export_with_refusal(document, formats, cell_formats, options)?;
+    match refusal {
+        Some(error) => Err(error),
+        None => Ok(export),
+    }
+}
+
+/// XML 과 「이대로 내면 내용이 사라지거나 깨지는 자리」(첫 하나). 보정서 안전망은 거절할 문서도 끝까지 읽어 봐야
+/// 어느 번호가 어긋났는지 안다 — 제출 경로는 모두 [`export_kipo_xml`] 로 거절을 받는다.
+pub(crate) fn export_with_refusal(
+    document: &InspectDocument,
+    formats: &FormatInventory,
+    cell_formats: &CellFormatInventory,
+    options: &KipoExportOptions,
+) -> Result<(KipoExport, Option<CoreError>), CoreError> {
+    let mut refusal: Option<CoreError> = None;
     let cell_spans: BTreeMap<&str, &CellFormatRecord> = cell_formats
         .cells
         .iter()
@@ -266,6 +282,7 @@ pub fn export_kipo_xml(
     for paragraph in &expanded {
         let raw = paragraph.text.trim_matches(PAGE_BREAK).trim();
         if is_marker(raw) {
+            leftover_title(&mut table_title, &marker, &mut refusal);
             flush_claim(
                 &mut claims,
                 &mut claim_list,
@@ -324,6 +341,20 @@ pub fn export_kipo_xml(
             if raw.is_empty() {
                 continue;
             }
+        }
+
+        // 글만 싣는 절의 표: 줄 · 칸이 한 줄로 뭉개지거나 통째로 빠진다. 내지 않더라도 표 차례는 넘겨야
+        // 뒤 표가 앞 표의 칸과 짝지어지지 않는다.
+        if paragraph.text.contains(ROW_END) && text_only(&marker) {
+            table_index += 1;
+            refusal.get_or_insert_with(|| {
+                refused(
+                    "table_in_section",
+                    &marker,
+                    "이 항목에는 표를 실을 수 없습니다. 표를 글로 풀어 쓰거나 본문의 【표 N】으로 옮기세요",
+                )
+            });
+            continue;
         }
 
         let mut markup = inline_markup(paragraph, format_spans.get(paragraph.id.as_str()).copied());
@@ -405,6 +436,7 @@ pub fn export_kipo_xml(
             _ => None,
         });
         if let Some((label, element)) = citation
+            && !paragraph.text.contains(ROW_END)
             && let Some(rest) = markup.strip_prefix(&format!("({label} "))
             && let Some((number, text)) = rest.split_once(") ")
         {
@@ -560,7 +592,7 @@ pub fn export_kipo_xml(
                         .is_some_and(|(_, after)| after.trim().is_empty())
                 });
             if numbered_by_id && !only_images {
-                return Err(export_error("formula_not_image"));
+                refusal.get_or_insert_with(|| export_error("formula_not_image"));
             }
             markup = format!(
                 "<{element} num=\"{}\">{markup}</{element}>",
@@ -573,6 +605,7 @@ pub fn export_kipo_xml(
             format!("<p num=\"{counter:04}\">{markup}</p>\n"),
         )?;
     }
+    leftover_title(&mut table_title, &marker, &mut refusal);
     flush_claim(
         &mut claims,
         &mut claim_list,
@@ -598,7 +631,7 @@ pub fn export_kipo_xml(
             // 보정서는 내용 없는 절을 서식 오류로 거절한다(예: 【기술분야】 유일 문단 삭제 →
             // 「E-248 : (기술분야) 해당내용이 없습니다.」 · 보정서 안 나옴).
             if numbered_by_id && !section.element.is_empty() {
-                return Err(export_error("section_empty"));
+                refusal.get_or_insert_with(|| export_error("section_empty"));
             }
             continue;
         }
@@ -677,7 +710,7 @@ pub fn export_kipo_xml(
     }
     xml.push_str(&format!("</{}>\n</KIPO>", document_element(document)));
 
-    Ok(KipoExport {
+    let export = KipoExport {
         claims: claim_list,
         xml_sha256: format!("{:X}", Sha256::digest(xml.as_bytes())),
         xml,
@@ -687,7 +720,44 @@ pub fn export_kipo_xml(
         figure_count,
         numbered_by_id,
         sequence_file: sequence.map(|(_, path)| path),
-    })
+    };
+    Ok((export, refusal))
+}
+
+/// 표를 담을 자리가 없는 표제인가(글이나 도면만 싣는 절) — 제출 전 점검도 이것으로 가른다.
+pub(crate) fn text_only(marker: &str) -> bool {
+    [
+        "【발명의 명칭】",
+        "【청구항",
+        "【도 ",
+        "【요약】",
+        "【대표도】",
+    ]
+    .iter()
+    .any(|name| marker.starts_with(name))
+        || container_element(marker).is_some_and(|(element, _)| joins_lines(element))
+}
+
+/// 【표 N】 바로 아래 글은 표의 `<title>` 이 되려고 들고 있다. 표 없이 절이 끝나면 갈 곳이 없어 사라진다 → 거절.
+/// 비워 두지 않으면 다음 【표 N】 의 제목 자리까지 차지한다.
+fn leftover_title(title: &mut Option<String>, marker: &str, refusal: &mut Option<CoreError>) {
+    if title.take().is_some_and(|markup| !markup.trim().is_empty()) {
+        refusal.get_or_insert_with(|| {
+            refused(
+                "table_without_table",
+                marker,
+                "아래에 표가 없어 내용이 제출파일에서 빠집니다. 표를 넣거나 표제를 지우세요",
+            )
+        });
+    }
+}
+
+/// 어디(표제 · 문단)를 고쳐야 하는지 단 거절. 화면은 `details.where` 를, CLI 는 `message` 를 보여 준다.
+fn refused(reason: &str, place: &str, why: &str) -> CoreError {
+    let mut error = export_error(reason);
+    error.message = format!("{place} — {why}");
+    error.details.insert("where".into(), place.into());
+    error
 }
 
 fn document_element(document: &InspectDocument) -> &'static str {
@@ -1302,6 +1372,45 @@ pub(crate) fn with_computed_page_count(
         options.page_count = Some(crate::page_count(&document, &inflated) as u32);
     }
     Ok(options)
+}
+
+#[cfg(test)]
+mod table_order_tests {
+    /// 건너뛴 표(【도면의 간단한 설명】 안)도 차례를 넘겨야 뒤 표가 제 칸(3열)과 짝지어진다.
+    #[test]
+    fn a_skipped_table_does_not_shift_the_next_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("명세서.HLT");
+        let options = crate::SpecOptions {
+            drawings: true,
+            ..Default::default()
+        };
+        crate::save_new_specification(&path, crate::SpecKind::Patent, options).unwrap();
+        let mut session = crate::EditorSession::open(&path).unwrap();
+        for (heading, columns) in [
+            ("【발명을 실시하기 위한 구체적인 내용】", 3),
+            ("【도면의 간단한 설명】", 2),
+        ] {
+            let paragraphs = session.paragraphs();
+            let at = paragraphs.iter().position(|p| p.text.trim() == heading);
+            session
+                .insert_table(&paragraphs[at.unwrap() + 1].id, 1, columns)
+                .unwrap();
+        }
+        let path = session.materialize().unwrap();
+        let document = crate::inspect_path(&path, Default::default()).unwrap();
+        let (formats, cell_formats) = crate::inspect_format_inventories(&path).unwrap();
+        let (export, refusal) = super::export_with_refusal(
+            &document,
+            &formats,
+            &cell_formats,
+            &super::KipoExportOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(refusal.unwrap().details["reason"], "table_in_section");
+        assert_eq!(export.xml.matches("<tables ").count(), 1);
+        assert!(export.xml.contains("cols=\"3\""), "{}", export.xml);
+    }
 }
 
 #[cfg(test)]

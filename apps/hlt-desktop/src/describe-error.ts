@@ -32,8 +32,11 @@ export function describe(error: unknown): string {
       'save_verify:structure': '저장한 파일이 검증을 통과하지 못했습니다. 고친 것은 그대로 있으니 다시 저장하세요 — 덮인 판은 「이전 판」에 있습니다',
       'save_verify:read': '저장한 파일을 다시 읽지 못했습니다. 고친 것은 그대로 있으니 다시 저장하세요 — 덮인 판은 「이전 판」에 있습니다',
       'save_verify:text': '저장한 파일의 글이 화면과 다릅니다. 고친 것은 그대로 있으니 다시 저장하세요 — 덮인 판은 「이전 판」에 있습니다',
+      table_without_table: '【표】 표제 아래에 표가 없어 그 내용이 제출파일에서 빠집니다 — 표를 넣거나 표제를 지우세요(그림으로 넣은 표는 통특기에서 마무리하세요)',
+      table_in_section: '이 항목에는 표를 실을 수 없습니다 — 표를 글로 풀어 쓰거나 본문의 【표】로 옮기세요',
     };
-    if (reason && plain[reason]) return plain[reason];
+    // 어디를 고칠지 아는 오류는 그 자리(표제 · 번호)를 앞에 붙인다.
+    if (reason && plain[reason]) return value.details?.where ? `${value.details.where} — ${plain[reason]}` : plain[reason];
     if (value.code === 'cp949_invalid' && value.details?.char) {
       const code = value.details.char;
       const ch = String.fromCodePoint(parseInt(code.slice(2), 16));

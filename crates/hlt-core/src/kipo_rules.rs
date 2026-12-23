@@ -503,7 +503,13 @@ pub fn format_checks(paragraphs: &[EditorParagraph], objects: &CheckObjects) -> 
         // 6. 표.
         if base == "표" && number.is_some() {
             let lines: Vec<&EditorParagraph> = body(at).iter().filter(|q| filled(q)).collect();
-            let titles = lines.iter().take_while(|q| !q.has_objects).count();
+            // 표의 앵커는 본문 표 문단이 아니라 이 표제 문단이다.
+            let table =
+                objects.table_anchors.contains(&p.id) || lines.iter().any(|q| is_table(&q.text));
+            let titles = lines
+                .iter()
+                .take_while(|q| !q.has_objects && !is_table(&q.text))
+                .count();
             // 제목 뒤에 표 · 그림이 올 때만 — 표를 글줄로 적은 접수본이 있다.
             if titles > 1 && titles < lines.len() {
                 push(
@@ -514,7 +520,6 @@ pub fn format_checks(paragraphs: &[EditorParagraph], objects: &CheckObjects) -> 
                 );
             }
             let images: usize = lines.iter().map(|q| images_in(q)).sum();
-            let table = lines.iter().any(|q| objects.table_anchors.contains(&q.id));
             if !table && images > 1 {
                 push(
                     SubmitKind::Table,
@@ -570,6 +575,7 @@ pub fn format_checks(paragraphs: &[EditorParagraph], objects: &CheckObjects) -> 
             );
         }
     }
+    out.extend(export_losses(paragraphs));
     // 표준서식(매뉴얼 4.3.3 · 5.1.1): 본문 줄 간격 280% · 글자 12pt. 실물 228건에 하나도 없다.
     for p in paragraphs {
         let spacing = objects.nonstandard_spacing.contains(&p.id);
@@ -602,6 +608,55 @@ pub fn format_checks(paragraphs: &[EditorParagraph], objects: &CheckObjects) -> 
             issue
                 .detail
                 .push_str(" (확인용 — 이대로 접수된 실물도 있습니다)");
+        }
+    }
+    out
+}
+
+/// 표 문단인가(줄 끝 글자가 있다).
+fn is_table(text: &str) -> bool {
+    text.contains('\u{12}')
+}
+
+/// 제출파일(`export_kipo`)이 싣지 못하는 것 — 표 없는 【표 N】 · 글만 싣는 항목의 표. 매뉴얼 규칙이 아니라 오류코드가 없다.
+fn export_losses(paragraphs: &[EditorParagraph]) -> Vec<SubmitIssue> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < paragraphs.len() {
+        let p = &paragraphs[at];
+        at += 1;
+        let Some(raw) = heading(&p.text) else {
+            continue;
+        };
+        let body = paragraphs[at..]
+            .iter()
+            .take_while(|q| heading(&q.text).is_none());
+        let filled = |q: &EditorParagraph| q.has_objects || !q.text.trim().is_empty();
+        let table = body.clone().any(|q| is_table(&q.text));
+        let mut push = |kind, detail| {
+            out.push(SubmitIssue {
+                kind,
+                code: None,
+                paragraph_id: Some(p.id.clone()),
+                detail,
+            })
+        };
+        if split_number(&normalize(raw)).0 == "표" {
+            if !table && body.clone().any(filled) {
+                push(
+                    SubmitKind::TableWithoutTable,
+                    format!(
+                        "【{raw}】 아래에 표가 없습니다 — 제출파일을 만들 수 없으니 표를 넣거나 표제를 지우세요(그림으로 넣은 표는 통특기에서 마무리하세요)"
+                    ),
+                );
+            }
+        } else if table && crate::export_kipo::text_only(&format!("【{raw}】")) {
+            push(
+                SubmitKind::TableInSection,
+                format!(
+                    "【{raw}】 안에 표가 있습니다 — 제출파일을 만들 수 없으니 표를 글로 풀어 쓰거나 본문의 【표 N】으로 옮기세요"
+                ),
+            );
         }
     }
     out
@@ -926,6 +981,43 @@ mod tests {
             .filter_map(|i| i.code)
             .collect();
         assert_eq!(found, ["E-203"]);
+    }
+
+    /// 표의 앵커는 표제 문단이다 — 본문 문단에서 찾으면 진짜 표 뒤 그림 둘이 「그림 표 2개」로 걸렸다.
+    #[test]
+    fn a_real_table_is_found_at_its_heading() {
+        let table = "가\u{13}나\u{13}\u{12}";
+        let found = |body: &[&'static str]| {
+            let mut rows = good();
+            let at = rows.iter().position(|x| *x == "표 제목").unwrap();
+            rows.splice(at..at + 1, body.iter().copied());
+            let paragraphs = doc(&rows);
+            let mut objects = objects(&paragraphs);
+            if body.contains(&table) {
+                objects.table_anchors.insert(paragraphs[at - 1].id.clone());
+            }
+            format_checks(&paragraphs, &objects)
+                .into_iter()
+                .map(|issue| (issue.kind, issue.code))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(found(&["제목", table, "_", "_"]), []);
+        assert_eq!(
+            found(&["제목", "제목 둘째 줄", table]),
+            [(SubmitKind::Table, Some("E-215"))]
+        );
+        assert_eq!(
+            found(&["_", "_"]),
+            [
+                (SubmitKind::Table, Some("E-271")),
+                (SubmitKind::TableWithoutTable, None)
+            ]
+        );
+        assert_eq!(
+            found(&["시료 A: 10"]),
+            [(SubmitKind::TableWithoutTable, None)]
+        );
+        assert_eq!(found(&[]), []);
     }
 
     #[test]

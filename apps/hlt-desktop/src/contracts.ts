@@ -387,6 +387,8 @@ export type SubmitKindDto =
   | 'image'
   | 'claim_body'
   | 'table'
+  | 'table_without_table'
+  | 'table_in_section'
   | 'format';
 /** 제출 전 점검 한 줄(가 볼 문단 · 없으면 문서 전체의 일 · 통특기 매뉴얼 오류코드가 있으면 `code`). */
 export type SubmitIssueDto = { kind: SubmitKindDto; code?: string; paragraph_id: string | null; detail: string };

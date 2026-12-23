@@ -1,5 +1,7 @@
 use hlt_core::{
-    KipoExportOptions, display_units_to_mm, display_units_to_mm_import, export_kipo_xml_path,
+    EditorSession, KipoExportOptions, Severity, SpecKind, SpecOptions, SubmitKind,
+    display_units_to_mm, display_units_to_mm_import, export_kipo_xml_path, save_new_specification,
+    severity,
 };
 use std::path::{Path, PathBuf};
 
@@ -208,3 +210,165 @@ fn opens_with(text: &str, chars: usize, expected: &str) -> bool {
 const TECH_FIELD: &str = "4230137345539271";
 #[allow(dead_code)]
 const BACKGROUND: &str = "1a352eee416dc74b";
+
+/// 새 명세서(도면 하나)를 채운 편집 세션 — 표 · 그림은 시험마다 넣는다.
+fn filled_spec(dir: &Path) -> EditorSession {
+    let path = dir.join("명세서.HLT");
+    let _ = std::fs::remove_file(&path);
+    save_new_specification(
+        &path,
+        SpecKind::Patent,
+        SpecOptions {
+            drawings: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut session = EditorSession::open(&path).unwrap();
+    for (heading, text) in [
+        ("【발명의 명칭】", "시험 장치{TEST APPARATUS}"),
+        ("【기술분야】", "본 발명은 시험 장치에 관한 것이다."),
+        ("【발명의 배경이 되는 기술】", "종래 기술이다."),
+        ("【해결하려는 과제】", "과제이다."),
+        ("【과제의 해결 수단】", "수단이다."),
+        ("【발명의 효과】", "효과이다."),
+        ("【도면의 간단한 설명】", "도 1은 장치이다."),
+        (
+            "【발명을 실시하기 위한 구체적인 내용】",
+            "도 1의 몸체(10)이다.",
+        ),
+        ("【부호의 설명】", "10: 몸체"),
+        ("【청구항 1】", "몸체를 포함하는 장치."),
+        ("【요약】", "시험 장치."),
+        ("【대표도】", "도 1"),
+    ] {
+        let id = below(&session, heading);
+        session.replace_text(&id, text).unwrap();
+    }
+    session
+}
+
+/// 표제 바로 아래 문단.
+fn below(session: &EditorSession, heading: &str) -> String {
+    let paragraphs = session.paragraphs();
+    let at = paragraphs
+        .iter()
+        .position(|p| p.text.trim() == heading)
+        .unwrap_or_else(|| panic!("{heading} 없음"));
+    paragraphs[at + 1].id.clone()
+}
+
+fn png() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    image::RgbImage::from_pixel(80, 40, image::Rgb([0, 0, 0]))
+        .write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+    bytes
+}
+
+/// (거절 까닭, 자리) 또는 XML.
+fn export(session: &mut EditorSession) -> Result<String, (String, String)> {
+    let path = session.materialize().unwrap();
+    export_kipo_xml_path(&path, &KipoExportOptions::default())
+        .map(|export| export.xml)
+        .map_err(|error| {
+            (
+                error.details["reason"].clone(),
+                error.details.get("where").cloned().unwrap_or_default(),
+            )
+        })
+}
+
+fn errors_of(session: &EditorSession, kind: SubmitKind) -> usize {
+    session
+        .submission_checks()
+        .iter()
+        .filter(|issue| issue.kind == kind && severity(issue) == Severity::Error)
+        .count()
+}
+
+/// 【표 N】 바로 아래가 글 · 그림이면 그 첫 문단은 표의 `<title>` 자리로 갔다가 사라졌다(뒤에 표가 오면 그 표의 제목이 됐다).
+#[test]
+fn a_table_heading_without_a_table_is_refused() {
+    const BODY: &str = "【발명을 실시하기 위한 구체적인 내용】";
+    let missing = |number: u32| {
+        Err((
+            "table_without_table".to_string(),
+            format!("【표 {number}】"),
+        ))
+    };
+    let temp = tempfile::tempdir().unwrap();
+
+    // 글로 적은 표.
+    let mut session = filled_spec(temp.path());
+    let body = below(&session, BODY);
+    session
+        .replace_text(
+            &body,
+            "본문이다.\n【표 1】\n시료 A: 10, 시료 B: 20\n뒤 문단.",
+        )
+        .unwrap();
+    assert_eq!(export(&mut session), missing(1));
+    assert_eq!(errors_of(&session, SubmitKind::TableWithoutTable), 1);
+
+    // 그림으로 넣은 표 1 — 뒤에 진짜 표 2 가 있어도 그 제목이 되지 않는다.
+    let mut session = filled_spec(temp.path());
+    let body = below(&session, BODY);
+    session
+        .replace_text(&body, "본문이다.\n【표 1】\n【표 2】\n둘째 표 제목")
+        .unwrap();
+    let title = below(&session, "【표 2】");
+    session.insert_table(&title, 2, 2).unwrap();
+    let healthy = export(&mut session).expect("아래가 빈 【표 1】 은 잃을 것이 없다");
+    assert!(healthy.contains("<title>둘째 표 제목</title>"), "{healthy}");
+    assert_eq!(errors_of(&session, SubmitKind::TableWithoutTable), 0);
+    let heading = session
+        .paragraphs()
+        .iter()
+        .find(|p| p.text.trim() == "【표 1】")
+        .unwrap()
+        .id
+        .clone();
+    session.insert_picture(&heading, &png()).unwrap();
+    assert_eq!(export(&mut session), missing(1));
+    assert_eq!(errors_of(&session, SubmitKind::TableWithoutTable), 1);
+
+    // 문서 끝의 【표 N】.
+    let mut session = filled_spec(temp.path());
+    let signs = below(&session, "【부호의 설명】");
+    session
+        .replace_text(&signs, "10: 몸체\n【표 1】\n끝 글")
+        .unwrap();
+    assert_eq!(export(&mut session), missing(1));
+}
+
+/// 글만 싣는 항목 안의 표는 줄 · 칸이 한 줄로 뭉개져 나갔다 → 어느 항목인지 대고 거절한다.
+#[test]
+fn a_table_in_a_text_only_section_is_refused() {
+    for heading in [
+        "【발명의 명칭】",
+        "【도면의 간단한 설명】",
+        "【부호의 설명】",
+        "【청구항 1】",
+        "【요약】",
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let mut session = filled_spec(temp.path());
+        export(&mut session).expect("표를 넣기 전에는 나간다");
+        assert_eq!(errors_of(&session, SubmitKind::TableInSection), 0);
+        let text = below(&session, heading);
+        session.insert_table(&text, 2, 2).unwrap();
+        assert_eq!(
+            export(&mut session),
+            Err(("table_in_section".to_string(), heading.to_string()))
+        );
+        assert_eq!(
+            errors_of(&session, SubmitKind::TableInSection),
+            1,
+            "{heading}"
+        );
+    }
+}
