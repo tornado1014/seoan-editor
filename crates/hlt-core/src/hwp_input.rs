@@ -102,6 +102,8 @@ enum Piece<'a> {
     Text(String, u32),
     Picture(&'a Picture),
     Table(&'a Table),
+    /// 표 안의 표에서 남긴 글.
+    NestedText(String),
     LineBreak,
 }
 
@@ -198,7 +200,7 @@ impl<'a> DocxWriter<'a> {
                         .filter(|text| !text.trim().is_empty())
                         .collect();
                     if !text.is_empty() {
-                        anchored.push((at, Piece::Text(text.join(" "), u32::MAX)));
+                        anchored.push((at, Piece::NestedText(text.join(" "))));
                     }
                 }
                 Control::Shape(shape) => {
@@ -290,6 +292,7 @@ impl<'a> DocxWriter<'a> {
                 run.push_str("</w:r>");
                 run
             }
+            Piece::NestedText(text) => self.run(Piece::Text(text, u32::MAX)),
             Piece::Picture(picture) => self.picture_run(picture),
             Piece::Table(_) | Piece::LineBreak => String::new(),
         }
@@ -504,6 +507,15 @@ impl<'a> DocxWriter<'a> {
                                 // 칸 안 줄바꿈은 칸 문단 하나로 잇는다(칸은 한 문단씩 읽힌다).
                                 Piece::LineBreak => {
                                     runs.push_str("<w:r><w:t xml:space=\"preserve\"> </w:t></w:r>")
+                                }
+                                // 안쪽 표의 글은 따로 문단으로 낸다 — 읽는 쪽이 빈칸으로 이어 「10」「20」이 「1020」이 되지 않는다.
+                                nested @ Piece::NestedText(_) => {
+                                    let nested = self.run(nested);
+                                    let _ = write!(
+                                        xml,
+                                        "<w:p>{properties}{runs}</w:p><w:p>{properties}{nested}</w:p>"
+                                    );
+                                    runs.clear();
                                 }
                                 other => runs.push_str(&self.run(other)),
                             }
