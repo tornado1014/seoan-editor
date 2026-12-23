@@ -1344,7 +1344,8 @@ async fn open_path(
         .lock()
         .ok()
         .and_then(|mut modes| modes.remove(window.label()));
-    // 복구본: 원래 파일에 덮지 않게 「새 문서」로 둔다(저장하면 이름을 묻는다) · 고친 문서로 친다 · 복구본은 지운다.
+    // 복구본: 원래 파일에 덮지 않게 「새 문서」로 둔다(저장하면 이름을 묻는다) · 고친 문서로 친다 · 복구본은 이 탭의 것으로 옮긴다
+    // (⛔ 바로 지우면 다음 자동 저장까지 고친 것이 메모리에만 있다 — 그 사이 또 끝나면 잃는다).
     let recovered = crate::recovery::entry_of(window.app_handle(), &path);
     if recovered.is_some() {
         session.mark_unsaved();
@@ -1374,11 +1375,14 @@ async fn open_path(
         return Ok(Some(dto));
     }
     if let Some(entry) = recovered {
-        if let Some(dir) = crate::recovery::dir(window.app_handle()) {
-            crate::recovery::remove(
+        if let Some(dir) = crate::recovery::dir(window.app_handle())
+            && let Err(error) = crate::recovery::adopt(
                 &dir,
                 &path.file_stem().unwrap_or_default().to_string_lossy(),
-            );
+                &crate::recovery::key(window.label()),
+            )
+        {
+            let _ = append_log(window.app_handle(), &format!("복구본 옮기기: {error}"));
         }
         let _ = window.set_title(&format!("복구: {}", entry.title));
         return Ok(Some(dto));

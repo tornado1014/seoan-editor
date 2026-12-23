@@ -505,6 +505,7 @@ fn main() {
                         );
                     }
                     restore_tabs(app);
+                    recovery::hold(app);
                     offer_recovery(app);
                     #[cfg(target_os = "macos")]
                     dock_quit::install(app);
