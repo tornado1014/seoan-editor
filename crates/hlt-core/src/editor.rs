@@ -603,10 +603,9 @@ impl EditorSession {
         &mut self,
         shapes: &[(String, String, i32)],
     ) -> Result<(), CoreError> {
-        if shapes
-            .iter()
-            .any(|(_, align, _)| !matches!(align.as_str(), "center" | "right" | "left" | "justified"))
-        {
+        if shapes.iter().any(|(_, align, _)| {
+            !matches!(align.as_str(), "center" | "right" | "left" | "justified")
+        }) {
             return Err(editor_error("align"));
         }
         self.edit_model(|model| {
@@ -629,22 +628,14 @@ impl EditorSession {
         })
     }
 
-    /// 문단 정렬 하나만 바꾼다(편집기 정렬 단추). 가운데는 들여쓰기 0 — 통특기 가운데 정렬은 들여쓰기 뒤 남는
-    /// 폭의 반을 밀어 정가운데에서 벗어난다. 왼쪽 · 오른쪽 · 양쪽은 들여쓰기를 그대로 둔다(통특기 오른쪽 맞춤도 그렇다).
+    /// 문단 정렬만 바꾼다(편집기 정렬 단추 · 여러 문단이면 고침 한 번). 가운데는 들여쓰기 0 — 통특기 가운데 정렬은
+    /// 들여쓰기 뒤 남는 폭의 반을 밀어 정가운데에서 벗어난다. 왼쪽 · 오른쪽 · 양쪽은 들여쓰기를 그대로 둔다(통특기 오른쪽 맞춤도 그렇다).
     /// ponytail: 가운데 → 양쪽으로 돌아와도 들여쓰기는 0 으로 남는다(원래 값을 기억하지 않는다).
-    pub fn set_alignment(&mut self, paragraph_id: &str, align: &str) -> Result<(), CoreError> {
+    pub fn set_alignment(&mut self, paragraph_ids: &[&str], align: &str) -> Result<(), CoreError> {
         if !matches!(align, "center" | "right" | "left" | "justified") {
             return Err(editor_error("align"));
         }
-        self.edit_model(|model| {
-            let paragraph = model
-                .paragraphs
-                .iter_mut()
-                .find(|paragraph| paragraph.id == paragraph_id)
-                .ok_or_else(|| editor_error("paragraph"))?;
-            if paragraph.table_id.is_some() {
-                return Err(editor_error("table_paragraph"));
-            }
+        self.change_paragraphs(paragraph_ids, |paragraph, _| {
             if align == "center" && paragraph.indent_raw != 0 {
                 paragraph.indent_raw = 0;
                 paragraph.source_line_bytes.clear();
@@ -659,14 +650,14 @@ impl EditorSession {
         if !(0..=4000).contains(&indent_raw) {
             return Err(editor_error("indent"));
         }
-        self.change_indent(paragraph_id, |p| &mut p.indent_raw, |_| indent_raw)
+        self.change_indent(&[paragraph_id], |p| &mut p.indent_raw, |_| indent_raw)
     }
 
     /// 편집기 「들여쓰기」 · 「들여쓰기 취소」 단추 = 워드 「들여쓰기 늘리기 · 줄이기」: 문단 **전체**의 왼쪽 여백을
     /// 한 단(`step` = ±800)씩 더하고 던다(0..=4000 · 800 의 배수로 맞춘다). 첫 줄 들여쓰기는 그대로(여백에서 다시 잰다).
-    pub fn shift_indent(&mut self, paragraph_id: &str, step: i32) -> Result<(), CoreError> {
+    pub fn shift_indent(&mut self, paragraph_ids: &[&str], step: i32) -> Result<(), CoreError> {
         self.change_indent(
-            paragraph_id,
+            paragraph_ids,
             |p| &mut p.lmargin_raw,
             |current| ((current + step + 400).div_euclid(800) * 800).clamp(0, 4000),
         )
@@ -674,22 +665,11 @@ impl EditorSession {
 
     fn change_indent(
         &mut self,
-        paragraph_id: &str,
+        paragraph_ids: &[&str],
         field: fn(&mut crate::HmlParagraph) -> &mut i32,
         to: impl Fn(i32) -> i32,
     ) -> Result<(), CoreError> {
-        self.edit_model(|model| {
-            let anchor = model.sections.iter().any(|section| {
-                section.paragraph_ids.first().map(String::as_str) == Some(paragraph_id)
-            });
-            let paragraph = model
-                .paragraphs
-                .iter_mut()
-                .find(|paragraph| paragraph.id == paragraph_id)
-                .ok_or_else(|| editor_error("paragraph"))?;
-            if paragraph.table_id.is_some() {
-                return Err(editor_error("table_paragraph"));
-            }
+        self.change_paragraphs(paragraph_ids, |paragraph, anchor| {
             let value = to(*field(paragraph));
             // 생성기가 고친 식별항목 표제(절 닻)를 들여쓰기 0 으로 굽는다(`generate_body.rs` is_anchor) — 켜면 저장 때 조용히 사라진다.
             // ponytail: 표제 들여쓰기가 필요해지면 「모양을 아는 표제」를 모델에 실어 생성기 규칙에서 빼라.
@@ -701,6 +681,49 @@ impl EditorSession {
                 paragraph.source_line_bytes.clear();
             }
             Ok(())
+        })
+    }
+
+    /// 고른 문단마다 `change`(둘째 값 = 절 표제인가)를 한 고침으로. 걸 수 없는 문단(표 · 거절한 표제)은 건너뛰고, 건 문단이
+    /// 하나도 없으면 첫 까닭을 돌려준다.
+    fn change_paragraphs(
+        &mut self,
+        paragraph_ids: &[&str],
+        change: impl Fn(&mut crate::HmlParagraph, bool) -> Result<(), CoreError>,
+    ) -> Result<(), CoreError> {
+        let wanted: std::collections::HashSet<&str> = paragraph_ids.iter().copied().collect();
+        self.edit_model(|model| {
+            let anchors: std::collections::HashSet<&str> = model
+                .sections
+                .iter()
+                .filter_map(|section| section.paragraph_ids.first().map(String::as_str))
+                .collect();
+            let (mut found, mut changed, mut refused) = (0, 0, None);
+            for paragraph in &mut model.paragraphs {
+                if !wanted.contains(paragraph.id.as_str()) {
+                    continue;
+                }
+                found += 1;
+                let anchor = anchors.contains(paragraph.id.as_str());
+                let result = if paragraph.table_id.is_some() {
+                    Err(editor_error("table_paragraph"))
+                } else {
+                    change(paragraph, anchor)
+                };
+                match result {
+                    Ok(()) => changed += 1,
+                    Err(error) => {
+                        refused.get_or_insert(error);
+                    }
+                }
+            }
+            if found != wanted.len() || found == 0 {
+                return Err(editor_error("paragraph"));
+            }
+            match refused {
+                Some(error) if changed == 0 => Err(error),
+                _ => Ok(()),
+            }
         })
     }
 

@@ -1473,31 +1473,35 @@ pub async fn editor_delete_range(
     })
 }
 
-/// 문단 정렬(양쪽 · 가운데 · 왼쪽) — 커서가 있는 문단.
+/// 문단 정렬(양쪽 · 가운데 · 왼쪽 · 오른쪽) — 커서가 있는 문단 또는 고른 문단들.
 #[tauri::command]
 pub async fn editor_set_alignment(
     window: Window,
     state: State<'_, EditorState>,
-    paragraph_id: String,
+    paragraph_ids: Vec<String>,
     align: String,
 ) -> Result<EditorViewDto, CoreError> {
     with_session(&state, &window, |session| {
-        session.set_alignment(&paragraph_id, &align)?;
+        session.set_alignment(&borrowed(&paragraph_ids), &align)?;
         let title = title(session);
         Ok(view(session, title))
     })
 }
 
-/// 문단 첫 줄 들여쓰기 한 단 더 · 덜(「들여쓰기」 +800 · 「들여쓰기 취소」 −800) — 커서가 있는 문단.
+fn borrowed(ids: &[String]) -> Vec<&str> {
+    ids.iter().map(String::as_str).collect()
+}
+
+/// 문단 왼쪽 여백 한 단 더 · 덜(「들여쓰기」 +800 · 「들여쓰기 취소」 −800) — 커서가 있는 문단 또는 고른 문단들.
 #[tauri::command]
 pub async fn editor_shift_indent(
     window: Window,
     state: State<'_, EditorState>,
-    paragraph_id: String,
+    paragraph_ids: Vec<String>,
     step: i32,
 ) -> Result<EditorViewDto, CoreError> {
     with_session(&state, &window, |session| {
-        session.shift_indent(&paragraph_id, step)?;
+        session.shift_indent(&borrowed(&paragraph_ids), step)?;
         let title = title(session);
         Ok(view(session, title))
     })

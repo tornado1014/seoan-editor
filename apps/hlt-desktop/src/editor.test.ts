@@ -861,7 +861,7 @@ describe('page editing', () => {
     clickAt(root, 63, 124); // 둘째 문단
     root.querySelector<HTMLButtonElement>('[data-action="align-center"]')!.click();
     await settle(20);
-    expect(last('editor_set_alignment')).toEqual(['editor_set_alignment', { paragraphId: 'paragraph:1', align: 'center' }]);
+    expect(last('editor_set_alignment')).toEqual(['editor_set_alignment', { paragraphIds: ['paragraph:1'], align: 'center' }]);
   });
 
   test('a lost mouseup does not keep dragging the caret (the view would jump back to it)', async () => {
@@ -1765,15 +1765,15 @@ describe('page editing', () => {
     clickAt(root, 63, 104);
     q(root, '[data-action="outdent"]').click();
     await settle(10);
-    expect(last('editor_shift_indent')).toEqual(['editor_shift_indent', { paragraphId: 'paragraph:0', step: -800 }]);
+    expect(last('editor_shift_indent')).toEqual(['editor_shift_indent', { paragraphIds: ['paragraph:0'], step: -800 }]);
     q(root, '[data-action="indent"]').click();
     await settle(10);
-    expect(last('editor_shift_indent')).toEqual(['editor_shift_indent', { paragraphId: 'paragraph:0', step: 800 }]);
+    expect(last('editor_shift_indent')).toEqual(['editor_shift_indent', { paragraphIds: ['paragraph:0'], step: 800 }]);
     // ⇧Tab 도 들여쓰기 취소다 — 탭 문자를 넣지 않는다.
     calls.length = 0;
     root.querySelector('.caret-input')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true }));
     await settle(10);
-    expect(last('editor_shift_indent')).toEqual(['editor_shift_indent', { paragraphId: 'paragraph:0', step: -800 }]);
+    expect(last('editor_shift_indent')).toEqual(['editor_shift_indent', { paragraphIds: ['paragraph:0'], step: -800 }]);
     await settle(500);
     expect(glyphs(root)).not.toContain('\t');
     expect(calls.some(([c]) => c === 'editor_replace_text'), '탭 문자를 넣지 않는다').toBe(false);
@@ -3602,6 +3602,41 @@ describe('처리 중에 친 글', () => {
     type(root, 'x');
     await settle(450);
     expect(texts).toEqual(['가', '나다', '라마x']);
+  });
+
+  test('정렬 · 들여쓰기는 고른 문단 전부에 한 번에 걸리고 고른 곳이 남는다', async () => {
+    texts = ['가나다', '라마', '바사'];
+    const root = await open();
+    clickAt(root, 62, 106); // 가|나다
+    root.querySelector('.nk-page')!.dispatchEvent(
+      new MouseEvent('mousedown', { bubbles: true, button: 0, shiftKey: true, clientX: 62 * SCALE, clientY: 126 * SCALE }),
+    ); // 라|마
+    q(root, '[data-action="align-center"]').click();
+    await settle(10);
+    expect(last('editor_set_alignment')![1]).toEqual({ paragraphIds: ['paragraph:0', 'paragraph:1'], align: 'center' });
+    q(root, '[data-action="indent"]').click();
+    await settle(10);
+    expect(last('editor_shift_indent')![1]).toEqual({ paragraphIds: ['paragraph:0', 'paragraph:1'], step: 800 });
+  });
+
+  test('고르며 끌다 쪽 창 끝에 닿으면 화면이 흐르며 이어 고르고 · 떼면 멈춘다', async () => {
+    const root = await open();
+    const pages = root.querySelector<HTMLElement>('.editor-pages')!;
+    pages.getBoundingClientRect = () => ({ top: 0, bottom: 400, left: 0, right: 600, width: 600, height: 400, x: 0, y: 0, toJSON: () => ({}) });
+    document.elementFromPoint = () => null;
+    clickAt(root, 50, 106);
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 60, clientY: 200, buttons: 1 }));
+    await settle(100);
+    expect(pages.scrollTop).toBe(0);
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 60, clientY: 430, buttons: 1 }));
+    await settle(100);
+    const moved = pages.scrollTop;
+    expect(moved).toBeGreaterThan(0);
+    window.dispatchEvent(new MouseEvent('mouseup', {}));
+    await settle(50);
+    const stopped = pages.scrollTop;
+    await settle(100);
+    expect(pages.scrollTop).toBe(stopped);
   });
 
   test('⇧Enter 는 앞 결과로 · Ctrl+Y 는 다시 하기 · 세 번 누르면 문단 전체', async () => {

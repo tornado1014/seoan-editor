@@ -127,12 +127,12 @@ export const editorReplaceText = (paragraphId: string, text: string) =>
 export const editorReplaceTextPageBreak = (paragraphId: string, text: string) =>
   invoke<EditorViewDto>('editor_replace_text_page_break', { paragraphId, text });
 export type Alignment = 'justified' | 'center' | 'right' | 'left';
-export const editorSetAlignment = (paragraphId: string, align: Alignment) =>
-  invoke<EditorViewDto>('editor_set_alignment', { paragraphId, align });
+export const editorSetAlignment = (paragraphIds: string[], align: Alignment) =>
+  invoke<EditorViewDto>('editor_set_alignment', { paragraphIds, align });
 /** 본문 첫 줄 들여쓰기 값(실물 본문 문단 = 800 · 통특기 단추는 799 를 쓴다 — 화면 차이 없음). */
 export const BODY_INDENT = 800;
-export const editorShiftIndent = (paragraphId: string, step: number) =>
-  invoke<EditorViewDto>('editor_shift_indent', { paragraphId, step });
+export const editorShiftIndent = (paragraphIds: string[], step: number) =>
+  invoke<EditorViewDto>('editor_shift_indent', { paragraphIds, step });
 /** 편집기 기록 파일(앱 기록 폴더의 editor.log)에 한 줄. */
 export const editorLog = (line: string) => invoke<void>('editor_log', { line });
 export const editorMergeParagraph = (paragraphId: string) =>

@@ -226,6 +226,9 @@ const AUTOSAVE_PAUSE = 1_000;
 /** 잘라내기가 클립보드를 기다리는 한도(ms) — 답이 없으면 글을 지우지 않는다. */
 const CLIPBOARD_WAIT = 3_000;
 
+/** 고르며 끌 때 쪽 창 끝에서 이만큼(px) 안이면 화면을 흘린다. */
+const PULL_EDGE = 24;
+
 /** 문서를 파일로 내는 단추 — 조합 중인 글자까지 다 들어간 뒤에 한다. */
 const WRITES_FILE = new Set(['save', 'save-as', 'close-document', 'pdf', 'docx', 'fin', 'amend']);
 
@@ -1360,6 +1363,11 @@ export function mountEditor(root: HTMLElement): void {
       k === list.length - 1 ? selection.to.offset : charsOf(item.id).length,
     ]);
   };
+  /** 문단 단위 고침(정렬 · 들여쓰기)이 걸릴 문단: 고른 구간에 걸친 문단 전부 · 없으면 커서 문단. */
+  const chosenParagraphs = (): string[] => {
+    const whole = span();
+    return whole ? pieces(whole).map(([id]) => id) : caret ? [caret.paragraph] : [];
+  };
   /** 한 문단 안의 고른 구간 [a, b). 여러 문단에 걸치면 null. */
   const range = (): [number, number] | null => {
     const selection = span();
@@ -1847,12 +1855,14 @@ export function mountEditor(root: HTMLElement): void {
     place(next, extend);
   }
 
-  const pointCaret = (event: MouseEvent): Caret | null => {
-    const host = (event.target as HTMLElement).closest<HTMLElement>('.nk-page');
+  const caretUnder = (target: EventTarget | null, x: number, y: number): Caret | null => {
+    // 창 밖으로 끌면 대상이 문서 자체다.
+    const host = target instanceof Element ? target.closest<HTMLElement>('.nk-page') : null;
     if (!host) return null;
     const box = host.getBoundingClientRect();
-    return hit(caretLines(pages), Number(host.dataset.index), (event.clientX - box.left) / scale, (event.clientY - box.top) / scale);
+    return hit(caretLines(pages), Number(host.dataset.index), (x - box.left) / scale, (y - box.top) / scale);
   };
+  const pointCaret = (event: MouseEvent) => caretUnder(event.target, event.clientX, event.clientY);
   let dragging = false;
   pagesRoot.addEventListener('mousedown', (event) => {
     if (event.button !== 0 || !view) return;
@@ -1889,8 +1899,24 @@ export function mountEditor(root: HTMLElement): void {
     const next = pointCaret(event);
     const here = track();
     if (next) act(() => place(here(next), true));
+    pull(event.clientX, event.clientY);
   });
   window.addEventListener('mouseup', () => (dragging = false));
+  /** 고르며 끄는 손이 쪽 창의 위 · 아래 끝에 닿으면 그쪽으로 흘려 가며 이어 고른다(멀리 넘길수록 빠르게). */
+  let pullTimer = 0;
+  function pull(x: number, y: number) {
+    window.clearInterval(pullTimer);
+    const box = pagesRoot.getBoundingClientRect();
+    const over = y < box.top + PULL_EDGE ? y - box.top - PULL_EDGE : y > box.bottom - PULL_EDGE ? y - box.bottom + PULL_EDGE : 0;
+    if (over === 0 || box.height < PULL_EDGE * 4) return;
+    pullTimer = window.setInterval(() => {
+      if (!dragging) return window.clearInterval(pullTimer);
+      pagesRoot.scrollTop += Math.max(-60, Math.min(60, over / 2));
+      const inside = Math.max(box.top + 1, Math.min(box.bottom - 1, y));
+      const next = caretUnder(document.elementFromPoint(x, inside), x, inside);
+      if (next && !holding) place(next, true);
+    }, 40);
+  }
 
   /** 누른 자리의 그림(글 줄이 그림 아래쪽을 덮으니 대상이 아니라 자리로 찾는다). */
   function pictureAt(event: MouseEvent): HTMLImageElement | null {
@@ -3823,10 +3849,9 @@ export function mountEditor(root: HTMLElement): void {
           say('정렬: 쪽에서 문단을 먼저 누르세요.');
           break;
         }
-        const at = caret;
-        if (inCell(at.paragraph)) break;
+        if (inCell(caret.paragraph)) break;
         const align = action.slice('align-'.length) as Alignment;
-        await structural('정렬', async () => ({ next: await editorSetAlignment(at.paragraph, align), caret: at }));
+        await structural('정렬', async () => ({ next: await editorSetAlignment(chosenParagraphs(), align), caret: null }));
         break;
       }
       case 'indent':
@@ -3835,12 +3860,11 @@ export function mountEditor(root: HTMLElement): void {
           say('들여쓰기: 쪽에서 문단을 먼저 누르세요.');
           break;
         }
-        const at = caret;
-        if (inCell(at.paragraph)) break;
+        if (inCell(caret.paragraph)) break;
         const step = action === 'indent' ? BODY_INDENT : -BODY_INDENT;
         await structural(action === 'indent' ? '들여쓰기' : '들여쓰기 취소', async () => ({
-          next: await editorShiftIndent(at.paragraph, step),
-          caret: at,
+          next: await editorShiftIndent(chosenParagraphs(), step),
+          caret: null,
         }));
         break;
       }

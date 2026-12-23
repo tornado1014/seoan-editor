@@ -6,7 +6,8 @@ use hlt_core::EditorSession;
 #[test]
 fn right_alignment_survives_save_without_a_right_shape() {
     let temp = tempfile::tempdir().unwrap();
-    let source = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/generate_counterpart.hml");
+    let source = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/generate_counterpart.hml");
     let document = hlt_core::inspect_hml_path(&source).unwrap();
     let path = temp.path().join("명세서.HLT");
     hlt_core::save_generated_hlt_as_new(
@@ -39,13 +40,25 @@ fn right_alignment_survives_save_without_a_right_shape() {
             .unwrap()
     };
     let before = last_line_x(&session);
-    session.set_alignment(&target.id, "right").unwrap();
-    assert!(last_line_x(&session) > before + 1.0, "{before} → {}", last_line_x(&session));
+    session.set_alignment(&[&target.id], "right").unwrap();
+    assert!(
+        last_line_x(&session) > before + 1.0,
+        "{before} → {}",
+        last_line_x(&session)
+    );
     let out = temp.path().join("오른쪽.HLT");
     session.save_as(&out).unwrap();
     let reopened = EditorSession::open(&out).unwrap();
-    let after = reopened.document.paragraphs.iter().find(|p| p.id == target.id).unwrap();
-    assert_eq!((after.align.as_str(), after.indent_raw), ("right", target.indent_raw));
+    let after = reopened
+        .document
+        .paragraphs
+        .iter()
+        .find(|p| p.id == target.id)
+        .unwrap();
+    assert_eq!(
+        (after.align.as_str(), after.indent_raw),
+        ("right", target.indent_raw)
+    );
 }
 
 /// 새 의견서 정렬 단추: 의견서 틀은 양쪽 정렬 모양뿐이라 가운데 · 왼쪽이 양쪽으로 떨어졌다 → 정렬만 바꾼 모양을 덧붙인다.
@@ -60,13 +73,20 @@ fn aligns_new_opinion_paragraphs_center_left_and_right() {
         .replace_text(&body, "가운데 문단\n왼쪽 문단\n오른쪽 문단")
         .unwrap();
     let paragraphs = session.paragraphs();
-    session.set_alignment(&paragraphs[1].id, "center").unwrap();
-    session.set_alignment(&paragraphs[2].id, "left").unwrap();
-    session.set_alignment(&paragraphs[3].id, "right").unwrap();
+    session
+        .set_alignment(&[&paragraphs[1].id], "center")
+        .unwrap();
+    session.set_alignment(&[&paragraphs[2].id], "left").unwrap();
+    session
+        .set_alignment(&[&paragraphs[3].id], "right")
+        .unwrap();
     let out = temp.path().join("정렬.HLT");
     session.save_as(&out).unwrap();
     let reopened = EditorSession::open(&out).unwrap();
-    let aligns: Vec<&str> = reopened.document.paragraphs[1..4].iter().map(|p| p.align.as_str()).collect();
+    let aligns: Vec<&str> = reopened.document.paragraphs[1..4]
+        .iter()
+        .map(|p| p.align.as_str())
+        .collect();
     assert_eq!(aligns, ["center", "left", "right"]);
     let xml = hlt_core::export_kipo_xml_path(&out, &Default::default())
         .unwrap()
@@ -254,6 +274,55 @@ fn sets_and_clears_first_line_indent() {
         error.details.get("reason").map(String::as_str),
         Some("indent")
     );
+}
+
+/// 여러 문단을 고르고 누른 정렬 · 들여쓰기는 되돌리기 한 번 · 걸 수 없는 문단(표제 들여쓰기)은 건너뛴다.
+#[test]
+fn aligns_and_indents_every_chosen_paragraph_in_one_step() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("의견서.HLT");
+    hlt_core::save_new_opinion_as_new(&path, hlt_core::WriteOptions::default()).unwrap();
+    let mut session = EditorSession::open(&path).unwrap();
+    let body = session.paragraphs()[1].id.clone();
+    session.replace_text(&body, "첫 줄\n둘째 줄").unwrap();
+    let ids: Vec<String> = session.paragraphs()[..3]
+        .iter()
+        .map(|paragraph| paragraph.id.clone())
+        .collect();
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let margins = |session: &EditorSession| -> Vec<u32> {
+        session.document.paragraphs[..3]
+            .iter()
+            .map(|paragraph| {
+                let shapes = &session.document.shapes;
+                let shape = shapes
+                    .iter()
+                    .find(|shape| Some(&shape.id) == paragraph.shape_id.as_ref());
+                shape.unwrap().lmargin_raw
+            })
+            .collect()
+    };
+    let before = margins(&session);
+    session.shift_indent(&ids, 800).unwrap();
+    assert_eq!(margins(&session), [before[0], 800, 800], "표제는 건너뛴다");
+    session.undo().unwrap();
+    assert_eq!(margins(&session), before);
+
+    session.set_alignment(&ids, "right").unwrap();
+    let aligns: Vec<&str> = session.document.paragraphs[..3]
+        .iter()
+        .map(|paragraph| paragraph.align.as_str())
+        .collect();
+    assert_eq!(aligns, ["right"; 3]);
+    session.undo().unwrap();
+
+    // 걸 수 있는 문단이 하나도 없으면 까닭을 알린다 · 없는 문단은 거절한다.
+    let error = session.shift_indent(&ids[..1], 800).unwrap_err();
+    assert_eq!(error.details["reason"], "heading_indent");
+    let error = session
+        .set_alignment(&["paragraph:999"], "left")
+        .unwrap_err();
+    assert_eq!(error.details["reason"], "paragraph");
 }
 
 /// 식별항목 표제(절 닻)는 생성기가 들여쓰기 0 으로 굽는다 — 켜도 저장 때 조용히 사라지므로 켜기를 거절한다(끄기는 된다).
@@ -570,8 +639,8 @@ fn a_replaced_or_resized_drawing_rides_in_the_amendment() {
     // 손대지 않으면 「변경된 내용이 없습니다」.
     let mut session = EditorSession::open(&fin).unwrap();
     let body = session.paragraphs()[4].id.clone();
-    session.set_alignment(&body, "left").unwrap();
-    session.set_alignment(&body, "justified").unwrap();
+    session.set_alignment(&[&body], "left").unwrap();
+    session.set_alignment(&[&body], "justified").unwrap();
     assert_eq!(amend(&mut session).unwrap_err(), "amendment_empty");
 }
 
@@ -833,8 +902,8 @@ fn a_second_amendment_builds_on_the_first() {
     find(&session, "몸체와 바닥을");
     find(&session, "제1항에 있어서, 뚜껑을");
     let body = find(&session, "본 발명은");
-    session.set_alignment(&body, "left").unwrap();
-    session.set_alignment(&body, "justified").unwrap();
+    session.set_alignment(&[&body], "left").unwrap();
+    session.set_alignment(&[&body], "justified").unwrap();
     assert_eq!(
         amend(&second_fin, &mut session, "spec_3차.dta").unwrap_err(),
         "amendment_empty"
@@ -894,8 +963,8 @@ fn an_untouched_final_version_is_not_an_amendment() {
         .find(|p| p.text.starts_with("본 발명은"))
         .unwrap()
         .id;
-    session.set_alignment(&body, "left").unwrap();
-    session.set_alignment(&body, "justified").unwrap();
+    session.set_alignment(&[&body], "left").unwrap();
+    session.set_alignment(&[&body], "justified").unwrap();
     let after = session.materialize().unwrap();
     let kipo = hlt_core::KipoExportOptions {
         paragraph_numbers: session.paragraph_numbers(),
@@ -1616,7 +1685,7 @@ fn indent_moves_the_whole_paragraph() {
         let before = starts(&session, index);
         assert!(before.len() >= 3, "여러 줄 문단: {before:?}");
         for _ in 0..2 {
-            session.shift_indent(&body, 800).unwrap();
+            session.shift_indent(&[&body], 800).unwrap();
         }
         let after = starts(&session, index);
         // 1600 = 80pt. 첫 줄도 둘째 줄부터도 같은 만큼 민다(첫 줄 들여쓰기는 그대로).
@@ -1645,7 +1714,7 @@ fn indent_moves_the_whole_paragraph() {
         assert_eq!(saved.document.paragraphs[index].indent_raw, indent);
         assert_eq!(starts(&saved, index)[1], after[1], "다시 열어도 같은 자리");
         for _ in 0..3 {
-            session.shift_indent(&body, -800).unwrap();
+            session.shift_indent(&[&body], -800).unwrap();
         }
         let back = temp.path().join(format!("영단{index}.HLT"));
         session.save_as(&back).unwrap();
@@ -1712,7 +1781,7 @@ fn deep_claim_lines_carry_tabs_into_the_submission_xml() {
     let body = id(&session, "몸체");
     session.set_indent(&body, 2000).unwrap();
     let lid = id(&session, "덮개");
-    session.shift_indent(&lid, 800).unwrap();
+    session.shift_indent(&[&lid], 800).unwrap();
     let out = temp.path().join("탭.HLT");
     session.save_as(&out).unwrap();
     let xml = hlt_core::export_kipo_xml_path(&out, &Default::default())
