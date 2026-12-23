@@ -3,7 +3,7 @@
 
 use serde::Serialize;
 
-use crate::kipo_rules::normalize;
+use crate::kipo_rules::{normalize, split_table_tails};
 use crate::{CitationIssue, CitationKind, EditorParagraph};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -101,9 +101,11 @@ fn sections(paragraphs: &[EditorParagraph]) -> Vec<Section> {
 
 /// 제출 전 점검(문서 차례대로 · 종류별).
 pub fn submission_checks(
-    paragraphs: &[EditorParagraph],
+    whole: &[EditorParagraph],
     citations: &[CitationIssue],
 ) -> Vec<SubmitIssue> {
+    // 표 바로 뒤 표제는 표 문단의 꼬리다 — 제출파일처럼 따로 세워 본다.
+    let paragraphs = &split_table_tails(whole);
     let sections = sections(paragraphs);
     let description: Vec<&EditorParagraph> = paragraphs
         .iter()
@@ -116,7 +118,7 @@ pub fn submission_checks(
     out.extend(unused_signs(&description));
     out.extend(sign_names(&description));
     out.extend(structure_issues(paragraphs));
-    out.extend(spacing(paragraphs));
+    out.extend(spacing(whole));
     out.extend(sequence_file(paragraphs));
     out.extend(citations.iter().map(|issue| {
         let id = paragraphs
@@ -769,6 +771,7 @@ pub struct SignRow {
 
 /// 부호 목록(상세설명 「이름(부호)」 · 【부호의 설명】) — 부호 숫자 차례(10 · 10a · 12 · 100).
 pub fn sign_table(paragraphs: &[EditorParagraph]) -> Vec<SignRow> {
+    let paragraphs = &split_table_tails(paragraphs);
     let sections = sections(paragraphs);
     let mut body: Vec<(String, Vec<NameUse>)> = Vec::new();
     let mut listed: Vec<(String, Vec<NameUse>)> = Vec::new();
@@ -1450,6 +1453,33 @@ mod tests {
             ]
         );
         assert_eq!(sign_table(&paragraphs).len(), 1);
+    }
+
+    /// 표 바로 뒤에 붙은 【부호의 설명】 · 【청구범위】도 절을 연다(표 문단의 꼬리로 온다).
+    #[test]
+    fn a_heading_in_a_table_tail_opens_its_section() {
+        let paragraphs = doc(&[
+            ("【발명의 설명】", None),
+            ("【발명을 실시하기 위한 구체적인 내용】", None),
+            ("몸체(10)를 갖는다.", Some("0001")),
+            ("A\u{13}B\u{13}\u{12}【부호의 설명】", Some("0002")),
+            ("10: 본체", Some("0003")),
+            ("20: 덮개\u{13}\u{12}【청구범위】", Some("0004")),
+            ("【청구항 1】", None),
+            ("장치.", None),
+        ]);
+        let found: Vec<(SubmitKind, Option<String>)> = submission_checks(&paragraphs, &[])
+            .into_iter()
+            .map(|i| (i.kind, i.paragraph_id))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (SubmitKind::SignUnused, Some("p5".to_string())),
+                (SubmitKind::SignNames, Some("p4".to_string())),
+            ]
+        );
+        assert_eq!(sign_table(&paragraphs).len(), 2);
     }
 
     #[test]

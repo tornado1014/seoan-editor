@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
-use crate::EditorParagraph;
+use crate::kipo_rules::{refuse_table_tail, table_tail_heading};
+use crate::{CoreError, EditorParagraph};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RenumberEdit {
@@ -25,8 +26,10 @@ enum Kind {
 
 /// 청구항: 【청구항 N】 표제를 나온 차례로 1..k, 청구항 본문의 인용을 같은 대응으로. 이미 차례면 빈 목록.
 /// 대응에 없는 번호(지운 항 · 없는 항)는 그대로 둔다(인용 검사가 잡는다).
-pub fn claim_renumber(paragraphs: &[EditorParagraph]) -> Vec<RenumberEdit> {
+/// 표 꼬리에 붙은 【청구항 N】이 있으면 거절한다(그 항을 빼고 세어 같은 번호가 둘이 된다).
+pub fn claim_renumber(paragraphs: &[EditorParagraph]) -> Result<Vec<RenumberEdit>, CoreError> {
     let texts: Vec<&str> = paragraphs.iter().map(|p| p.text.as_str()).collect();
+    refuse_table_tail(texts.iter().copied(), "청구항")?;
     let blocks = crate::editor::claim_blocks(&texts);
     let mut map = BTreeMap::new();
     for (k, (number, ..)) in blocks.iter().enumerate() {
@@ -37,7 +40,7 @@ pub fn claim_renumber(paragraphs: &[EditorParagraph]) -> Vec<RenumberEdit> {
         .enumerate()
         .all(|(k, (number, ..))| *number == k as u32 + 1)
     {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let mut edits = Vec::new();
     for (k, (_, heading, end)) in blocks.iter().enumerate() {
@@ -53,14 +56,19 @@ pub fn claim_renumber(paragraphs: &[EditorParagraph]) -> Vec<RenumberEdit> {
             }
         }
     }
-    edits
+    Ok(edits)
 }
 
 /// 도면: 【도면】 절 【도 N(a)】 표제의 기본 번호를 나온 차례로 1..k(붙은 글자는 그대로 · 도 2a · 2b → 3a · 3b),
-/// 문서 전체의 「도 N」 언급을 같은 대응으로. 이미 차례면 빈 목록.
-pub fn figure_renumber(paragraphs: &[EditorParagraph]) -> Vec<RenumberEdit> {
-    let Some(drawings) = paragraphs.iter().position(|p| p.text.trim() == "【도면】") else {
-        return Vec::new();
+/// 문서 전체의 「도 N」 언급을 같은 대응으로. 이미 차례면 빈 목록. 표 꼬리에 붙은 【도 N】이 있으면 거절한다.
+pub fn figure_renumber(paragraphs: &[EditorParagraph]) -> Result<Vec<RenumberEdit>, CoreError> {
+    refuse_table_tail(paragraphs.iter().map(|p| p.text.as_str()), "도")?;
+    // 【도면】 표제는 표 꼬리에 붙어 있어도 된다(고치지 않고 자리만 본다).
+    let Some(drawings) = paragraphs.iter().position(|p| {
+        let text = table_tail_heading(&p.text).map_or(p.text.as_str(), |(_, tail)| tail);
+        text.trim() == "【도면】"
+    }) else {
+        return Ok(Vec::new());
     };
     let mut map = BTreeMap::new();
     for paragraph in &paragraphs[drawings + 1..] {
@@ -79,15 +87,15 @@ pub fn figure_renumber(paragraphs: &[EditorParagraph]) -> Vec<RenumberEdit> {
         }
     }
     if map.iter().all(|(old, new)| old == new) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    paragraphs
+    Ok(paragraphs
         .iter()
         .filter_map(|paragraph| {
             let after = rewrite(&paragraph.text, &map, Kind::Figure);
             (after != paragraph.text).then(|| edit(paragraph, after))
         })
-        .collect()
+        .collect())
 }
 
 fn edit(paragraph: &EditorParagraph, after: String) -> RenumberEdit {
@@ -294,7 +302,7 @@ mod tests {
             "【청구항 5】",
             "청구항 3 내지 4 중 어느 하나, 또는 제9항에 있어서, 제5단계.",
         ]);
-        let edits = claim_renumber(&paragraphs);
+        let edits = claim_renumber(&paragraphs).unwrap();
         assert_eq!(after(&edits, "p3").as_deref(), Some("【청구항 2】"));
         assert_eq!(after(&edits, "p4"), None, "제1항은 그대로");
         assert_eq!(after(&edits, "p5").as_deref(), Some("【청구항 3】"));
@@ -310,7 +318,7 @@ mod tests {
         assert_eq!(after(&edits, "p7").as_deref(), Some("【청구항 4】"));
         // 이미 차례면 바꿀 것이 없다.
         let ordered = doc(&["【청구항 1】", "장치.", "【청구항 2】", "제1항에 있어서."]);
-        assert!(claim_renumber(&ordered).is_empty());
+        assert!(claim_renumber(&ordered).unwrap().is_empty());
     }
 
     #[test]
@@ -327,7 +335,7 @@ mod tests {
             "【도 3b】",
             "【도 5】",
         ]);
-        let edits = figure_renumber(&paragraphs);
+        let edits = figure_renumber(&paragraphs).unwrap();
         assert_eq!(
             after(&edits, "p0").as_deref(),
             Some("도 1 및 2a는 온도 10에서 본 도 2b이다(도 3 참조)."),
@@ -343,6 +351,35 @@ mod tests {
         assert_eq!(after(&edits, "p9").as_deref(), Some("【도 3】"));
         assert_eq!(after(&edits, "p5"), None);
         let ordered = doc(&["도 1", "【도면】", "【도 1】", "【도 2a】", "【도 2b】"]);
-        assert!(figure_renumber(&ordered).is_empty());
+        assert!(figure_renumber(&ordered).unwrap().is_empty());
+    }
+
+    /// 표 바로 뒤 표제는 표 문단의 꼬리다 — 못 본 채 세면 같은 번호가 둘이 되므로 거절하고 그 표제를 알린다.
+    #[test]
+    fn a_heading_in_a_table_tail_is_refused() {
+        let table = |tail: &str| format!("성분\u{13}함량\u{13}\u{12}A\u{13}10%\u{13}\u{12}{tail}");
+        let second = table("【청구항 2】");
+        let claims = doc(&[
+            "【청구항 1】",
+            "조성물:",
+            &second,
+            "제1항에 있어서, 조성물.",
+            "【청구항 3】",
+            "제2항에 있어서, 조성물.",
+        ]);
+        let error = claim_renumber(&claims).unwrap_err();
+        assert_eq!(error.details["reason"], "heading_in_table_tail");
+        assert_eq!(error.details["heading"], "【청구항 2】");
+        // 도면 번호와는 상관없는 표제라 도면은 매긴다 · 【도면】이 표 꼬리여도 그 뒤 도면을 본다.
+        let drawings = table("【도면】");
+        let figures = doc(&["도 2를 본다.", &second, &drawings, "【도 2】", "_"]);
+        let edits = figure_renumber(&figures).unwrap();
+        assert_eq!(after(&edits, "p0").as_deref(), Some("도 1을 본다."));
+        assert_eq!(after(&edits, "p3").as_deref(), Some("【도 1】"));
+        assert_eq!(edits.len(), 2);
+        let tail = table("【도 3】");
+        let error = figure_renumber(&doc(&["【도면】", &tail, "_"])).unwrap_err();
+        assert_eq!(error.details["heading"], "【도 3】");
+        assert!(claim_renumber(&figures[..1]).unwrap().is_empty());
     }
 }

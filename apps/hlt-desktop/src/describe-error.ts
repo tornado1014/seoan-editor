@@ -6,6 +6,7 @@ export function describe(error: unknown): string {
     const plain: Record<string, string> = {
       heading_paragraph: '표제(【 】) 문단이 걸려 있어 할 수 없습니다',
       table_paragraph: '표 문단이 걸려 있어 할 수 없습니다',
+      heading_in_table_tail: `표 바로 뒤에 ${value.details?.heading ?? '청구항 · 도면'} 표제가 붙어 있어 번호를 다시 매기거나 보정안을 걸 수 없습니다 — 워드 원본의 표와 표제 사이에 빈 줄을 하나 넣어 HLT 를 다시 만들거나, 「표 지우기」로 표를 지우고 표제 앞 문단 아래에 표를 새로 넣어 표제를 떼어 주세요`,
       heading_indent: '식별항목 표제는 들여쓸 수 없습니다(저장할 때 들여쓰기 0 으로 맞춰집니다)',
       'table_skipped:last_row': '표의 마지막 줄은 지울 수 없습니다(표를 없애려면 「표 지우기」)',
       'table_skipped:last_column': '표의 마지막 칸은 지울 수 없습니다(표를 없애려면 「표 지우기」)',

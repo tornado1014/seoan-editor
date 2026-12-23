@@ -701,11 +701,11 @@ pub async fn editor_renumber_plan(
 ) -> Result<Vec<hlt_core::RenumberEdit>, CoreError> {
     with_session(&state, &window, |session| {
         let paragraphs = session.paragraphs();
-        Ok(if figures {
+        if figures {
             hlt_core::figure_renumber(&paragraphs)
         } else {
             hlt_core::claim_renumber(&paragraphs)
-        })
+        }
     })
 }
 

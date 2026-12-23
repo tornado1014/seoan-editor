@@ -1733,9 +1733,16 @@ impl EditorSession {
                     });
                     index + 1 + usize::from(blank_after)
                 };
-                if model.paragraphs[index..end]
-                    .iter()
-                    .any(|paragraph| paragraph.table_id.is_some())
+                // 다음 표제가 표 꼬리에 붙었으면 그 표는 이 항의 것이다 — 항만 지우면 표가 앞 항에 붙는다.
+                let own_table = with_content
+                    && model
+                        .paragraphs
+                        .get(end)
+                        .is_some_and(|paragraph| paragraph.table_id.is_some());
+                if own_table
+                    || model.paragraphs[index..end]
+                        .iter()
+                        .any(|paragraph| paragraph.table_id.is_some())
                 {
                     return Err(editor_error("table_paragraph"));
                 }
@@ -1817,11 +1824,26 @@ impl EditorSession {
         let mut outcome = ReviewOutcome::default();
         let compact =
             |text: &str| -> String { text.chars().filter(|ch| !ch.is_whitespace()).collect() };
+        // 표 꼬리에 붙은 【청구항 N】은 앞 항의 표와 한 문단이다 — 앞 항을 고치면 표가 빠지고 뒤 항을 지우면 앞 항의 표까지 지워진다.
+        if !claims.is_empty() {
+            let paragraphs = self.paragraphs();
+            crate::kipo_rules::refuse_table_tail(
+                paragraphs.iter().map(|p| p.text.as_str()),
+                "청구항",
+            )?;
+        }
         self.edit_model(|model| {
             let heading_of = |number: &str| format!("【청구항 {number}】");
             let blocks = |model: &HmlDocument| {
                 let texts: Vec<&str> = model.paragraphs.iter().map(|p| p.text.as_str()).collect();
                 claim_blocks(&texts)
+            };
+            // 다음 표제가 표 꼬리에 붙은 자리(표 문단) — 그 표는 앞 항의 것이다.
+            let table_at = |model: &HmlDocument, at: usize| {
+                model
+                    .paragraphs
+                    .get(at)
+                    .is_some_and(|p| p.table_id.is_some())
             };
             for claim in claims {
                 let wanted = claim.number.parse::<u32>().unwrap_or(u32::MAX);
@@ -1838,6 +1860,13 @@ impl EditorSession {
                             .push((claim.number.clone(), "청구항 자리 없음".into()));
                         continue;
                     };
+                    // 앞 항이 표로 끝나고 다음 절 표제가 그 표 꼬리에 붙었으면 항과 표 사이에 끼어들게 된다.
+                    if table_at(model, at) {
+                        outcome
+                            .claims_failed
+                            .push((claim.number.clone(), "앞 항이 표로 끝납니다".into()));
+                        continue;
+                    }
                     let mut heading = model.paragraphs[previous].clone();
                     let text = heading_of(&claim.number);
                     heading.id = format!("{}:claim{}", heading.id, claim.number);
@@ -1860,9 +1889,10 @@ impl EditorSession {
                     continue;
                 };
                 let body = &model.paragraphs[heading + 1..end];
-                if body
-                    .iter()
-                    .any(|p| p.table_id.is_some() || !p.image_ids.is_empty())
+                if table_at(model, end)
+                    || body
+                        .iter()
+                        .any(|p| p.table_id.is_some() || !p.image_ids.is_empty())
                 {
                     outcome
                         .claims_failed
@@ -2098,9 +2128,10 @@ impl EditorSession {
         out
     }
 
-    /// 청구항 목록(번호, 본문 — 줄은 구분자 없이 이어 특허로 점검 목록과 같은 꼴로).
+    /// 청구항 목록(번호, 본문 — 줄은 구분자 없이 이어 특허로 점검 목록과 같은 꼴로). 보기만 하는 목록이라 표 꼬리에 붙은
+    /// 【청구항 N】도 나눠 센다.
     fn claims(&self) -> Vec<(u32, String)> {
-        let paragraphs = self.paragraphs();
+        let paragraphs = crate::kipo_rules::split_table_tails(&self.paragraphs());
         let texts: Vec<&str> = paragraphs.iter().map(|p| p.text.as_str()).collect();
         claim_blocks(&texts)
             .into_iter()
@@ -2164,9 +2195,11 @@ impl EditorSession {
         };
         issues.extend(crate::format_checks(&paragraphs, &objects));
         if self.package_sequence
-            && !paragraphs.iter().any(|p| {
-                p.text.trim().trim_start_matches('\u{c}') == crate::sequence_listing::HEADING
-            })
+            && !crate::kipo_rules::split_table_tails(&paragraphs)
+                .iter()
+                .any(|p| {
+                    p.text.trim().trim_start_matches('\u{c}') == crate::sequence_listing::HEADING
+                })
         {
             issues.push(crate::SubmitIssue {
  code: None,
