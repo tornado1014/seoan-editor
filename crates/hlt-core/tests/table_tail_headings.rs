@@ -4,22 +4,28 @@
 use std::io::Write;
 
 use hlt_core::{
-    EditorSession, GenerationDialect, SubmitKind, WriteOptions, load_generation_input,
+    EditorSession, GenerationDialect, HmlInline, SubmitKind, WriteOptions, load_generation_input,
     missing_required_headings, save_generated_hlt_as_new,
 };
 
 const TABLE: &str = "<표>";
 
-/// 글 줄들(`TABLE` = 표 하나)로 만든 명세서 — 표 다음 줄이 표 꼬리가 된다.
+/// 표 꼬리 자리에 잠깐 두는 글.
+const SEAT: &str = "표 꼬리";
+
+/// 글 줄들(`TABLE` = 표 하나)로 만든 명세서 — 표 다음 줄이 표 꼬리가 된다. 워드 읽기가 표제를 꼬리로 두는지에 기대지 않게
+/// 꼬리는 글로 넣어 읽은 뒤 표제로 바꾼다.
 fn session(lines: &[&str]) -> (tempfile::TempDir, EditorSession) {
     let dir = tempfile::tempdir().unwrap();
     let paragraph =
         |text: &str| format!("<w:p><w:r><w:t xml:space=\"preserve\">{text}</w:t></w:r></w:p>");
+    let after_table = |at: usize| at > 0 && lines[at - 1] == TABLE;
     let body: String = lines
         .iter()
-        .map(|line| {
+        .enumerate()
+        .map(|(at, line)| {
             if *line != TABLE {
-                return paragraph(line);
+                return paragraph(if after_table(at) { SEAT } else { line });
             }
             let row = |a: &str, b: &str| {
                 format!(
@@ -53,7 +59,25 @@ fn session(lines: &[&str]) -> (tempfile::TempDir, EditorSession) {
         zip.write_all(bytes.as_bytes()).unwrap();
     }
     zip.finish().unwrap();
-    let (document, payloads, _) = load_generation_input(&input).unwrap();
+    let (mut document, payloads, _) = load_generation_input(&input).unwrap();
+    let mut tails = (0..lines.len())
+        .filter(|at| after_table(*at))
+        .map(|at| lines[at]);
+    for table in document
+        .paragraphs
+        .iter_mut()
+        .filter(|p| p.table_id.is_some())
+    {
+        assert_eq!(table.tail_text, SEAT);
+        let tail = tails.next().unwrap();
+        table.text = tail.into();
+        table.tail_text = tail.into();
+        for inline in &mut table.inlines {
+            if let HmlInline::Text { text, .. } = inline {
+                *text = tail.into();
+            }
+        }
+    }
     let hlt = dir.path().join("명세서.HLT");
     save_generated_hlt_as_new(
         &input,
