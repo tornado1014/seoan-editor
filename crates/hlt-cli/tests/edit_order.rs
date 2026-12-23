@@ -283,3 +283,27 @@ fn replaced_characters_are_reported_and_a_renamed_heading_reaches_the_outline() 
     assert!(titles.contains(&"【청구항 3】".to_string()), "{titles:?}");
     assert!(!titles.contains(&"【청구항 1】".to_string()), "{titles:?}");
 }
+
+/// 【도면】 이 없는 새 명세서에도 문단번호를 넣는다 — 줄 없는 끝 문단에 걸려 모두 거절됐다.
+#[test]
+fn numbers_a_specification_without_drawings() {
+    let bench = Bench::new();
+    let (code, value) = run(&[
+        "number-paragraphs",
+        &bench.path("doc.HLT"),
+        &bench.path("numbered.HLT"),
+    ]);
+    assert_eq!(code, 0, "{value}");
+    let session = open(&bench.path("numbered.HLT"));
+    let numbers: Vec<Option<u32>> = ["가", "나", "다", "라"]
+        .iter()
+        .map(|text| {
+            session
+                .paragraphs()
+                .iter()
+                .find(|p| p.text == *text)
+                .and_then(|p| p.wipo_id)
+        })
+        .collect();
+    assert_eq!(numbers, [Some(1), Some(2), Some(3), Some(4)]);
+}
