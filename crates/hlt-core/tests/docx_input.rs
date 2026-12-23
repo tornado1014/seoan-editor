@@ -1202,3 +1202,102 @@ fn line_breaks_in_a_cell_and_in_a_table_tail() {
     assert_eq!(document.paragraphs[2].text, "표 2 제목");
     assert_eq!(document.paragraphs[2].table_id, None);
 }
+
+/// 콘텐츠 컨트롤 · customXml 그릇 안의 문단 · 표 · 행 · 칸도 읽는다. 차례(목차)는 본문이 아니라 뺀다.
+#[test]
+fn content_control_containers_are_unwrapped_at_every_level() {
+    let p = |text: &str| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
+    let sdt = |content: &str| {
+        format!(
+            "<w:sdt><w:sdtPr><w:id w:val=\"1\"/></w:sdtPr><w:sdtContent>{content}</w:sdtContent></w:sdt>"
+        )
+    };
+    let cell = |content: &str| format!("<w:tc>{content}</w:tc>");
+    let toc = r#"<w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val="Table of Contents"/></w:docPartObj></w:sdtPr><w:sdtContent><w:p><w:r><w:t>차례 1</w:t></w:r></w:p></w:sdtContent></w:sdt>"#;
+    let table = format!(
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr>{}{}</w:tr>{}</w:tbl>"#,
+        cell(&sdt(&p("칸 안"))),
+        sdt(&cell(&p("칸째"))),
+        sdt(&format!(
+            "<w:tr>{}{}</w:tr>",
+            cell(&p("행째 1")),
+            cell(&p("행째 2"))
+        )),
+    );
+    let file = body_docx(&format!(
+        "{}{toc}{}<w:customXml>{}</w:customXml><mc:AlternateContent><mc:Choice/><mc:Fallback>{}</mc:Fallback></mc:AlternateContent>{}{}",
+        p("【발명의 설명】"),
+        sdt(&sdt(&p("콘텐츠 컨트롤 안 문단."))),
+        p("customXml 안 문단."),
+        p("두 벌 가운데 하나."),
+        sdt(&table),
+        sdt(&p("표 뒤 글.")),
+    ));
+    let document = inspect_docx_path(file.path()).unwrap().document;
+    let texts: Vec<&str> = document
+        .paragraphs
+        .iter()
+        .map(|p| p.text.as_str())
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "【발명의 설명】",
+            "콘텐츠 컨트롤 안 문단.",
+            "customXml 안 문단.",
+            "두 벌 가운데 하나.",
+            "표 뒤 글."
+        ]
+    );
+    assert_eq!(document.paragraphs[4].tail_text, "표 뒤 글.");
+    let cells: Vec<&str> = document.cells.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(cells, ["칸 안", "칸째", "행째 1", "행째 2"]);
+}
+
+/// 표 안의 표는 글(과 그림)을 바깥 칸에 빈칸으로 이어 남긴다.
+#[test]
+fn a_nested_table_keeps_its_text_in_the_outer_cell() {
+    let p = |text: &str| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
+    let nested = format!(
+        r#"{}<w:tbl><w:tblGrid><w:gridCol w:w="1000"/><w:gridCol w:w="1000"/></w:tblGrid><w:tr><w:tc>{}</w:tc><w:tc>{}</w:tc></w:tr><w:tr><w:tc>{}</w:tc><w:tc><w:p><w:r><w:pict><v:shape><v:imagedata r:id="rId4"/></v:shape></w:pict></w:r></w:p></w:tc></w:tr></w:tbl><w:p/>"#,
+        p("x"),
+        p("10"),
+        p("20"),
+        p("30")
+    );
+    let cell = only_cell(&one_cell_docx(&nested));
+    assert_eq!(cell.text, "x 10 20 30");
+    assert_eq!(cell.image_ids.len(), 1);
+}
+
+/// 블록 자리의 추적된 변경도 거절한다. 글만 읽는 길은 새로 읽게 된 그릇 안의 낯선 표 · 모양 값으로 실패하지 않는다.
+#[test]
+fn block_level_changes_are_refused_and_read_only_uses_never_start_failing() {
+    let tracked = body_docx("<w:ins w:id=\"1\"><w:p><w:r><w:t>넣은 문단</w:t></w:r></w:p></w:ins>");
+    assert_eq!(
+        refusal(&tracked),
+        (
+            "tracked_changes".to_string(),
+            "「넣은 문단」 문단".to_string()
+        )
+    );
+    assert_eq!(
+        hlt_core::docx_paragraph_texts(tracked.path()).unwrap(),
+        ["넣은 문단"]
+    );
+
+    let odd = body_docx(
+        r#"<w:sdt><w:sdtContent><w:p><w:pPr><w:ind w:firstLine="1.5cm"/></w:pPr><w:r><w:t>모양 값이 낯선 문단</w:t></w:r></w:p>
+<w:tbl><w:tblPr><w:tblInd w:w="5%"/></w:tblPr><w:tblGrid><w:gridCol w:w="1000"/></w:tblGrid><w:tr><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr></w:tbl>
+<w:p><w:r><w:t>꼬리</w:t></w:r></w:p>
+<w:p><w:r><w:drawing><a:blip r:link="rId77"/></w:drawing></w:r></w:p></w:sdtContent></w:sdt>"#,
+    );
+    assert!(inspect_docx_path(odd.path()).is_err());
+    assert_eq!(
+        hlt_core::docx_paragraph_texts(odd.path()).unwrap(),
+        ["모양 값이 낯선 문단", "꼬리", ""]
+    );
+    let baseline = hlt_core::docx_baseline(odd.path()).unwrap();
+    let objects: Vec<bool> = baseline.iter().map(|p| p.has_objects).collect();
+    assert_eq!(objects, [false, true, true]);
+}

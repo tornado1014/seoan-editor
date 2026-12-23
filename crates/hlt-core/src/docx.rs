@@ -212,6 +212,59 @@ impl<'a> WordReader<'a> {
         }
     }
 
+    /// 글만 읽을 때는 모양 값이 이상해도 넘어간다.
+    fn tolerate<T: Default>(&self, value: Result<T, CoreError>) -> Result<T, CoreError> {
+        if self.read_only {
+            Ok(value.unwrap_or_default())
+        } else {
+            value
+        }
+    }
+
+    /// 자식 블록(문단 · 표 · 행 · 칸)을 차례대로 — 콘텐츠 컨트롤(`sdt`) · `customXml` 그릇은 벗긴다.
+    fn blocks<'n>(&mut self, node: &'n WordNode) -> Result<Vec<&'n WordNode>, CoreError> {
+        let mut blocks = Vec::new();
+        self.collect_blocks(node, &mut blocks)?;
+        Ok(blocks)
+    }
+
+    fn collect_blocks<'n>(
+        &mut self,
+        node: &'n WordNode,
+        blocks: &mut Vec<&'n WordNode>,
+    ) -> Result<(), CoreError> {
+        for child in node.child_elements() {
+            match child.name.to_ascii_lowercase().as_str() {
+                // 차례(목차)는 워드가 만든 글이라 명세서 본문이 아니다.
+                "sdt" if is_table_of_contents(child) => {}
+                "sdt" => {
+                    if let Some(content) = child.first_child("sdtContent") {
+                        self.collect_blocks(content, blocks)?;
+                    }
+                }
+                "customxml" | "smarttag" => self.collect_blocks(child, blocks)?,
+                // 같은 것이 두 벌이면 블록이 나온 첫 벌만.
+                "alternatecontent" => {
+                    let before = blocks.len();
+                    for branch in child.child_elements() {
+                        self.collect_blocks(branch, blocks)?;
+                        if blocks.len() > before {
+                            break;
+                        }
+                    }
+                }
+                "ins" | "moveto" if self.read_only => self.collect_blocks(child, blocks)?,
+                "del" | "movefrom" if self.read_only => {}
+                "ins" | "del" | "moveto" | "movefrom" => {
+                    self.enter(child);
+                    return Err(self.tracked_changes());
+                }
+                _ => blocks.push(child),
+            }
+        }
+        Ok(())
+    }
+
     /// 옮기면 글이 달라지는 것 — 까닭과 자리를 들고 거절한다.
     fn refuse(&self, reason: &str, message: &str) -> CoreError {
         let mut error = document_error(self.source);
@@ -250,6 +303,14 @@ impl<'a> WordReader<'a> {
              수식을 그림(PNG · JPG)으로 바꿔 【수학식 N】 아래에 넣고 저장한 뒤 다시 시도하세요.",
         )
     }
+}
+
+fn is_table_of_contents(sdt: &WordNode) -> bool {
+    sdt.first_child("sdtPr")
+        .and_then(|node| node.first_child("docPartObj"))
+        .and_then(|node| node.first_child("docPartGallery"))
+        .and_then(|node| node.attribute("val"))
+        .is_some_and(|value| value.eq_ignore_ascii_case("Table of Contents"))
 }
 
 /// 문단을 찾을 앞머리 글(24자까지).
@@ -489,7 +550,7 @@ fn normalize_word_document(
     let mut current_section = None;
     let mut body_paragraph_index = 0_u32;
 
-    let body_children: Vec<_> = body.child_elements().collect();
+    let body_children = reader.blocks(body)?;
     let mut body_index = 0_usize;
     while body_index < body_children.len() {
         let child = body_children[body_index];
@@ -676,31 +737,16 @@ fn append_word_table(
     reader: &mut WordReader<'_>,
 ) -> Result<Option<ParagraphDraft>, CoreError> {
     let source = reader.source;
-    let grid = table
-        .first_child("tblGrid")
-        .ok_or_else(|| table_error(source))?;
-    let mut widths = Vec::new();
-    for column in grid
-        .child_elements()
-        .filter(|node| node.name.eq_ignore_ascii_case("gridCol"))
-    {
-        let dxa = column
-            .attribute("w")
-            .ok_or_else(|| table_error(source))?
-            .parse::<u32>()
-            .map_err(|_| table_error(source))?;
-        widths.push(dxa);
-    }
-    if widths.is_empty() {
-        return Err(table_error(source));
-    }
-    let rows: Vec<_> = table
-        .child_elements()
-        .filter(|node| node.name.eq_ignore_ascii_case("tr"))
-        .collect();
-    if rows.is_empty() {
-        return Err(table_error(source));
-    }
+    // 글만 읽을 때는 칸을 보지 않는다 — 격자가 낯선 표 하나 때문에 원문 창이 실패하지 않게.
+    let (widths, rows) = if reader.read_only {
+        (Vec::new(), Vec::new())
+    } else {
+        let rows = named(reader.blocks(table)?, "tr");
+        if rows.is_empty() {
+            return Err(table_error(source));
+        }
+        (word_table_grid(table, source)?, rows)
+    };
     let occurrence = document.tables.len() as u32 + 1;
     let table_id = format!("table:{occurrence}");
     let table_paragraph_id = format!("paragraph:{}", document.paragraphs.len() + 1);
@@ -710,10 +756,7 @@ fn append_word_table(
     for (row_index, row) in rows.iter().enumerate() {
         let mut column = 0_usize;
         let mut stored_occurrence = 0_u32;
-        for cell in row
-            .child_elements()
-            .filter(|node| node.name.eq_ignore_ascii_case("tc"))
-        {
+        for cell in named(reader.blocks(row)?, "tc") {
             let properties = cell.first_child("tcPr");
             let colspan = properties
                 .and_then(|node| node.first_child("gridSpan"))
@@ -733,20 +776,8 @@ fn append_word_table(
             let merge_restart = vertical_merge.is_some() && !merge_continuation;
             stored_occurrence += 1;
             let cell_id = format!("cell:{occurrence}:{}:{stored_occurrence}", row_index + 1);
-            let mut seeds = Vec::new();
             let mut align = "justified".to_string();
-            for paragraph in cell
-                .child_elements()
-                .filter(|node| node.name.eq_ignore_ascii_case("p"))
-            {
-                let draft = parse_word_paragraph(paragraph, reader)?;
-                if draft.align != "justified" {
-                    align = draft.align;
-                }
-                for piece in draft.pieces {
-                    join_in_line(&mut seeds, piece);
-                }
-            }
+            let seeds = word_cell_line(cell, &mut align, reader)?;
             let (inlines, image_ids) = materialize_docx_inlines(
                 document,
                 image_sources,
@@ -822,7 +853,7 @@ fn append_word_table(
         .first_child("tblPr")
         .and_then(|node| node.first_child("tblInd"))
         .and_then(|node| node.attribute("w"))
-        .map(|value| value.parse::<i32>().map_err(|_| table_error(source)))
+        .map(|value| reader.tolerate(value.parse::<i32>().map_err(|_| table_error(source))))
         .transpose()?
         .unwrap_or(1000);
     let section_id = document.sections.last().map(|section| section.id.clone());
@@ -858,6 +889,61 @@ fn append_word_table(
     Ok(rest)
 }
 
+fn named<'n>(mut nodes: Vec<&'n WordNode>, name: &str) -> Vec<&'n WordNode> {
+    nodes.retain(|node| node.name.eq_ignore_ascii_case(name));
+    nodes
+}
+
+fn word_table_grid(table: &WordNode, source: &str) -> Result<Vec<u32>, CoreError> {
+    let grid = table
+        .first_child("tblGrid")
+        .ok_or_else(|| table_error(source))?;
+    let mut widths = Vec::new();
+    for column in grid
+        .child_elements()
+        .filter(|node| node.name.eq_ignore_ascii_case("gridCol"))
+    {
+        let dxa = column
+            .attribute("w")
+            .ok_or_else(|| table_error(source))?
+            .parse::<u32>()
+            .map_err(|_| table_error(source))?;
+        widths.push(dxa);
+    }
+    if widths.is_empty() {
+        return Err(table_error(source));
+    }
+    Ok(widths)
+}
+
+/// 칸 글 한 줄. 표 안의 표는 글만 빈칸으로 이어 남긴다(한글 입력과 같다).
+fn word_cell_line(
+    cell: &WordNode,
+    align: &mut String,
+    reader: &mut WordReader<'_>,
+) -> Result<Vec<DocxInlineSeed>, CoreError> {
+    let mut line = Vec::new();
+    for block in reader.blocks(cell)? {
+        if block.name.eq_ignore_ascii_case("p") {
+            let draft = parse_word_paragraph(block, reader)?;
+            if draft.align != "justified" {
+                *align = draft.align;
+            }
+            for piece in draft.pieces {
+                join_in_line(&mut line, piece);
+            }
+        } else if block.name.eq_ignore_ascii_case("tbl") {
+            for row in named(reader.blocks(block)?, "tr") {
+                for inner in named(reader.blocks(row)?, "tc") {
+                    let text = word_cell_line(inner, &mut String::new(), reader)?;
+                    join_in_line(&mut line, text);
+                }
+            }
+        }
+    }
+    Ok(line)
+}
+
 /// 문단 줄간격. 원본 저장본에서 유도한 규칙이며 문단 제목을 이름으로 보지 않는다.
 ///
 /// 네이티브 저장본: 줄간격 160 문단모양(가운데, 들여쓰기 0)을 쓰는 문단은
@@ -888,10 +974,12 @@ fn parse_word_paragraph(
             .and_then(|node| node.first_child("ind"))
             .and_then(|node| names.iter().find_map(|name| node.attribute(name)))
             .map(|value| {
-                value
-                    .parse::<i32>()
-                    .map(|dxa| (dxa * 5 + 2) / 4)
-                    .map_err(|_| document_error(reader.source))
+                reader.tolerate(
+                    value
+                        .parse::<i32>()
+                        .map(|dxa| (dxa * 5 + 2) / 4)
+                        .map_err(|_| document_error(reader.source)),
+                )
             })
             .transpose()
             .map(|value| value.unwrap_or(0))
@@ -990,9 +1078,10 @@ fn collect_word_run_content(
                     let relationship_id = image
                         .attribute("id")
                         .or_else(|| image.attribute("embed"))
-                        .ok_or_else(|| document_error(reader.source))?;
+                        .map(str::to_string)
+                        .ok_or_else(|| document_error(reader.source));
                     inlines.push(DocxInlineSeed::Image {
-                        relationship_id: relationship_id.to_string(),
+                        relationship_id: reader.tolerate(relationship_id)?,
                         extent_mm,
                     });
                 }
