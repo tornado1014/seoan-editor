@@ -56,6 +56,10 @@ pub enum SubmitKind {
     TableInSection,
     /// 의견서의 그림 · 표 — 제출파일 만들기가 거절한다(`opinion_image` · `opinion_table`).
     OpinionObject,
+    /// 제출파일에 제 항목이 없어 내용이 앞 항목에 붙는 표제(산업상 이용가능성 · 수탁번호 · 색인어 · 참고도 · PCT 꼴 표제).
+    HeadingFolded,
+    /// 표제 글자만 빠지고 내용은 제자리에 남는 표제(반응식).
+    HeadingDropped,
     /// 표준서식과 다른 본문 줄 간격(280% 아님) · 글자 크기(12pt 아님) — 「표준서식으로 고침」이 고친다.
     Format,
 }
@@ -165,6 +169,7 @@ pub fn severity(issue: &SubmitIssue) -> Severity {
             | SubmitKind::TableWithoutTable
             | SubmitKind::TableInSection
             | SubmitKind::OpinionObject
+            | SubmitKind::HeadingFolded
     );
     if coded || blocking {
         Severity::Error

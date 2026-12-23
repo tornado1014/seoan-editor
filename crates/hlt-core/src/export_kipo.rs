@@ -902,6 +902,30 @@ fn container_element(marker: &str) -> Option<(&'static str, Option<&'static str>
     })
 }
 
+/// 이 표제의 내용이 제출 XML 에서 제자리(제 요소 · 묶음)로 가는가. 아니면 표제 글자는 빠지고 아래 글 · 그림은
+/// 앞 절의 문단으로 붙는다. 점검 · CLI 경고가 이것으로 알린다 — 표제를 새로 다루면 여기도 늘린다.
+pub(crate) fn exports_heading(name: &str) -> bool {
+    let marker = format!("【{name}】");
+    container_element(&marker).is_some()
+        || text_only(&marker)
+        || marker == crate::sequence_listing::HEADING
+        || ["표", "수학식", "화학식"]
+            .iter()
+            .any(|numbered| name.starts_with(numbered))
+        // 아래 표제를 묶기만 해서 제 글이 없는 표제.
+        || matches!(
+            name,
+            "발명의 설명"
+                | "명세서"
+                | "발명의 상세한 설명"
+                | "청구범위"
+                | "특허청구범위"
+                | "청구의 범위"
+                | "요약서"
+                | "도면"
+        )
+}
+
 /// 절 안의 문단을 한 번호 문단으로 합치고 `<br/>` 로 잇는 절인가. 정본이 그렇게 쓴다.
 fn joins_lines(element: &str) -> bool {
     matches!(element, "description-of-drawings" | "reference-signs-list")
@@ -1421,6 +1445,46 @@ mod figure_number_tests {
         assert_eq!(super::figure_number("【도 12】"), "12");
         assert_eq!(super::figure_number("도 3b"), "3b");
         assert_eq!(super::figure_number("【수학식 7】"), "7");
+    }
+
+    /// 앱이 넣어 주는 표준 표제 가운데 제출 XML 에 제자리가 없는 것은 이 넷뿐이다(점검이 하나씩 알린다).
+    #[test]
+    fn knows_which_headings_reach_the_submission_file() {
+        for name in [
+            "발명의 설명",
+            "발명의 명칭",
+            "기술분야",
+            "배경기술",
+            "선행기술문헌",
+            "발명의 내용",
+            "도면의 간단한 설명",
+            "부호의 설명",
+            "서열목록",
+            "청구범위",
+            "청구항 3",
+            "요약서",
+            "요약",
+            "대표도",
+            "도면",
+            "도 2a",
+            "표 1",
+            "수학식 1",
+            "화학식 1",
+        ] {
+            assert!(super::exports_heading(name), "{name}");
+        }
+        for name in [
+            "산업상 이용가능성",
+            "수탁번호",
+            "색인어",
+            "참고도 1",
+            "기술적 과제",
+            "발명의 실시를 위한 형태",
+            "실시예 1",
+            "반응식 1",
+        ] {
+            assert!(!super::exports_heading(name), "{name}");
+        }
     }
 
     #[test]

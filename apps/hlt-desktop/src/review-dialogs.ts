@@ -37,6 +37,8 @@ export const SUBMIT_GROUPS: [SubmitIssueDto['kind'], string][] = [
   ['table', '표'],
   ['table_without_table', '표가 없는 【표】(제출파일을 만들 수 없습니다)'],
   ['table_in_section', '표를 실을 수 없는 항목의 표(제출파일을 만들 수 없습니다)'],
+  ['heading_folded', '제출파일에 따로 실리지 않는 항목(내용이 앞 항목에 붙습니다)'],
+  ['heading_dropped', '제출파일에서 표제가 빠지는 항목'],
   ['opinion_object', '의견서의 그림 · 표(제출파일을 만들 수 없습니다)'],
   ['format', '표준서식과 다른 줄 간격 · 글자 크기(280% · 12pt)'],
 ];

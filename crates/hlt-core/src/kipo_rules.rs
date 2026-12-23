@@ -618,7 +618,21 @@ fn is_table(text: &str) -> bool {
     text.contains('\u{12}')
 }
 
-/// 제출파일(`export_kipo`)이 싣지 못하는 것 — 표 없는 【표 N】 · 글만 싣는 항목의 표. 매뉴얼 규칙이 아니라 오류코드가 없다.
+/// 표준서식 · PCT 꼴에는 있지만 제출파일에 제자리가 없는 표제 — 내용이 앞 항목의 문단으로 붙는다.
+/// 그 밖의 모르는 이름은 E-201 이 건다. 【실시예 N】 은 접수본에 흔하고 글이 그대로 남아 알리지 않는다.
+const FOLDED: [&str; 8] = [
+    "산업상 이용가능성",
+    "수탁번호",
+    "색인어",
+    "참고도",
+    "기술적 과제",
+    "기술적 해결방법",
+    "발명의 실시를 위한 형태",
+    "발명의 실시를 위한 최선의 형태",
+];
+
+/// 제출파일(`export_kipo`)이 싣지 못하는 것 — 표 없는 【표 N】 · 글만 싣는 항목의 표 · 제자리가 없는 표제.
+/// 매뉴얼 규칙이 아니라 오류코드가 없다.
 fn export_losses(paragraphs: &[EditorParagraph]) -> Vec<SubmitIssue> {
     let mut out = Vec::new();
     let mut at = 0;
@@ -641,7 +655,9 @@ fn export_losses(paragraphs: &[EditorParagraph]) -> Vec<SubmitIssue> {
                 detail,
             })
         };
-        if split_number(&normalize(raw)).0 == "표" {
+        let name = normalize(raw);
+        let base = split_number(&name).0;
+        if base == "표" {
             if !table && body.clone().any(filled) {
                 push(
                     SubmitKind::TableWithoutTable,
@@ -657,6 +673,25 @@ fn export_losses(paragraphs: &[EditorParagraph]) -> Vec<SubmitIssue> {
                     "【{raw}】 안에 표가 있습니다 — 제출파일을 만들 수 없으니 표를 글로 풀어 쓰거나 본문의 【표 N】으로 옮기세요"
                 ),
             );
+        } else if !crate::export_kipo::exports_heading(raw) && body.clone().any(filled) {
+            if FOLDED
+                .iter()
+                .any(|folded| name == *folded || name.starts_with(&format!("{folded} ")))
+            {
+                push(
+                    SubmitKind::HeadingFolded,
+                    format!(
+                        "【{raw}】 — 서안의 제출파일에는 이 항목이 따로 실리지 않고 내용이 앞 항목 끝에 붙습니다. 이 항목이 있는 제출파일은 통특기에서 만드세요"
+                    ),
+                );
+            } else if base == "반응식" {
+                push(
+                    SubmitKind::HeadingDropped,
+                    format!(
+                        "【{raw}】 — 서안의 제출파일에는 이 표제가 빠지고 내용만 실립니다. 표제가 필요하면 통특기에서 만드세요"
+                    ),
+                );
+            }
         }
     }
     out
@@ -1018,6 +1053,50 @@ mod tests {
             [(SubmitKind::TableWithoutTable, None)]
         );
         assert_eq!(found(&[]), []);
+    }
+
+    /// 제출파일에 제자리가 없는 표제: 내용이 있을 때만 · 표제 이름을 대고 알린다. 【실시예】 는 알리지 않는다.
+    #[test]
+    fn headings_without_a_place_in_the_submission_file_are_reported() {
+        let found = |rows: &[&str]| {
+            let paragraphs = doc(rows);
+            format_checks(&paragraphs, &objects(&paragraphs))
+                .into_iter()
+                .filter(|issue| issue.code.is_none())
+                .map(|issue| {
+                    let name = issue.detail.split(" — ").next().unwrap().to_string();
+                    (issue.kind, name)
+                })
+                .collect::<Vec<_>>()
+        };
+        let body = |heading: &'static str, text: &'static str| {
+            let mut rows = good();
+            let at = rows.iter().position(|r| *r == "【표 1】").unwrap();
+            rows.splice(at..at + 2, [heading, text]);
+            rows
+        };
+        for name in [
+            "산업상 이용가능성",
+            "수탁번호",
+            "색인어",
+            "참고도 1",
+            "기술적 과제",
+            "기술적 해결방법",
+            "발명의 실시를 위한 형태",
+            "발명의 실시를 위한 최선의 형태",
+        ] {
+            let heading: &'static str = format!("【{name}】").leak();
+            assert_eq!(
+                found(&body(heading, "글.")),
+                [(SubmitKind::HeadingFolded, heading.to_string())]
+            );
+            assert_eq!(found(&body(heading, "")), [], "빈 {heading}");
+        }
+        assert_eq!(
+            found(&body("【반응식 1】", "_")),
+            [(SubmitKind::HeadingDropped, "【반응식 1】".to_string())]
+        );
+        assert_eq!(found(&body("【실시예 1】", "글.")), []);
     }
 
     #[test]

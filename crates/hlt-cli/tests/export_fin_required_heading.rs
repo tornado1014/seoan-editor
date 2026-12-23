@@ -188,3 +188,50 @@ fn body_right_under_a_container_heading_only_warns() {
         "{value}"
     );
 }
+
+/// 제출파일에 제자리가 없는 표제(내용이 앞 항목에 붙는다)는 만들되 경고로 이름을 댄다 — 말없이 합쳐졌다.
+#[test]
+fn a_heading_without_a_place_in_the_submission_file_warns() {
+    let case = Case::new(&spec_xml(SUMMARY));
+    let body = hlt_core::EditorSession::open(std::path::Path::new(&case.path("spec.HLT")))
+        .unwrap()
+        .paragraphs()
+        .into_iter()
+        .find(|p| p.text == "구체 문단이다.")
+        .unwrap()
+        .id;
+    let text = "구체 문단이다.\n【산업상 이용가능성】\n산업에 쓴다.\n【실시예 1】\n실시예 글이다.";
+    std::fs::write(
+        case.path("ops.json"),
+        serde_json::json!({"operations": [{"paragraph_id": body, "text": text}]}).to_string(),
+    )
+    .unwrap();
+    let (code, value) = cli(&[
+        "edit-as-new",
+        &case.path("spec.HLT"),
+        &case.path("industrial.HLT"),
+        "--operations",
+        &case.path("ops.json"),
+    ]);
+    assert_eq!(code, Some(0), "{value}");
+    for (input, count) in [("spec.HLT", 0), ("industrial.HLT", 1)] {
+        let xml = case.path(&format!("{input}.xml"));
+        for (code, value) in [
+            case.export(input, &["--overwrite"]),
+            cli(&["export-kipo-xml", &case.path(input), &xml]),
+        ] {
+            assert_eq!(code, Some(0), "{value}");
+            let warnings = value["warnings"].as_array().unwrap();
+            assert_eq!(warnings.len(), count, "{value}");
+            assert!(
+                warnings
+                    .iter()
+                    .all(|w| w.as_str().unwrap().starts_with("【산업상 이용가능성】")),
+                "{value}"
+            );
+        }
+        // 글은 그대로 실린다(표제만 빠진다).
+        let xml = std::fs::read_to_string(xml).unwrap();
+        assert_eq!(xml.matches("산업에 쓴다.").count(), count, "{xml}");
+    }
+}

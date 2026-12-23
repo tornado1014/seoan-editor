@@ -2583,7 +2583,11 @@ fn run_export_kipo_xml<O: Write, E: Write>(args: &[String], stdout: &mut O, _std
         figure_count: export.figure_count.to_string(),
         image_count: export.images.len().to_string(),
     };
-    let envelope = success_envelope("export-kipo-xml", result);
+    let mut envelope = success_envelope("export-kipo-xml", result);
+    // 경고를 못 얻는 문서(편집 세션으로 안 열리는 것)여도 XML 은 이미 나갔다.
+    envelope.warnings = hlt_core::EditorSession::open(input_path)
+        .map(|session| misplaced_headings(&session))
+        .unwrap_or_default();
     if write_envelope(stdout, &envelope).is_err() {
         return EXIT_VERIFY_FAILED;
     }
@@ -2645,13 +2649,25 @@ fn required_heading_gate(
         .filter(|a| missing.contains(&a.heading.as_str()))
         .cloned()
         .collect();
-    let warnings = session
+    let mut warnings: Vec<String> = session
         .submission_checks()
         .into_iter()
         .filter(|issue| issue.code == Some("E-249"))
         .map(|issue| format!("E-249 {}", issue.detail))
         .collect();
+    warnings.extend(misplaced_headings(&session));
     Ok((allowed, warnings))
+}
+
+/// 만들어지기는 하지만 표제가 빠지거나 내용이 앞 항목에 붙는 것(제출 전 점검과 같은 문장).
+fn misplaced_headings(session: &hlt_core::EditorSession) -> Vec<String> {
+    use hlt_core::SubmitKind::{HeadingDropped, HeadingFolded};
+    session
+        .submission_checks()
+        .into_iter()
+        .filter(|issue| matches!(issue.kind, HeadingFolded | HeadingDropped))
+        .map(|issue| issue.detail)
+        .collect()
 }
 
 /// 제출 직전 KIPO 스키마 문(P4-1). `schema_dir` 가 없으면 열어 둔다 — KIPO 스키마는 저장소 밖 자산이라 경로로 받는다.
