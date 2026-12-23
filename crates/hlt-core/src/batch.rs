@@ -13,7 +13,7 @@ pub struct BatchRow {
     pub file: String,
     /// 만듦 · 있음(같은 이름 HLT 가 이미 있어 건너뜀) · 실패 · 멈춤.
     pub status: String,
-    /// 만든 HLT 이름 · 바꾼 글자 수 · 실패 까닭.
+    /// 만든 HLT 이름 · 바꾼 글자 수 · 옮기지 못한 것(알림) · 실패 까닭.
     pub detail: String,
 }
 
@@ -102,8 +102,9 @@ pub fn batch_generate_hlt(
             if output.exists() {
                 return row("있음", name(&output));
             }
-            let made =
-                crate::load_generation_input(input).and_then(|(document, payloads, replaced)| {
+            let made = crate::load_generation_source_with_notes(input).and_then(
+                |(mut document, payloads, notes)| {
+                    let replaced = crate::make_cp949_safe(&mut document)?;
                     crate::save_generated_hlt_as_new(
                         input,
                         &document,
@@ -112,14 +113,20 @@ pub fn batch_generate_hlt(
                         &output,
                         WriteOptions::default(),
                     )
-                    .map(|_| replaced.len())
-                });
+                    .map(|_| (replaced.len(), notes))
+                },
+            );
             match made {
-                Ok(0) => row("만듦", name(&output)),
-                Ok(replaced) => row(
-                    "만듦",
-                    format!("{} · 글자 {replaced}개 바꿈", name(&output)),
-                ),
+                Ok((replaced, notes)) => {
+                    let mut detail = name(&output);
+                    if replaced > 0 {
+                        detail.push_str(&format!(" · 글자 {replaced}개 바꿈"));
+                    }
+                    for note in notes {
+                        detail.push_str(&format!(" · {}", note.line()));
+                    }
+                    row("만듦", detail)
+                }
                 Err(error) => row("실패", reason(&error)),
             }
         })

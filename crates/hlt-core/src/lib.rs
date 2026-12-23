@@ -32,6 +32,7 @@ mod generate_tail;
 mod hml;
 mod hwp_input;
 mod import_layout;
+mod import_notes;
 mod import_opinion;
 mod inspect;
 mod kipo_rules;
@@ -145,7 +146,7 @@ pub use format_rules::{
 pub use from_hlt::hml_document_from_hlt;
 pub use generate::{
     GeneratedHltDocument, generate_hlt_document, generate_hlt_document_with_profile,
-    load_generation_input, load_generation_source,
+    load_generation_input, load_generation_source, load_generation_source_with_notes,
 };
 pub use generate_body::{
     GeneratedFormatSpan, GeneratedImageAnchor, GeneratedLine, GeneratedLineEnding, HltBodyPlan,
@@ -174,6 +175,7 @@ pub use hml::{
 };
 pub use hwp_input::{HwpDocxConversion, hwp_bytes_to_docx, hwp_path_to_docx};
 pub use import_layout::{KIPO_BODY_INDENT_RAW, apply_kipo_body_layout, looks_like_kipo_form};
+pub use import_notes::{ImportNote, ImportNoteKind};
 pub use import_opinion::{
     AmendmentItem, amendment_hlt_from_items, amendment_items, opinion_hlt_from_text,
 };

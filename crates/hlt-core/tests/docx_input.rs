@@ -932,6 +932,10 @@ fn docx_without_kipo_headings_keeps_its_own_layout() {
 
 /// 본문 조각을 최소 워드 한 벌로 — 그림 관계 `rId4` 하나(8×8 PNG).
 fn body_docx(body: &str) -> tempfile::NamedTempFile {
+    body_docx_with(body, &[])
+}
+
+fn body_docx_with(body: &str, extra: &[(&str, &str)]) -> tempfile::NamedTempFile {
     let xml = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -946,7 +950,15 @@ fn body_docx(body: &str) -> tempfile::NamedTempFile {
  xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"
  xmlns:v="urn:schemas-microsoft-com:vml"><w:body>{body}</w:body></w:document>"#
     );
-    bare_docx(&xml).0
+    let (_, png) = bare_docx(&xml);
+    let mut parts = vec![
+        ("[Content_Types].xml", b"<Types/>".as_slice()),
+        ("word/document.xml", xml.as_bytes()),
+        ("word/_rels/document.xml.rels", RELS_XML.as_bytes()),
+        ("word/media/image1.png", png.as_slice()),
+    ];
+    parts.extend(extra.iter().map(|(name, xml)| (*name, xml.as_bytes())));
+    write_docx(&parts)
 }
 
 fn read_texts(file: &tempfile::NamedTempFile) -> Vec<String> {
@@ -1406,4 +1418,112 @@ fn a_heading_right_after_a_table_stays_a_heading() {
             .iter()
             .any(|name| heading.contains(name))
     );
+}
+
+/// 옮기지 못한 것은 종류별 수와 처음 나온 자리로 알린다. 알림은 글을 바꾸지 않는다.
+#[test]
+fn losses_are_noted_with_a_count_and_the_first_place() {
+    use hlt_core::ImportNoteKind::*;
+    let run = |inside: &str| format!("<w:r>{inside}</w:r>");
+    let text = |text: &str| run(&format!("<w:t>{text}</w:t>"));
+    let p = |inside: &str| format!("<w:p>{inside}</w:p>");
+    let drawing = |inside: &str| {
+        format!(
+            "<w:drawing><wp:anchor><a:graphic><a:graphicData>{inside}</a:graphicData></a:graphic></wp:anchor></w:drawing>"
+        )
+    };
+    let text_box = |inside: &str| {
+        format!("<wps:wsp><wps:txbx><w:txbxContent>{inside}</w:txbxContent></wps:txbx></wps:wsp>")
+    };
+    let file = body_docx(
+        &[
+            p(&text("【발명의 설명】")),
+            p(&format!(
+                "{}{}{}",
+                text("각주가 달린 문단"),
+                run("<w:footnoteReference w:id=\"2\"/>"),
+                run("<w:endnoteReference w:id=\"3\"/>")
+            )),
+            // 글상자: 같은 것이 두 벌(Choice · Fallback) 있어도 한 개.
+            p(&format!(
+                "<w:r><mc:AlternateContent><mc:Choice>{}</mc:Choice><mc:Fallback><w:pict><v:shape><v:textbox><w:txbxContent>{}</w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r>",
+                drawing(&text_box(&p(&text("글상자 글")))),
+                p(&text("글상자 글"))
+            )),
+            p(&(text("메모 문단") + &run("<w:commentReference w:id=\"1\"/>"))),
+            p(&run(&drawing("<c:chart r:id=\"rId9\"/>"))),
+            // 지시선 두 가닥을 묶은 도형 하나.
+            p(&run(&drawing("<wpg:wgp><wps:wsp/><wps:wsp/></wpg:wgp>"))),
+            "<w:sdt><w:sdtPr><w:showingPlcHdr/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>여기를 누르세요</w:t></w:r></w:p></w:sdtContent></w:sdt>".to_string(),
+            "<w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val=\"Table of Contents\"/></w:docPartObj></w:sdtPr><w:sdtContent><w:p><w:r><w:t>차례</w:t></w:r></w:p></w:sdtContent></w:sdt>".to_string(),
+            "<w:tbl><w:tblGrid><w:gridCol w:w=\"4000\"/></w:tblGrid><w:tr><w:tc><w:p/><w:tbl><w:tr><w:tc><w:p><w:r><w:t>안쪽</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p/></w:tc></w:tr></w:tbl><w:p/>".to_string(),
+        ]
+        .concat(),
+    );
+    let result = inspect_docx_path(file.path()).unwrap();
+    let notes: Vec<_> = result
+        .notes
+        .iter()
+        .map(|note| (note.kind, note.count, note.place.as_str()))
+        .collect();
+    assert_eq!(
+        notes,
+        [
+            (Placeholder, 1, "「여기를 누르세요」 문단"),
+            (TableOfContents, 1, "「차례」 문단"),
+            (Footnote, 2, "「각주가 달린 문단」 문단"),
+            (TextBox, 1, "「각주가 달린 문단」 다음 문단"),
+            (Comment, 1, "「메모 문단」 문단"),
+            (Chart, 1, "「메모 문단」 다음 문단"),
+            (Shape, 1, "「메모 문단」 다음 문단"),
+            (NestedTable, 1, "「안쪽」 문단"),
+        ]
+    );
+    assert_eq!(
+        result.notes[2].line(),
+        "각주 · 미주 2곳은 옮기지 않았습니다(처음 나온 곳: 「각주가 달린 문단」 문단)"
+    );
+    assert!(!read_texts(&file).iter().any(|text| text.contains("글상자")));
+
+    // 그림 · 표 · 서식 · 쪽 나눔만 든 보통 문서에는 알림이 없다.
+    for xml in [PARAGRAPH_DOCUMENT_XML, TABLE_DOCUMENT_XML] {
+        let (file, _) = bare_docx(xml);
+        assert_eq!(inspect_docx_path(file.path()).unwrap().notes, []);
+    }
+}
+
+/// 자동 번호는 글에 없으므로 알린다: 문단의 `numPr` · 번호 스타일(물려받은 것까지). `numId` 0 은 번호를 끈 것이다.
+#[test]
+fn automatic_numbers_are_noted() {
+    let number =
+        |id: &str| format!(r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="{id}"/></w:numPr>"#);
+    let p = |properties: &str, text: &str| {
+        format!("<w:p><w:pPr>{properties}</w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>")
+    };
+    let body = [
+        p("", "보통"),
+        p(&number("3"), "직접"),
+        p(r#"<w:pStyle w:val="Child"/>"#, "스타일"),
+        p(
+            &format!(r#"<w:pStyle w:val="Child"/>{}"#, number("0")),
+            "끔",
+        ),
+        p(r#"<w:pStyle w:val="Off"/>"#, "스타일에서 끔"),
+    ]
+    .concat();
+    let styles = format!(
+        r#"<w:styles xmlns:w="w"><w:style w:type="paragraph" w:styleId="Child"><w:basedOn w:val="Base"/></w:style><w:style w:type="paragraph" w:styleId="Base"><w:pPr>{}</w:pPr></w:style><w:style w:type="paragraph" w:styleId="Off"><w:basedOn w:val="Base"/><w:pPr>{}</w:pPr></w:style></w:styles>"#,
+        number("1"),
+        number("0")
+    );
+    let file = body_docx_with(&body, &[("word/styles.xml", &styles)]);
+    let notes = inspect_docx_path(file.path()).unwrap().notes;
+    assert_eq!(notes.len(), 1);
+    assert_eq!(
+        notes[0].line(),
+        "자동 번호 2곳은 글로 옮기지 않았습니다(처음 나온 곳: 「직접」 문단)"
+    );
+    // 스타일 파일이 깨져 있어도 불러오기는 그대로 간다.
+    let broken = body_docx_with(&body, &[("word/styles.xml", "<w:styles")]);
+    assert_eq!(inspect_docx_path(broken.path()).unwrap().notes[0].count, 1);
 }

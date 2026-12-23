@@ -1,5 +1,6 @@
 //! 한글 원본(.hwp · .hwpx) 입력: rhwp 로 읽어 워드 길로 넘긴 결과를 본다(2026-11-23).
 
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use hlt_core::{GenerationDialect, HmlDocument, KIPO_BODY_INDENT_RAW, WriteOptions};
@@ -142,5 +143,62 @@ fn unreadable_hwp_is_refused_with_a_reason() {
     assert_eq!(
         error.details.get("reason").map(String::as_str),
         Some("hwp_unreadable")
+    );
+}
+
+/// `kipo-form.hwpx` 의 다섯째 글 뒤에 컨트롤 하나를 끼운 사본.
+fn form_with_control(dir: &Path, control: &str) -> PathBuf {
+    let bytes = std::fs::read(fixture("kipo-form.hwpx")).unwrap();
+    let mut source = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let path = dir.join("알림.hwpx");
+    let mut target = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+    for index in 0..source.len() {
+        let mut entry = source.by_index(index).unwrap();
+        let mut content = Vec::new();
+        entry.read_to_end(&mut content).unwrap();
+        if entry.name() == "Contents/section0.xml" {
+            let xml = String::from_utf8(content).unwrap();
+            let (at, end) = xml.match_indices("</hp:t>").nth(4).unwrap();
+            let at = at + end.len();
+            content = [&xml[..at], control, &xml[at..]].concat().into_bytes();
+        }
+        target
+            .start_file(entry.name(), zip::write::SimpleFileOptions::default())
+            .unwrap();
+        target.write_all(&content).unwrap();
+    }
+    target.finish().unwrap();
+    path
+}
+
+/// 옮기지 않는 것은 알림으로 낸다. 온전한 원고에는 알림이 없다.
+#[test]
+fn hwp_losses_are_noted() {
+    use hlt_core::ImportNoteKind;
+    let read = |path: &Path| hlt_core::load_generation_source_with_notes(path).unwrap();
+    assert_eq!(read(&fixture("kipo-form.hwpx")).2, []);
+    // 첫 표제 앞의 표는 글로 풀리므로 그 안의 그림은 빠진다(본문 【도 1】 의 그림은 온다).
+    let lost: Vec<String> = read(&fixture("kipo-figure.hwpx"))
+        .2
+        .iter()
+        .map(hlt_core::ImportNote::line)
+        .collect();
+    assert_eq!(lost, ["그림 1개는 옮기지 못했습니다"]);
+    let dir = tempfile::tempdir().unwrap();
+    let footnote = form_with_control(
+        dir.path(),
+        r#"<hp:ctrl><hp:footNote number="1" suffixChar="41" instId="1"><hp:subList><hp:p id="0" paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0"><hp:t>각주 내용</hp:t></hp:run></hp:p></hp:subList></hp:footNote></hp:ctrl>"#,
+    );
+    let (document, _, notes) = read(&footnote);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(
+        (notes[0].kind, notes[0].count),
+        (ImportNoteKind::Footnote, 1)
+    );
+    assert_eq!(notes[0].message, "각주 · 미주 1곳은 옮기지 않았습니다");
+    assert!(!notes[0].place.is_empty());
+    assert_eq!(
+        document.paragraphs,
+        read(&fixture("kipo-form.hwpx")).0.paragraphs
     );
 }

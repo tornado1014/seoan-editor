@@ -13,8 +13,9 @@ use zip::ZipArchive;
 
 use crate::{
     CharacterFormat, GeneratedImagePayload, HmlCell, HmlDocument, HmlImage, HmlInline,
-    HmlParagraph, HmlSection, HmlSummary, HmlTable,
+    HmlParagraph, HmlSection, HmlSummary, HmlTable, ImportNote, ImportNoteKind,
     error::{CoreError, ErrorCode, io_error, safe_source},
+    import_notes::NoteTaker,
 };
 
 const MAX_DOCX_BYTES: u64 = 64 * 1024 * 1024;
@@ -66,6 +67,9 @@ pub struct DocxDocument {
     pub page_breaks: Vec<DocxPageBreak>,
     pub media: Vec<DocxMediaAsset>,
     pub document: HmlDocument,
+    /// 옮기지 못했거나 글만 옮긴 것.
+    #[serde(default)]
+    pub notes: Vec<ImportNote>,
     #[serde(skip)]
     image_sources: Vec<DocxImageSource>,
 }
@@ -185,10 +189,9 @@ struct WordReader<'a> {
     source: &'a str,
     /// HLT 로 굽지 않고 글만 견준다([`read_docx_text`]). 옮길 수 없는 것이 있어도 실패하지 않는다.
     read_only: bool,
-    /// 지금 읽는 문단을 사람이 찾을 수 있는 말(`「…」 문단`).
-    place: String,
-    /// 마지막으로 본 글 — 글 없는 문단(글상자만 든 문단 등)의 자리를 앞 문단으로 가리킨다.
-    last_text: String,
+    notes: NoteTaker,
+    /// 번호를 다는 문단 스타일(`styles.xml` 의 `numPr`).
+    numbered_styles: BTreeSet<String>,
 }
 
 impl<'a> WordReader<'a> {
@@ -196,20 +199,24 @@ impl<'a> WordReader<'a> {
         Self {
             source,
             read_only,
-            place: String::new(),
-            last_text: String::new(),
+            notes: NoteTaker::default(),
+            numbered_styles: BTreeSet::new(),
         }
     }
 
     /// 이제 읽을 문단.
     fn enter(&mut self, paragraph: &WordNode) {
-        let text = snippet(paragraph);
-        if !text.is_empty() {
-            self.place = format!("「{text}」 문단");
-            self.last_text = text;
-        } else if !self.last_text.is_empty() {
-            self.place = format!("「{}」 다음 문단", self.last_text);
-        }
+        self.notes.enter(&snippet(paragraph));
+    }
+
+    /// 안내 글(「텍스트를 입력하려면 …」)이 그대로 든 콘텐츠 컨트롤.
+    fn note_placeholder(&mut self, sdt: &WordNode) {
+        let shown = sdt
+            .first_child("sdtPr")
+            .and_then(|node| node.first_child("showingPlcHdr"))
+            .is_some_and(property_is_on);
+        self.notes
+            .add(ImportNoteKind::Placeholder, u32::from(shown));
     }
 
     /// 글만 읽을 때는 모양 값이 이상해도 넘어간다.
@@ -236,9 +243,14 @@ impl<'a> WordReader<'a> {
         for child in node.child_elements() {
             match child.name.to_ascii_lowercase().as_str() {
                 // 차례(목차)는 워드가 만든 글이라 명세서 본문이 아니다.
-                "sdt" if is_table_of_contents(child) => {}
+                "sdt" if is_table_of_contents(child) => {
+                    self.enter(child);
+                    self.notes.add(ImportNoteKind::TableOfContents, 1);
+                }
                 "sdt" => {
                     if let Some(content) = child.first_child("sdtContent") {
+                        self.enter(content);
+                        self.note_placeholder(child);
                         self.collect_blocks(content, blocks)?;
                     }
                 }
@@ -268,14 +280,15 @@ impl<'a> WordReader<'a> {
     /// 옮기면 글이 달라지는 것 — 까닭과 자리를 들고 거절한다.
     fn refuse(&self, reason: &str, message: &str) -> CoreError {
         let mut error = document_error(self.source);
-        error.message = if self.place.is_empty() {
+        let place = self.notes.place();
+        error.message = if place.is_empty() {
             message.to_string()
         } else {
-            format!("{message} ({})", self.place)
+            format!("{message} ({place})")
         };
         error.details.insert("reason".into(), reason.into());
-        if !self.place.is_empty() {
-            error.details.insert("place".into(), self.place.clone());
+        if !place.is_empty() {
+            error.details.insert("place".into(), place.into());
         }
         error
     }
@@ -313,29 +326,24 @@ fn is_table_of_contents(sdt: &WordNode) -> bool {
         .is_some_and(|value| value.eq_ignore_ascii_case("Table of Contents"))
 }
 
-/// 문단을 찾을 앞머리 글(24자까지).
+/// 문단을 찾을 앞머리 글(글상자 글은 그 문단에 보이지 않으므로 뺀다).
 fn snippet(node: &WordNode) -> String {
-    const LIMIT: usize = 24;
+    const ENOUGH: usize = 200;
     fn collect(node: &WordNode, out: &mut String) {
         for child in node.child_elements() {
-            if out.chars().count() > LIMIT {
+            if out.len() > ENOUGH {
                 return;
             }
             if child.name.eq_ignore_ascii_case("t") {
                 out.push_str(&child.text());
-            } else {
+            } else if !child.name.eq_ignore_ascii_case("txbxContent") {
                 collect(child, out);
             }
         }
     }
     let mut text = String::new();
     collect(node, &mut text);
-    let text = text.trim();
-    if text.chars().count() > LIMIT {
-        text.chars().take(LIMIT).chain(['…']).collect()
-    } else {
-        text.to_string()
-    }
+    text
 }
 
 pub fn inspect_docx_path(path: &Path) -> Result<DocxDocument, CoreError> {
@@ -440,13 +448,22 @@ fn inspect_docx(path: &Path, read_only: bool) -> Result<DocxDocument, CoreError>
         });
     }
 
+    let mut reader = WordReader::new(&source_text, read_only);
+    if let Some(styles) = parts.get(STYLES_PART) {
+        // 번호 알림에만 쓴다 — 읽지 못해도 불러오기는 그대로 간다.
+        reader.numbered_styles = read_part(&mut archive, styles, &source_text)
+            .and_then(|bytes| parse_word_xml(&bytes, &source_text))
+            .map(|styles| numbered_styles(&styles))
+            .unwrap_or_default();
+    }
+
     let source = safe_source(&source_text).unwrap_or_default();
     let (document, page_breaks, image_sources) = normalize_word_document(
         &main_bytes,
         &media,
         source.clone(),
         source_sha256.clone(),
-        &mut WordReader::new(&source_text, read_only),
+        &mut reader,
     )?;
     Ok(DocxDocument {
         source,
@@ -462,6 +479,7 @@ fn inspect_docx(path: &Path, read_only: bool) -> Result<DocxDocument, CoreError>
         page_breaks,
         media,
         document,
+        notes: reader.notes.finish(),
         image_sources,
     })
 }
@@ -551,6 +569,7 @@ fn normalize_word_document(
     let mut body_paragraph_index = 0_u32;
 
     let body_children = reader.blocks(body)?;
+    reader.notes.leave();
     let mut body_index = 0_usize;
     while body_index < body_children.len() {
         let child = body_children[body_index];
@@ -941,6 +960,8 @@ fn word_cell_line(
                 join_in_line(&mut line, piece);
             }
         } else if block.name.eq_ignore_ascii_case("tbl") {
+            reader.enter(block);
+            reader.notes.add(ImportNoteKind::NestedTable, 1);
             for row in named(reader.blocks(block)?, "tr") {
                 for inner in named(reader.blocks(row)?, "tc") {
                     let text = word_cell_line(inner, &mut String::new(), reader)?;
@@ -994,6 +1015,9 @@ fn parse_word_paragraph(
     };
     let indent_raw = ind(&["firstline"])?;
     let lmargin_raw = ind(&["left", "start"])?.max(0);
+    if properties.is_some_and(|node| is_numbered(node, &reader.numbered_styles)) {
+        reader.notes.add(ImportNoteKind::Numbering, 1);
+    }
     let page_break = paragraph_has_page_break(paragraph);
     let mut inlines = Vec::new();
     collect_paragraph_runs(paragraph, &mut inlines, reader)?;
@@ -1004,6 +1028,53 @@ fn parse_word_paragraph(
         lmargin_raw,
         page_break,
     })
+}
+
+/// 워드가 번호를 달아 보이는 문단인가(번호는 글에 없다). `numId` 0 = 번호 끔 · 문단에 없으면 스타일을 따른다.
+fn is_numbered(properties: &WordNode, numbered_styles: &BTreeSet<String>) -> bool {
+    properties
+        .first_child("numPr")
+        .and_then(|node| node.first_child("numId"))
+        .and_then(|node| node.attribute("val"))
+        .map_or_else(
+            || {
+                properties
+                    .first_child("pStyle")
+                    .and_then(|node| node.attribute("val"))
+                    .is_some_and(|style| numbered_styles.contains(style))
+            },
+            |id| id != "0",
+        )
+}
+
+/// 번호를 다는 스타일들(바탕 스타일에서 물려받은 것까지).
+fn numbered_styles(styles: &WordNode) -> BTreeSet<String> {
+    let named: Vec<(&str, &WordNode)> = styles
+        .child_elements()
+        .filter(|node| node.name.eq_ignore_ascii_case("style"))
+        .filter_map(|node| Some((node.attribute("styleid")?, node)))
+        .collect();
+    let mut numbered = BTreeSet::new();
+    loop {
+        let before = numbered.len();
+        for (id, style) in &named {
+            let own = style.first_child("pPr");
+            let based = style
+                .first_child("basedOn")
+                .and_then(|node| node.attribute("val"))
+                .is_some_and(|base| numbered.contains(base));
+            let number = own
+                .and_then(|node| node.first_child("numPr"))
+                .and_then(|node| node.first_child("numId"))
+                .and_then(|node| node.attribute("val"));
+            if number.map_or(based, |number| number != "0") {
+                numbered.insert(id.to_string());
+            }
+        }
+        if numbered.len() == before {
+            return numbered;
+        }
+    }
 }
 
 fn collect_paragraph_runs(
@@ -1032,6 +1103,10 @@ fn collect_paragraph_runs(
             }
             "alternatecontent" => {
                 collect_alternate(child, inlines, reader, collect_paragraph_runs)?;
+            }
+            "sdt" => {
+                reader.note_placeholder(child);
+                collect_paragraph_runs(child, inlines, reader)?;
             }
             _ => collect_paragraph_runs(child, inlines, reader)?,
         }
@@ -1076,14 +1151,19 @@ fn collect_word_run_content(
                     .attribute("type")
                     .is_some_and(|value| !value.eq_ignore_ascii_case("textWrapping")),
             }),
+            "footnotereference" | "endnotereference" => {
+                reader.notes.add(ImportNoteKind::Footnote, 1);
+            }
+            "commentreference" => reader.notes.add(ImportNoteKind::Comment, 1),
             "pict" | "drawing" | "object" => {
                 // ponytail: VML(`pict` · `object`)의 style 크기는 안 읽는다 — 그런 Word 가 오면 그때.
                 let extent_mm = child.first_descendant("extent").and_then(|extent| {
                     let emu = |name| extent.attribute(name)?.parse::<f64>().ok();
                     Some((emu("cx")? / 36_000.0, emu("cy")? / 36_000.0))
                 });
-                let mut image_nodes = Vec::new();
-                collect_pictures(child, &mut image_nodes);
+                let parts = DrawingParts::read(child);
+                parts.note_losses(&mut reader.notes);
+                let mut image_nodes = parts.pictures;
                 image_nodes.sort_by_key(|image| image.name.eq_ignore_ascii_case("blip"));
                 for image in image_nodes {
                     let relationship_id = image
@@ -1109,41 +1189,87 @@ fn collect_word_run_content(
 }
 
 /// `mc:AlternateContent` 는 같은 것을 두 벌(Choice · 옛 워드용 Fallback) 담는다 — 다 읽으면 그림이 두 번 들어온다.
-/// 앞에서부터 보아 글이나 그림이 나온 첫 벌만 쓴다.
+/// 앞에서부터 보아 글이나 그림이 나온 첫 벌만 쓴다. 어느 벌에도 없으면(글상자뿐) 첫 벌의 알림만 남긴다.
 fn collect_alternate(
     node: &WordNode,
     inlines: &mut Vec<DocxInlineSeed>,
     reader: &mut WordReader<'_>,
     collect: impl Fn(&WordNode, &mut Vec<DocxInlineSeed>, &mut WordReader<'_>) -> Result<(), CoreError>,
 ) -> Result<(), CoreError> {
+    let before = reader.notes.clone();
+    let mut first = None;
     for branch in node.child_elements() {
+        reader.notes = before.clone();
         let mut found = Vec::new();
         collect(branch, &mut found, reader)?;
         if !found.is_empty() {
             inlines.append(&mut found);
-            break;
+            return Ok(());
         }
+        first.get_or_insert_with(|| reader.notes.clone());
     }
+    reader.notes = first.unwrap_or(before);
     Ok(())
 }
 
-/// 그림 개체 안의 그림(VML `imagedata` · DrawingML `blip`). 두 벌 담긴 자리는 그림이 있는 첫 벌만.
-fn collect_pictures<'n>(node: &'n WordNode, pictures: &mut Vec<&'n WordNode>) {
-    for child in node.child_elements() {
-        if child.name.eq_ignore_ascii_case("AlternateContent") {
-            let before = pictures.len();
-            for branch in child.child_elements() {
-                collect_pictures(branch, pictures);
-                if pictures.len() > before {
-                    break;
+/// 그림 개체(`drawing` · `pict` · `object`) 하나에 든 것. 그림만 옮기고 나머지는 수만 센다.
+#[derive(Default)]
+struct DrawingParts<'n> {
+    /// VML `imagedata` · DrawingML `blip`.
+    pictures: Vec<&'n WordNode>,
+    /// 글이 든 글상자.
+    text_boxes: u32,
+    charts: u32,
+    /// 글도 그림도 없는 도형(지시선 등).
+    shapes: u32,
+}
+
+impl<'n> DrawingParts<'n> {
+    fn read(node: &'n WordNode) -> Self {
+        let mut parts = Self::default();
+        for child in node.child_elements() {
+            let mut inner = Self::default();
+            match child.name.to_ascii_lowercase().as_str() {
+                // 두 벌 담긴 자리는 그림이 있는 첫 벌만(없으면 첫 벌).
+                "alternatecontent" => {
+                    let mut branches: Vec<_> = child.child_elements().map(Self::read).collect();
+                    let with_picture = branches
+                        .iter()
+                        .position(|branch| !branch.pictures.is_empty());
+                    if !branches.is_empty() {
+                        inner = branches.swap_remove(with_picture.unwrap_or(0));
+                    }
+                }
+                name => {
+                    inner = Self::read(child);
+                    match name {
+                        "imagedata" | "blip" => parts.pictures.push(child),
+                        "txbxcontent" if !snippet(child).trim().is_empty() => inner.text_boxes += 1,
+                        "chart" | "relids" => inner.charts += 1,
+                        "wsp" if inner.text_boxes == 0 && inner.pictures.is_empty() => {
+                            inner.shapes += 1;
+                        }
+                        _ => {}
+                    }
                 }
             }
-            continue;
+            parts.pictures.append(&mut inner.pictures);
+            parts.text_boxes += inner.text_boxes;
+            parts.charts += inner.charts;
+            parts.shapes += inner.shapes;
         }
-        if child.name.eq_ignore_ascii_case("imagedata") || child.name.eq_ignore_ascii_case("blip") {
-            pictures.push(child);
-        }
-        collect_pictures(child, pictures);
+        parts
+    }
+
+    fn note_losses(&self, notes: &mut NoteTaker) {
+        notes.add(ImportNoteKind::TextBox, self.text_boxes);
+        notes.add(ImportNoteKind::Chart, self.charts);
+        let nothing_else = self.pictures.is_empty() && self.text_boxes == 0 && self.charts == 0;
+        // 도형은 조각마다 세지 않고 개체마다 한 번.
+        notes.add(
+            ImportNoteKind::Shape,
+            u32::from(self.shapes > 0 || nothing_else),
+        );
     }
 }
 
