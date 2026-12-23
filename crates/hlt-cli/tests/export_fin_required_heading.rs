@@ -200,7 +200,7 @@ fn a_heading_without_a_place_in_the_submission_file_warns() {
         .find(|p| p.text == "구체 문단이다.")
         .unwrap()
         .id;
-    let text = "구체 문단이다.\n【산업상 이용가능성】\n산업에 쓴다.\n【실시예 1】\n실시예 글이다.";
+    let text = "구체 문단이다.\n【표 1】\n\n표로 쓰려던 글이다.\n【산업상 이용가능성】\n산업에 쓴다.\n【실시예 1】\n실시예 글이다.";
     std::fs::write(
         case.path("ops.json"),
         serde_json::json!({"operations": [{"paragraph_id": body, "text": text}]}).to_string(),
@@ -214,7 +214,7 @@ fn a_heading_without_a_place_in_the_submission_file_warns() {
         &case.path("ops.json"),
     ]);
     assert_eq!(code, Some(0), "{value}");
-    for (input, count) in [("spec.HLT", 0), ("industrial.HLT", 1)] {
+    for (input, count) in [("spec.HLT", 0), ("industrial.HLT", 2)] {
         let xml = case.path(&format!("{input}.xml"));
         for (code, value) in [
             case.export(input, &["--overwrite"]),
@@ -223,15 +223,16 @@ fn a_heading_without_a_place_in_the_submission_file_warns() {
             assert_eq!(code, Some(0), "{value}");
             let warnings = value["warnings"].as_array().unwrap();
             assert_eq!(warnings.len(), count, "{value}");
-            assert!(
-                warnings
-                    .iter()
-                    .all(|w| w.as_str().unwrap().starts_with("【산업상 이용가능성】")),
-                "{value}"
-            );
+            // 표 없는 【표 1】 은 바로 아래가 빈 줄이라 글은 남고 표제만 빠진다.
+            for (warning, heading) in warnings.iter().zip(["【표 1】", "【산업상 이용가능성】"])
+            {
+                assert!(warning.as_str().unwrap().starts_with(heading), "{value}");
+            }
         }
         // 글은 그대로 실린다(표제만 빠진다).
         let xml = std::fs::read_to_string(xml).unwrap();
-        assert_eq!(xml.matches("산업에 쓴다.").count(), count, "{xml}");
+        for text in ["산업에 쓴다.", "표로 쓰려던 글이다."] {
+            assert_eq!(xml.matches(text).count(), count / 2, "{xml}");
+        }
     }
 }

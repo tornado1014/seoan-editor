@@ -659,14 +659,24 @@ fn export_losses(paragraphs: &[EditorParagraph]) -> Vec<SubmitIssue> {
         let base = split_number(&name).0;
         if base == "표" {
             if !table && body.clone().any(filled) {
+                // 바로 아래 문단만 표 제목 자리로 가서 사라진다 — 빈 줄이면 그 뒤 글은 제 문단으로 남는다.
+                let kept = body.clone().next().is_some_and(|q| !filled(q));
                 push(
                     SubmitKind::TableWithoutTable,
-                    format!(
-                        "【{raw}】 아래에 표가 없습니다 — 제출파일을 만들 수 없으니 표를 넣거나 표제를 지우세요(그림으로 넣은 표는 통특기에서 마무리하세요)"
-                    ),
+                    if kept {
+                        format!(
+                            "【{raw}】 아래에 표가 없습니다 — 제출파일에는 이 표제가 빠지고 내용만 실립니다. 표를 넣거나 표제를 지우세요"
+                        )
+                    } else {
+                        format!(
+                            "【{raw}】 아래에 표가 없습니다 — 제출파일을 만들 수 없으니 표를 넣거나 표제를 지우세요(그림으로 넣은 표는 통특기에서 마무리하세요)"
+                        )
+                    },
                 );
             }
-        } else if table && crate::export_kipo::text_only(&format!("【{raw}】")) {
+        } else if body.clone().any(|q| {
+            is_table(&q.text) && crate::export_kipo::drops_table(&format!("【{raw}】"), &q.text)
+        }) {
             push(
                 SubmitKind::TableInSection,
                 format!(

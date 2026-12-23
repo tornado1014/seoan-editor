@@ -384,14 +384,16 @@ pub(crate) fn export_with_refusal(
         // 뒤 표가 앞 표의 칸과 짝지어지지 않는다.
         if paragraph.text.contains(ROW_END) && text_only(&marker) {
             table_index += 1;
-            refusal.get_or_insert_with(|| {
-                refused(
-                    "table_in_section",
-                    &marker,
-                    "이 항목에는 표를 실을 수 없습니다. 표를 글로 풀어 쓰거나 본문의 【표 N】으로 옮기세요",
-                )
-            });
-            continue;
+            if drops_table(&marker, &paragraph.text) {
+                refusal.get_or_insert_with(|| {
+                    refused(
+                        "table_in_section",
+                        &marker,
+                        "이 항목에는 표를 실을 수 없습니다. 표를 글로 풀어 쓰거나 본문의 【표 N】으로 옮기세요",
+                    )
+                });
+                continue;
+            }
         }
 
         let mut markup = inline_markup(paragraph, format_spans.get(paragraph.id.as_str()).copied());
@@ -773,8 +775,18 @@ pub(crate) fn export_with_refusal(
     Ok((export, refusal))
 }
 
-/// 표를 담을 자리가 없는 표제인가(글이나 도면만 싣는 절) — 제출 전 점검도 이것으로 가른다.
-pub(crate) fn text_only(marker: &str) -> bool {
+/// 이 표제 아래의 표 `text` 는 내용이 빠지는가 — 제출 전 점검도 이것으로 가른다. 【도 N】 에서 그림만 늘어놓은 표는
+/// 그림(글자 자리 `_`)이 모두 도면으로 실려 빠지는 것이 없다.
+pub(crate) fn drops_table(marker: &str, text: &str) -> bool {
+    let pictures_only = || {
+        text.chars()
+            .all(|ch| ch.is_whitespace() || matches!(ch, '_' | CELL_END | ROW_END | PAGE_BREAK))
+    };
+    text_only(marker) && !(marker.starts_with("【도 ") && pictures_only())
+}
+
+/// 표를 담을 자리가 없는 표제인가(글이나 도면만 싣는 절).
+fn text_only(marker: &str) -> bool {
     [
         "【발명의 명칭】",
         "【청구항",

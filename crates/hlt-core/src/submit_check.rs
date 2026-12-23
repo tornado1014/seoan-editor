@@ -50,7 +50,8 @@ pub enum SubmitKind {
     ClaimBody,
     /// 표 칸 안 【】 · 표 제목 · 그림 표(E-203 · E-215 · E-271).
     Table,
-    /// 【표 N】 아래에 진짜 표가 없다 — 제출파일 만들기가 거절한다(`table_without_table`).
+    /// 【표 N】 아래에 진짜 표가 없다 — 바로 아래가 글 · 그림이면 제출파일 만들기가 거절하고(`table_without_table`),
+    /// 빈 줄이면 표제 글자만 빠진다.
     TableWithoutTable,
     /// 표를 실을 수 없는 항목(청구항 · 요약 등) 안의 표 — 제출파일 만들기가 거절한다(`table_in_section`).
     TableInSection,

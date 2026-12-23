@@ -372,3 +372,56 @@ fn a_table_in_a_text_only_section_is_refused() {
         );
     }
 }
+
+/// 【도 N】 에 그림만 늘어놓은 표는 그림이 모두 도면으로 실린다 — 빠지는 글이 없으니 막지 않는다. 칸에 글이 있으면 거절.
+#[test]
+fn a_picture_only_table_under_a_figure_heading_is_exported() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = filled_spec(temp.path());
+    let figure = below(&session, "【도 1】");
+    session.insert_table(&figure, 1, 2).unwrap();
+    let cells: Vec<String> = session
+        .document
+        .cells
+        .iter()
+        .map(|cell| cell.id.clone())
+        .collect();
+    assert_eq!(cells.len(), 2);
+    for cell in &cells {
+        session.insert_picture_in_cell(cell, 0, &png()).unwrap();
+    }
+    let xml = export(&mut session).unwrap();
+    assert_eq!(xml.matches("<figure num=\"1\"><img ").count(), 2, "{xml}");
+    assert_eq!(errors_of(&session, SubmitKind::TableInSection), 0);
+
+    session.replace_cell_text(&cells[1], "(b)").unwrap();
+    assert_eq!(
+        export(&mut session),
+        Err(("table_in_section".to_string(), "【도 1】".to_string()))
+    );
+    assert_eq!(errors_of(&session, SubmitKind::TableInSection), 1);
+}
+
+/// 【표 N】 다음이 빈 줄이고 표가 없으면 글은 남고 표제만 빠진다 — 거절하지 않고, 점검도 「만들 수 없다」고 하지 않는다.
+#[test]
+fn a_table_heading_over_a_blank_line_loses_only_its_label() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = filled_spec(temp.path());
+    let body = below(&session, "【발명을 실시하기 위한 구체적인 내용】");
+    session
+        .replace_text(&body, "본문이다.\n【표 1】\n\n시료 A: 10")
+        .unwrap();
+    let xml = export(&mut session).unwrap();
+    assert!(xml.contains(">시료 A: 10</p>"), "{xml}");
+    assert_eq!(errors_of(&session, SubmitKind::TableWithoutTable), 1);
+    let checks = session.submission_checks();
+    let issue = checks
+        .iter()
+        .find(|issue| issue.kind == SubmitKind::TableWithoutTable)
+        .unwrap();
+    assert!(
+        issue.detail.contains("표제가 빠지고 내용만 실립니다"),
+        "{}",
+        issue.detail
+    );
+}

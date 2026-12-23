@@ -2672,12 +2672,18 @@ fn required_heading_gate(
 }
 
 /// 만들어지기는 하지만 표제가 빠지거나 내용이 앞 항목에 붙는 것(제출 전 점검과 같은 문장).
+/// 표 없는 【표 N】 은 내용이 사라지는 것이면 앞서 거절됐다.
 fn misplaced_headings(session: &hlt_core::EditorSession) -> Vec<String> {
-    use hlt_core::SubmitKind::{HeadingDropped, HeadingFolded};
+    use hlt_core::SubmitKind::{HeadingDropped, HeadingFolded, TableWithoutTable};
     session
         .submission_checks()
         .into_iter()
-        .filter(|issue| matches!(issue.kind, HeadingFolded | HeadingDropped))
+        .filter(|issue| {
+            matches!(
+                issue.kind,
+                HeadingFolded | HeadingDropped | TableWithoutTable
+            )
+        })
         .map(|issue| issue.detail)
         .collect()
 }

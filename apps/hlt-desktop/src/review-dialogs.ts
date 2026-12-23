@@ -35,7 +35,7 @@ export const SUBMIT_GROUPS: [SubmitIssueDto['kind'], string][] = [
   ['image', '도면 · 대표도 그림'],
   ['claim_body', '청구항 번호 · 내용'],
   ['table', '표'],
-  ['table_without_table', '표가 없는 【표】(제출파일을 만들 수 없습니다)'],
+  ['table_without_table', '표가 없는 【표】(내용이나 표제가 제출파일에서 빠집니다)'],
   ['table_in_section', '표를 실을 수 없는 항목의 표(제출파일을 만들 수 없습니다)'],
   ['heading_folded', '제출파일에 따로 실리지 않는 항목(내용이 앞 항목에 붙습니다)'],
   ['heading_dropped', '제출파일에서 표제가 빠지는 항목'],
