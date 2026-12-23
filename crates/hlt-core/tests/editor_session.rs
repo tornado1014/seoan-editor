@@ -2119,3 +2119,92 @@ fn a_table_against_the_opened_state_needs_a_final_version() {
     assert_eq!(session.amendment_table_against("opened"), None);
     assert_eq!(session.amendment_table_against("original"), None);
 }
+
+/// 최종본에서 연 세션을 고친 대로 보정서로.
+fn amend_final(
+    fin: &std::path::Path,
+    session: &mut EditorSession,
+) -> Result<hlt_core::FinAmendmentExport, hlt_core::CoreError> {
+    let after = session.materialize().unwrap();
+    let kipo = hlt_core::KipoExportOptions {
+        paragraph_numbers: session.paragraph_numbers(),
+        ..Default::default()
+    };
+    hlt_core::export_amendment_from_fin(
+        fin,
+        &after,
+        "spec_1.dta",
+        "2026-12-23",
+        &kipo,
+        &Default::default(),
+    )
+}
+
+/// 보정서에 실린 것: 「청구항 1 정정」.
+fn amended_items(export: &hlt_core::FinAmendmentExport) -> Vec<String> {
+    hlt_core::amendment_items(&export.xml)
+        .into_iter()
+        .map(|item| format!("{} {}", item.target, item.method))
+        .collect()
+}
+
+fn replace_starting(session: &mut EditorSession, head: &str, text: &str) {
+    let id = session
+        .paragraphs()
+        .into_iter()
+        .find(|p| p.text.starts_with(head))
+        .unwrap_or_else(|| panic!("{head}"))
+        .id;
+    session.replace_text(&id, text).unwrap();
+}
+
+/// 합성 명세서의 【기술분야】 뒤에 `more` 를 넣은 최종본.
+fn final_with(dir: &std::path::Path, more: &str) -> std::path::PathBuf {
+    let spec = SYNTHETIC_SPEC.replace("</technical-field>", &format!("</technical-field>\n{more}"));
+    assert_ne!(spec, SYNTHETIC_SPEC);
+    synthetic_fin_with(dir, &spec)
+}
+
+/// 【발명의 내용】 바로 아래(소제목 앞) 문단도 열린다 — 소제목이 하나라도 있으면 빠져서, 청구항만 고친 보정서가
+/// 그 문단을 지웠다(`p D 0002`).
+#[test]
+fn a_paragraph_right_under_the_summary_heading_is_opened() {
+    let temp = tempfile::tempdir().unwrap();
+    let fin = final_with(
+        temp.path(),
+        "<summary-of-invention><p num=\"0002\">바로 아래 글이다.</p>\n<tech-problem><p num=\"0003\">과제 글이다.</p></tech-problem></summary-of-invention>",
+    );
+    let mut session = EditorSession::open(&fin).unwrap();
+    let paragraphs = session.paragraphs();
+    let at = paragraphs
+        .iter()
+        .position(|p| p.text.trim() == "【발명의 내용】")
+        .unwrap();
+    assert_eq!(paragraphs[at + 1].text, "바로 아래 글이다.");
+    assert_eq!(paragraphs[at + 1].number.as_deref(), Some("0002"));
+    assert_eq!(paragraphs[at + 2].text.trim(), "【해결하려는 과제】");
+    replace_starting(&mut session, "몸체를", "몸체와 바닥을 포함하는 장치.");
+    let export = amend_final(&fin, &mut session).unwrap();
+    assert_eq!(amended_items(&export), ["청구항 1 정정"]);
+}
+
+/// 그림으로 넣은 표(`<tables><img/></tables>`)는 【표 N】 아래 그림으로 열리고 다음 문단을 표의 꼬리로 삼키지 않는다.
+#[test]
+fn a_picture_table_opens_as_a_picture() {
+    let temp = tempfile::tempdir().unwrap();
+    let fin = final_with(
+        temp.path(),
+        "<background-art><p num=\"0002\"><tables num=\"1\"><img id=\"i0009\" he=\"60\" wi=\"80\" file=\"pat00001.jpg\" img-format=\"jpg\"/></tables></p>\n<p num=\"0003\">표 다음 글이다.</p></background-art>",
+    );
+    let session = EditorSession::open(&fin).unwrap();
+    let paragraphs = session.paragraphs();
+    let at = paragraphs
+        .iter()
+        .position(|p| p.text.trim() == "【표 1】")
+        .unwrap();
+    assert!(paragraphs[at + 1].has_objects, "그림 문단");
+    assert_eq!(paragraphs[at + 1].number.as_deref(), Some("0002"));
+    assert_eq!(paragraphs[at + 2].text, "표 다음 글이다.");
+    assert_eq!(paragraphs[at + 2].number.as_deref(), Some("0003"));
+    assert_eq!(session.document.images.len(), 3);
+}
