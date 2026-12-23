@@ -148,7 +148,8 @@ fn offer_recovery(app: &tauri::AppHandle) {
             }
             let state = app.state::<EditorState>();
             for entry in entries {
-                if state.has_document("main") {
+                // 묻는 사이 첫 창을 닫았을 수 있다 — 없는 창에 맡기면 아무 데도 열리지 않는다.
+                if state.has_document("main") || app.get_webview_window("main").is_none() {
                     let _ = editor::new_tab(&app, Some("main"), Some(entry.hlt));
                 } else {
                     state.set_pending("main", entry.hlt);
