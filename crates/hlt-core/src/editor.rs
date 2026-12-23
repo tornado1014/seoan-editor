@@ -2735,7 +2735,7 @@ impl EditorSession {
         let before = self.saved;
         let written = self.save_as(&staged).and_then(|()| {
             let expected = file_digest(&staged)?;
-            std::fs::rename(&staged, target).map_err(|_| editor_error("save_replace"))?;
+            crate::replace_file(&staged, target).map_err(|_| editor_error("save_replace"))?;
             self.check_saved(target, &expected)
         });
         if written.is_err() {

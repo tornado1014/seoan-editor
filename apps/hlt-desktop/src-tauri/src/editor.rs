@@ -2291,15 +2291,10 @@ pub async fn editor_export_docx(
     let Some(path) = pick_save_beside(&app, source.as_deref(), &name, "docx") else {
         return Ok(None);
     };
-    // 덮어쓰기는 저장 대화상자가 이미 물었다. 옆 임시 파일에 다 쓴 뒤 바꿔 끼워 실패해도 옛 파일이 남는다.
+    // 덮어쓰기는 저장 대화상자가 이미 물었다.
     let docx = with_session(&state, &window, |session| session.docx())?;
-    let temp = path.with_extension("docx.tmp");
-    std::fs::write(&temp, docx)
-        .and_then(|()| std::fs::rename(&temp, &path))
-        .map_err(|_| {
-            let _ = std::fs::remove_file(&temp);
-            CoreError::new(ErrorCode::IoError, "export_docx", false)
-        })?;
+    write_replacing(&path, &docx)
+        .map_err(|_| CoreError::new(ErrorCode::IoError, "export_docx", false))?;
     Ok(Some(path.display().to_string()))
 }
 
@@ -2675,10 +2670,12 @@ fn table_title(name: &str, base: Option<&str>, base_name: Option<&str>, word: bo
 fn write_replacing(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut temporary = path.as_os_str().to_owned();
     temporary.push(".tmp");
-    std::fs::write(&temporary, bytes)?;
-    std::fs::rename(&temporary, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&temporary);
-    })
+    let temporary = std::path::Path::new(&temporary);
+    std::fs::write(temporary, bytes)
+        .and_then(|()| hlt_core::replace_file(temporary, path))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(temporary);
+        })
 }
 
 /// 새 `.HLT` 굽기(코어는 있는 파일을 거절한다)를 덮어쓰기로 — 덮어쓰기는 저장 대화상자가 이미 물었다.
@@ -2690,7 +2687,7 @@ fn bake_replacing(
     let staged = path.with_extension("seoan-tmp.HLT");
     let _ = std::fs::remove_file(&staged);
     let baked = bake(&staged).and_then(|()| {
-        std::fs::rename(&staged, path)
+        hlt_core::replace_file(&staged, path)
             .map_err(|_| CoreError::new(ErrorCode::IoError, "replace", false))
     });
     if baked.is_err() {

@@ -204,8 +204,8 @@ pub use review_report::{
 };
 pub use save::{
     GeneratedHltSaveResult, SaveAsNewResult, StructuralParity, WriteOptions, repack_as_new,
-    save_generated_hlt_as_new, save_generated_hlt_with_profile_as_new, save_new_document_as_new,
-    save_new_opinion_as_new,
+    replace_file, save_generated_hlt_as_new, save_generated_hlt_with_profile_as_new,
+    save_new_document_as_new, save_new_opinion_as_new,
 };
 pub use schema::{PackageReport, SchemaReport, validate_kipo_package, validate_kipo_xml};
 pub use source_view::{SourceParagraph, paragraph_keys, source_keys, source_paragraphs};

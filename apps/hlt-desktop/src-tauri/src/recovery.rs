@@ -38,6 +38,12 @@ pub fn store(dir: &Path, key: &str, current: &Path, entry: &Entry) -> std::io::R
     let hlt = dir.join(format!("{key}.HLT"));
     let temporary = dir.join(format!("{key}.HLT.tmp"));
     std::fs::copy(current, &temporary)?;
+    // 복구본은 이 앱만 읽는다 — 저장한 파일과 달리 나만 읽게 둔다.
+    #[cfg(unix)]
+    let _ = std::fs::set_permissions(
+        &temporary,
+        std::os::unix::fs::PermissionsExt::from_mode(0o600),
+    );
     std::fs::rename(&temporary, &hlt)?;
     std::fs::write(dir.join(format!("{key}.json")), serde_json::to_vec(entry)?)
 }
@@ -188,6 +194,12 @@ mod tests {
         let current = root.join("v3.HLT");
         std::fs::write(&current, b"HLT").unwrap();
         store(&dir, "1-main", &current, &entry("지난 실행")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.join("1-main.HLT")).unwrap();
+            assert_eq!(mode.permissions().mode() & 0o777, 0o600);
+        }
         adopt(&dir, "1-main", "2-doc-4").unwrap();
         // 이 실행(2)에서는 묻지 않고, 이 실행이 또 비정상으로 끝나면 다음 실행(3)이 묻는다.
         assert!(leftovers(&dir, 2).is_empty());
