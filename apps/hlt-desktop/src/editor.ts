@@ -131,6 +131,7 @@ import {
   caretLines,
   caretPoint,
   carry,
+  unchangedEnds,
   changeEnd,
   hit,
   isCell,
@@ -156,6 +157,7 @@ import { type Release, RELEASES_URL, releaseNotesHtml } from './release-notes';
 import {
   changedPart,
   CP949_SUSPECT,
+  pastedText,
   escapeHtml,
   goTarget,
   ITEM_KINDS,
@@ -177,7 +179,7 @@ import {
   reviewCp949,
 } from './dialogs';
 import { askBasis, askCitations, askReview, askSubmit, reviewSummary, SUBMIT_GROUPS } from './review-dialogs';
-import { closeFoldable, openWindow } from './windows';
+import { closeBound, closeWindow, openWindow } from './windows';
 import { openImportNotes, openPaletteWindow, openSettingsWindow, openSnippetWindow, openTable, pickKeptVersion } from './tool-windows';
 
 const SCALE = 1.3;
@@ -693,14 +695,31 @@ export function mountEditor(root: HTMLElement): void {
   }
   /** 제출 전 점검 — 편집 준비가 끝나야 표 칸 글 · 글자 서식까지 보므로 그동안 기다린다고 알린다. */
   function submissionChecks() {
-    if (view?.preparing) say('편집 준비가 끝나는 대로 점검합니다…');
-    return editorSubmissionChecks();
+    return checking(editorSubmissionChecks);
+  }
+  /** 만들기 · 점검 단추를 거듭 눌러도 한 번만: 이 문서의 점검이 아직 안 끝났으면 `null`(다시 알리기만 한다). */
+  let checkingFor: number | null = null;
+  async function checking<T>(check: () => Promise<T>): Promise<T | null> {
+    say(view?.preparing ? '편집 준비가 끝나는 대로 점검합니다…' : '점검 중…');
+    const asked = documentSerial;
+    if (checkingFor === asked) return null;
+    checkingFor = asked;
+    try {
+      return await check();
+    } finally {
+      if (checkingFor === asked) {
+        checkingFor = null;
+        say('');
+      }
+    }
   }
   /** 점검 창을 보기만 하는 꼴로(제출파일을 만들지 않는다) · 그 항목에 표시. */
   async function openChecks(focusId: string | null) {
     if (root.querySelector('.submit-ask')) return;
     try {
+      const asked = documentSerial;
       const issues = await submissionChecks();
+      if (!issues || asked !== documentSerial) return;
       if (issues.length === 0) return say('점검 통과 — 걸리는 곳이 없습니다.');
       void submitReview(issues, { viewOnly: true, focusId });
     } catch (error) {
@@ -847,10 +866,14 @@ export function mountEditor(root: HTMLElement): void {
       if (!samePictures) forgetPictures();
     }
     const edited = view !== null && !newDocument && next.revision !== view.revision;
-    // 찾기 범위 「고른 곳」은 판마다 한 걸음씩 옮긴다 — 여러 판을 한 번에 건너 견주면 그사이 고친 곳이 모두 바뀐 구간이 된다.
-    if (findRange?.kind === 'span' && view && !newDocument && next !== view) {
+    // 문서 속 자리는 판마다 한 걸음씩 옮긴다 — 여러 판을 한 번에 건너 견주면 그사이 고친 곳이 모두 바뀐 구간이 된다.
+    if (view && !newDocument && next !== view) {
       const [before, after] = [view.paragraphs, next.paragraphs];
-      findRange = { kind: 'span', from: carry(before, after, findRange.from!), to: carry(before, after, findRange.to!) };
+      const ends = unchangedEnds(before, after);
+      const move = (at: Caret) => carry(before, after, at, ends);
+      steps.set(view, { to: next, move });
+      if (findRange?.kind === 'span') findRange = { kind: 'span', from: move(findRange.from!), to: move(findRange.to!) };
+      for (const places of followed) for (const [id, at] of places) places.set(id, move(at));
     }
     view = next;
     deskEmpty.hidden = true;
@@ -906,6 +929,10 @@ export function mountEditor(root: HTMLElement): void {
 
   /** 이 탭에 보인 문서의 차례 — 창에서 답을 기다리는 동안 문서가 바뀌었는지 본다. */
   let documentSerial = 0;
+  /** 판마다 자리를 다음 판으로 옮기는 걸음(`track` 이 잇는다). */
+  const steps = new WeakMap<EditorViewDto, { to: EditorViewDto; move: (at: Caret) => Caret }>();
+  /** 오래 떠 있는 창(점검)이 가리키는 문단들 — 창을 띄운 때의 id → 지금 자리. */
+  const followed = new Set<Map<string, Caret>>();
   /** 불러오기에서 상태 줄로만 알린 것(머리말 · 꼬리말) — 「편집 준비」 알림이 지우지 않게 함께 적는다. */
   let importLine = '';
   /** 앞 문서에 매인 것(그림 · 커서 · 고른 곳 · 찾기 결과)을 비운다 — 새 문서의 같은 id 문단에 남지 않게. */
@@ -927,7 +954,7 @@ export function mountEditor(root: HTMLElement): void {
     }
     importLine = '';
     documentSerial += 1;
-    closeFoldable();
+    closeBound();
   }
 
   /** 이 탭에 다른 문서를 처음부터 보인다(열기 · 불러오기 · 새로 만들기 · 이전 판이 다 이 길로 온다). */
@@ -1289,6 +1316,8 @@ export function mountEditor(root: HTMLElement): void {
   // 고침은 줄을 세워 차례로 보낸다 — 처리 중에 누른 단추도 버리지 않는다(앞 고침이 끝나면 이어서).
   let queue: Promise<boolean> = Promise.resolve(true);
   let waiting = 0;
+  /** 안 된 고침 수 — `settle` 이 기다리는 사이 늘었으면 화면에서 빠진 글이 있다. */
+  let failures = 0;
   let picturesMoved = false;
   const busy = () => {
     root.classList.toggle('busy', waiting > 0);
@@ -1316,6 +1345,7 @@ export function mountEditor(root: HTMLElement): void {
         } else if (waiting <= 1) say('');
         return true;
       } catch (error) {
+        failures += 1;
         fail(`${label}`, error);
         return false;
       } finally {
@@ -1341,7 +1371,10 @@ export function mountEditor(root: HTMLElement): void {
         if (view !== shown) return; // 묻는 사이 다른 판 · 다른 문서가 그려졌다
         if (!latest.preparing) {
           // 그사이 친 글은 아직 화면에만 있다 — 받은 보기로 덮으면 사라진다(그 글을 보내면 새 보기가 온다).
-          if (edits === typed && !dirtyId && waiting === 0) view = { ...latest };
+          if (edits === typed && !dirtyId && waiting === 0) {
+            view = { ...latest };
+            if (shown) steps.set(shown, { to: view, move: (at) => at });
+          }
           say(`${latest.title} · ${latest.page_count}쪽 · 편집 준비 끝${importLine && ` · ${importLine}`}`);
           syncLive(true); // 준비 전 점검은 표 칸 글 · 글자 서식을 못 봤다
         } else watchPreparing(latest);
@@ -1544,6 +1577,8 @@ export function mountEditor(root: HTMLElement): void {
   /** 그림이 없는 문단 · 칸인가(그 글을 고쳐도 문서의 그림 차례가 그대로다). */
   const textOnly = (id: string) => (isCell(id) ? !(view?.cells?.[id] ?? '_').includes('_') : !paragraphOf(id)?.has_objects);
 
+  /** 줄만 서고 아직 보내지 않은 글(차례대로). */
+  const unsent: { id: string; text: string }[] = [];
   /** 쪽 위에서 친 글을 문단 고침으로 보낸다(다시 굽기). 고칠 것이 없으면 앞 고침이 끝나기만 기다린다. 바탕이 거절했으면 거짓. */
   function commit(): Promise<boolean> {
     window.clearTimeout(commitTimer);
@@ -1553,9 +1588,12 @@ export function mountEditor(root: HTMLElement): void {
     dirtyId = null;
     const sent = edits;
     const samePictures = textOnly(id);
+    const queued = { id, text };
+    unsent.push(queued);
     return run(
       '고치기',
       async () => {
+        unsent.splice(unsent.indexOf(queued), 1);
         try {
           return await (isCell(id) ? editorReplaceCellText(id, text) : editorReplaceText(id, text));
         } catch (error) {
@@ -1564,6 +1602,12 @@ export function mountEditor(root: HTMLElement): void {
           const other = dirtyId && dirtyId !== id ? { id: dirtyId, chars: charsOf(dirtyId) } : null;
           dirtyId = null;
           layout(latest, true);
+          // 줄 서 있는 다른 고침의 글은 곧 간다 — 되돌린 화면에 도로 얹지 않으면 이어 친 글이 그 글 없이 덮는다.
+          for (const later of unsent) {
+            const paragraph = paragraphOf(later.id);
+            if (isCell(later.id)) cellTexts.set(later.id, later.text);
+            else if (paragraph) paragraph.text = later.text;
+          }
           if (other) {
             setText(other.id, other.chars);
             schedule();
@@ -1584,35 +1628,54 @@ export function mountEditor(root: HTMLElement): void {
 
   /**
    * 친 글을 남김없이 보낸다(저장 · 닫기 · 내보내기 앞): 조합 중인 글자를 끝내고, 모아 둔 키와 글자 확인까지 끝나기를 기다린다.
-   * 거절된 글이 있으면 거짓 — 화면에서 빠진 글이 있으니 제출파일을 그대로 만들면 안 된다.
+   * 그사이 거절된 고침이 하나라도 있으면 거짓 — 화면에서 빠진 글이 있으니 제출파일을 그대로 만들면 안 된다.
    */
   async function settle(): Promise<boolean> {
+    const before = failures;
     if (composing) {
       const ended = new Promise((done) => input.addEventListener('compositionend', done, { once: true }));
       input.blur();
       await Promise.race([ended, new Promise((done) => window.setTimeout(done, 200))]);
       focusDocument();
     }
-    let sent = await commit();
+    await commit();
     while (holding > 0 || dirtyId || waiting > 0) {
       await new Promise((done) => window.setTimeout(done, 20));
-      sent = (await commit()) && sent;
+      await commit();
     }
-    return sent;
+    return failures === before;
   }
 
   /** 지금 화면에서 집은 자리를 나중 판에서 찾아 주는 함수 — 문단 id 는 차례라, 그사이 앞에서 문단이 늘거나 줄면 옆 문단을 가리킨다. */
   function track(): (at: Caret) => Caret {
     const from = view;
-    return (at) => (from && view && from !== view ? carry(from.paragraphs, view.paragraphs, at) : at);
+    return (at) => {
+      for (let here = from; here && view && here !== view; ) {
+        const step = steps.get(here);
+        if (!step) return carry(here.paragraphs, view.paragraphs, at);
+        at = step.move(at);
+        here = step.to;
+      }
+      return at;
+    };
   }
 
-  /** 문단 차례가 바뀌는 고침(나누기 · 붙이기)과 서식: 친 글을 먼저 보내고, 끝날 때까지 키를 모았다가 이어 처리한다. */
-  async function structural(label: string, action: () => Promise<{ next: EditorViewDto; caret: Caret | null }>) {
+  /**
+   * 문단 차례가 바뀌는 고침(나누기 · 붙이기)과 서식: 친 글을 먼저 보내고, 끝날 때까지 키를 모았다가 이어 처리한다(되었으면 참).
+   * 앞서 친 글이 거절되면 문단 글이 되돌아가 자리가 어긋나니 하지 않는다(까닭은 보였다) — `again` 이 있으면 되돌린 커서에서
+   * 다시 한다(엔터가 빠지면 뒤에 친 글이 앞 문단에 붙는다).
+   */
+  async function structural(
+    label: string,
+    action: () => Promise<{ next: EditorViewDto; caret: Caret | null }>,
+    again?: () => void,
+  ): Promise<boolean> {
     holding += 1;
     try {
-      // 앞서 친 글이 거절되면 문단 글이 되돌아가 자리가 어긋난다 — 이어 하지 않는다(까닭은 보였다).
-      if (!(await commit())) return;
+      if (!(await commit())) {
+        if (again) backlog.unshift(again);
+        return false;
+      }
       const here = track();
       let after: Caret | null = null;
       const done = await run(label, async () => {
@@ -1626,6 +1689,7 @@ export function mountEditor(root: HTMLElement): void {
       }
       reveal = true;
       paint();
+      return done;
     } finally {
       holding -= 1;
       flush();
@@ -1747,12 +1811,13 @@ export function mountEditor(root: HTMLElement): void {
       chars.splice(caret.offset, 0, ...added);
       const pieces = chars.join('').split('\n');
       const tail = Array.from(text.split('\n').at(-1)!).length;
-      void structural('문단 나누기', async () => {
+      const split = async () => {
         const next = await editorReplaceText(id, chars.join(''));
         const index = next.paragraphs.findIndex((item) => item.id === id) + pieces.length - 1;
         const target = next.paragraphs[index];
         return { next, caret: target ? { paragraph: target.id, offset: tail } : null };
-      });
+      };
+      void structural('문단 나누기', split, () => insertText(text));
       return;
     }
     chars.splice(caret.offset, 0, ...added);
@@ -1766,8 +1831,9 @@ export function mountEditor(root: HTMLElement): void {
     schedule();
   }
 
+  type PastedRun = [string, CharacterFormatDto[]];
   /** 서식째 붙여넣기(워드 · 서안 복사): 고른 것을 지우고 커서 자리에 런들을 넣는다(다시 굽기 한 번 · 되돌리기 한 번). */
-  function pasteFormatted(runs: [string, CharacterFormatDto[]][]) {
+  function pasteFormatted(runs: PastedRun[]) {
     if (!caret || !canEdit()) return;
     if (span() && !range()) {
       deleteSelection();
@@ -1780,11 +1846,12 @@ export function mountEditor(root: HTMLElement): void {
     const { paragraph: id, offset } = caret;
     const lines = runs.map(([value]) => value).join('').split('\n');
     const tail = Array.from(lines.at(-1)!).length;
-    void structural('붙여넣기', async () => {
+    const paste = async () => {
       const next = await editorPasteFormatted(id, offset, runs);
       const target = next.paragraphs[next.paragraphs.findIndex((item) => item.id === id) + lines.length - 1];
       return { next, caret: target ? { paragraph: target.id, offset: lines.length > 1 ? tail : offset + tail } : null };
-    });
+    };
+    void structural('붙여넣기', paste, () => pasteFormatted(runs));
   }
 
   /** 강제 쪽나눔: 고른 것을 지우고 커서 자리에서 나눈다 — 뒤 조각이 새 쪽 첫머리(다시 굽기 한 번 · 되돌리기 한 번). */
@@ -2064,9 +2131,11 @@ export function mountEditor(root: HTMLElement): void {
       return;
     }
     // 복사 · 잘라내기: 숨은 입력칸에는 고른 글이 없어 WebKit 이 copy/cut 이벤트를 보내지 않는다 — 키를 직접 받는다.
-    if (meta && ['c', 'x'].includes(event.key.toLowerCase()) && span()) {
+    // 앞 고침이 끝나기를 기다리는 동안 새로 고른 곳은 아직 `span` 에 없다 — 차례가 오면 그때 고른 것을 집는다.
+    if (meta && ['c', 'x'].includes(event.key.toLowerCase()) && (holding > 0 || span())) {
       event.preventDefault();
-      clip(event.key.toLowerCase() === 'x');
+      const cut = event.key.toLowerCase() === 'x';
+      act(() => clip(cut));
       return;
     }
     if (meta && event.key.toLowerCase() === 'z') {
@@ -2340,11 +2409,12 @@ export function mountEditor(root: HTMLElement): void {
   async function standardizeFormat(): Promise<number | null> {
     if (!canEdit()) return null;
     let changed = 0;
-    await structural('표준서식으로 고침', async () => {
+    const done = await structural('표준서식으로 고침', async () => {
       const result = await editorStandardizeFormat();
       changed = result.changed;
       return { next: result.view, caret };
     });
+    if (!done) return null;
     say(changed ? `${changed}문단을 표준서식으로 고쳤습니다.` : '이미 표준서식입니다(줄 간격 280% · 12pt).');
     return changed;
   }
@@ -2410,32 +2480,41 @@ export function mountEditor(root: HTMLElement): void {
   }
 
   /** 보정서 앞 청구항 인용 점검(「그래도 만들기」면 참). */
-  const reviewCitations = (issues: CitationIssueDto[]) =>
-    askCitations(root, issues, {
+  function reviewCitations(issues: CitationIssueDto[]) {
+    closeWindow('citation-ask');
+    return askCitations(root, issues, {
       go: (claim) => {
         const target = view?.paragraphs.find((paragraph) => paragraph.text.trim() === `【청구항 ${claim}】`);
         if (target) place({ paragraph: target.id, offset: 0 }, false);
       },
       closed: focusDocument,
     });
+  }
 
   /** 제출 전 점검 창(「그래도 만들기」면 참) — `options.viewOnly` 는 보기만. */
-  const submitReview = (issues: SubmitIssueDto[], options?: { viewOnly?: boolean; focusId?: string | null }) =>
-    askSubmit(
+  function submitReview(issues: SubmitIssueDto[], options?: { viewOnly?: boolean; focusId?: string | null }) {
+    closeWindow('submit-ask'); // 앞서 접어 둔 점검 창은 옛 목록이다
+    // 창을 접고 고치는 동안 문단이 늘거나 줄면 점검 때의 id 는 옆 문단이다 — 판마다 옮겨 둔 자리로 간다.
+    const places = new Map(issues.flatMap(({ paragraph_id: id }) => (id ? [[id, { paragraph: id, offset: 0 }]] : [])));
+    followed.add(places);
+    return askSubmit(
       root,
       issues,
       {
-        go: jumpTo,
+        go: (id) => jumpTo(places.get(id)!.paragraph),
         fixFormat: standardizeFormat,
         fixSpaces: async () => {
-          if (!canEdit()) return null;
-          await exclusive('공백 두 칸 고치기', editorFixDoubleSpaces);
+          if (!canEdit() || !(await exclusive('공백 두 칸 고치기', editorFixDoubleSpaces))) return null;
           return editorSubmissionChecks().catch(() => issues);
         },
-        closed: focusDocument,
+        closed: () => {
+          followed.delete(places);
+          focusDocument();
+        },
       },
       options,
     );
+  }
 
   /** 그림 크기를 mm 로 넣기(비율 고정) → 그 배율로 다시 굽는다. */
   async function pictureSize(picture: HTMLImageElement) {
@@ -2516,8 +2595,8 @@ export function mountEditor(root: HTMLElement): void {
     const button = (action: string) => () => q<HTMLButtonElement>(`[data-action="${action}"]`).click();
     const menu = await Menu.new({
       items: [
-        { text: '잘라내기', accelerator: 'CmdOrCtrl+X', enabled: has && editable, action: () => clip(true) },
-        { text: '복사', accelerator: 'CmdOrCtrl+C', enabled: has, action: () => clip(false) },
+        { text: '잘라내기', accelerator: 'CmdOrCtrl+X', enabled: has && editable, action: () => act(() => clip(true)) },
+        { text: '복사', accelerator: 'CmdOrCtrl+C', enabled: has, action: () => act(() => clip(false)) },
         // 붙여넣기는 macOS 기본 항목 — 웹뷰에 paste 를 보내 숨은 입력 칸의 paste 처리로 들어온다(클립보드 읽기 권한이 필요 없다).
         { item: 'Paste', text: '붙여넣기' },
         { text: '모두 선택', accelerator: 'CmdOrCtrl+A', action: selectAll },
@@ -2575,7 +2654,7 @@ export function mountEditor(root: HTMLElement): void {
 
   input.addEventListener('paste', (event) => {
     event.preventDefault();
-    const text = event.clipboardData?.getData('text/plain').replace(/\r\n?/g, '\n') ?? '';
+    const text = pastedText(event.clipboardData?.getData('text/plain') ?? '');
     // 글 없이 그림만 든 클립보드(캡처 · 그림 복사) → 흑백 그림으로(통특기 「붙이기」와 같다).
     const picture = [...(event.clipboardData?.files ?? [])].find((file) => file.type.startsWith('image/'));
     if (!text && picture) {
@@ -2583,7 +2662,10 @@ export function mountEditor(root: HTMLElement): void {
       return;
     }
     // 서식이 있는 HTML(워드 · 서안 복사)이면 서식째 · 아니면(표 칸 포함) 글만.
-    const runs = caret && !isCell(caret.paragraph) ? htmlRuns(event.clipboardData?.getData('text/html') ?? '') : null;
+    const runs =
+      caret && !isCell(caret.paragraph)
+        ? htmlRuns(event.clipboardData?.getData('text/html') ?? '')?.map(([value, formats]): PastedRun => [pastedText(value), formats])
+        : null;
     if (runs) {
       const plain = runs.map(([value]) => value).join('');
       return act(() => insertReviewed(plain, (fix) => pasteFormatted(runs.map(([value, formats]) => [fix(value), formats]))));
@@ -3699,6 +3781,7 @@ export function mountEditor(root: HTMLElement): void {
         let notice = '';
         try {
           const all = await submissionChecks();
+          if (!all) break;
           // 대표도가 없는 출원도 있다 — 막지 않고 다 만든 뒤 알림만.
           notice = all.some((issue) => issue.kind === 'representative_missing') ? ' · 알림: 【대표도】가 없습니다(없는 출원이면 괜찮습니다)' : '';
           const issues = all.filter((issue) => issue.kind !== 'representative_missing');
@@ -3713,7 +3796,7 @@ export function mountEditor(root: HTMLElement): void {
           break;
         }
         // 점검 창이 떠 있는 동안 친 글(누르며 끝난 한글 조합 포함)도 담는다 · 거절된 글이 있으면 만들지 않는다.
-        if (!(await settle())) break;
+        if (!(await settle()) || asked !== documentSerial) break;
         say('제출파일 만드는 중…');
         try {
           const path = await editorExportFin();
@@ -3767,14 +3850,14 @@ export function mountEditor(root: HTMLElement): void {
         const asked = documentSerial;
         // 통특기와 같게: 최종본에서만 · 고친 것이 없으면 「변경된 내용이 없습니다.」 · 끝나면 읽기 전용 보정서.
         try {
-          const issues = await editorClaimIssues();
-          if (asked !== documentSerial) break;
+          const issues = await checking(editorClaimIssues);
+          if (!issues || asked !== documentSerial) break;
           if (issues.length > 0 && !(await reviewCitations(issues))) {
             if (asked !== documentSerial) break;
             say('보정서 만들기를 멈췄습니다 — 청구항 인용을 고친 뒤 다시 누르세요.');
             break;
           }
-          if (!(await settle())) break;
+          if (!(await settle()) || asked !== documentSerial) break;
           say('보정서 만드는 중…');
           const done = await editorExportAmendment();
           if (done) {

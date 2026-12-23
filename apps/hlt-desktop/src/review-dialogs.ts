@@ -11,7 +11,7 @@ import type {
 } from './contracts';
 import { osKeys } from './keys';
 import { basisDraft, escapeHtml } from './text';
-import { ask, foldable, openWindow } from './windows';
+import { ask, bindToDocument, foldable, openWindow } from './windows';
 
 /** 제출 전 점검 종류 → 묶음 이름(점검 창 · 일괄 점검 표의 열). */
 export const SUBMIT_GROUPS: [SubmitIssueDto['kind'], string][] = [
@@ -400,6 +400,7 @@ export function askCitations(
     submit: () => true,
     closed: on.closed,
     wire: (box) => {
+      bindToDocument(box);
       for (const button of box.querySelectorAll<HTMLButtonElement>('.citation-go')) {
         button.addEventListener('click', () => on.go(issues[Number(button.dataset.index)].claim));
       }

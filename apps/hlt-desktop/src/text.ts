@@ -16,6 +16,14 @@ export function toCsv(rows: string[][]): string {
   return rows.map((row) => row.map((cell) => `"${cell.replace(/"/g, '""')}"`).join(',')).join('\r\n');
 }
 
+/** 붙여넣을 글: 줄 끝을 `\n` 하나로(워드의 줄 바꿈 · PDF 의 쪽 나눔 글자 포함) · HLT 가 못 담는 제어 글자는 뺀다. */
+export function pastedText(text: string): string {
+  return text
+    .replace(/\r\n?/g, '\n')
+    .replace(/\n?[\v\f]\n?/g, '\n')
+    .replace(/[\x00-\x08\x0e-\x1f\x7f]/g, '');
+}
+
 /** CP949 에 없을 수도 있는 글자(ASCII · 한글 음절 · 호환 자모 밖) — 있을 때만 바탕에 물어본다. */
 export const CP949_SUSPECT = /[^\x00-\x7F\uAC00-\uD7A3\u3131-\u318E]/;
 

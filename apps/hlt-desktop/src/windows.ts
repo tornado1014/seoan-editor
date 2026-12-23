@@ -32,6 +32,11 @@ function mount(root: HTMLElement, element: HTMLElement, close: () => void): () =
   };
 }
 
+/** 떠 있는 창을 이름으로 닫는다(취소한 셈 · 접어 둔 것도). */
+export function closeWindow(className: string) {
+  layers.find(({ element }) => element.isConnected && element.classList.contains(className))?.close();
+}
+
 /**
  * 화면을 덮는 창. `.batch-close` 단추 · Esc · 돌려주는 `close` 가 창을 닫고 `closed` 를 한 번 부른다.
  * 같은 이름의 창이 떠 있으면 먼저 닫는다.
@@ -42,7 +47,7 @@ export function openWindow(
   html: string,
   closed?: () => void,
 ): { shade: HTMLDivElement; close: () => void } {
-  layers.find(({ element }) => element.isConnected && element.classList.contains(className))?.close();
+  closeWindow(className);
   const shade = document.createElement('div');
   shade.className = `basis-shade ${className}`;
   shade.innerHTML = html;
@@ -103,17 +108,18 @@ export function hint(box: HTMLElement, text: string) {
   box.querySelector('.item-hint')!.textContent = text;
 }
 
-/** 접을 수 있는 창 = 문서를 보며 답하는 창(점검 · 보정안 · 보정 근거 · 옮기지 못한 것) — 그 문서에 매인다. */
-const folding = new WeakSet<HTMLElement>();
+/** 그 문서에 매인 창 = 문서를 보며 답하는 창(점검 · 청구항 인용 · 보정안 · 보정 근거 · 옮기지 못한 것). */
+const bound = new WeakSet<HTMLElement>();
+export const bindToDocument = (element: HTMLElement) => void bound.add(element);
 
-/** 접을 수 있는 창을 접은 것까지 모두 닫는다(취소한 셈). 다른 문서를 보이기 앞에 부른다 — 남겨 두면 앞 문서의 답을 새 문서에 건다. */
-export function closeFoldable() {
-  for (const layer of [...layers]) if (folding.has(layer.element)) layer.close();
+/** 문서에 매인 창을 접은 것까지 모두 닫는다(취소한 셈). 다른 문서를 보이기 앞에 부른다 — 남겨 두면 앞 문서의 답을 새 문서에 건다. */
+export function closeBound() {
+  for (const layer of [...layers]) if (bound.has(layer.element)) layer.close();
 }
 
 /** 창을 접고 「다시 열기」 띠를 단다 — 띠를 누르면 고른 것 · 고쳐 쓴 글 그대로 다시 보인다. `drop` = 띠를 치운다. */
 export function foldable(root: HTMLElement, element: HTMLElement, label: string): { fold: () => void; drop: () => void } {
-  folding.add(element);
+  bindToDocument(element);
   const strip = document.createElement('button');
   strip.type = 'button';
   strip.className = 'review-reopen';

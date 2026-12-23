@@ -219,7 +219,7 @@ export function previewDelete(
 type Paragraph = { id: string; text: string };
 
 /** 두 판에서 앞 `head` 개 · 뒤 `tail` 개 문단은 글이 같다 — 그 사이가 바뀐 곳이다. */
-function unchangedEnds(before: Paragraph[], after: Paragraph[]): { head: number; tail: number } {
+export function unchangedEnds(before: Paragraph[], after: Paragraph[]): { head: number; tail: number } {
   const most = Math.min(before.length, after.length);
   let head = 0;
   while (head < most && before[head].text === after[head].text) head += 1;
@@ -230,11 +230,12 @@ function unchangedEnds(before: Paragraph[], after: Paragraph[]): { head: number;
 
 const lengthOf = (paragraph: Paragraph) => Array.from(paragraph.text).length;
 
-/** 앞 판의 자리를 뒤 판에서(문단 id 는 차례라, 문단이 늘거나 줄면 같은 id 가 옆 문단이 된다). 바뀐 곳 안이면 같은 글, 없으면 가까운 문단. */
-export function carry(before: Paragraph[], after: Paragraph[], at: Caret): Caret {
+/** 앞 판의 자리를 바로 뒤 판에서(문단 id 는 차례라, 문단이 늘거나 줄면 같은 id 가 옆 문단이 된다). 바뀐 곳 안이면 같은 글, 없으면
+ *  가까운 문단. 여러 판을 건너면 판마다 불러 잇는다 — 늘고 준 것이 섞이면 수가 같아도 사이 문단은 밀려 있다. */
+export function carry(before: Paragraph[], after: Paragraph[], at: Caret, ends = unchangedEnds(before, after)): Caret {
   const index = before.findIndex((paragraph) => paragraph.id === at.paragraph);
   if (index < 0 || after.length === 0) return at; // 표 칸
-  const { head, tail } = unchangedEnds(before, after);
+  const { head, tail } = ends;
   let to: Paragraph;
   if (index < head || before.length === after.length) to = after[index];
   else if (index >= before.length - tail) to = after[index + after.length - before.length];
