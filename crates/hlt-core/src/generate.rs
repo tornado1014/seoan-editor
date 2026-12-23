@@ -488,22 +488,24 @@ fn amendment_wipo_ids(document: &HmlDocument, body: &crate::HltBodyPlan) -> Vec<
         "+" => Some(u32::MAX),
         number => number.parse().ok(),
     };
-    let carries = |text: &str| {
-        ["【표 ", "【수학식 ", "【화학식 "]
-            .iter()
-            .any(|head| text.starts_with(head))
+    // 바로 이어진 표는 앞 표 문단이 뒤 표의 표제(【표 2】)를 꼬리로 든다 — 표제 문단이 아니다.
+    let carries = |paragraph: &crate::HmlParagraph| {
+        let text = paragraph.text.trim_matches('\u{c}').trim();
+        paragraph.table_id.is_none()
+            && ["【표 ", "【수학식 ", "【화학식 "]
+                .iter()
+                .any(|head| text.starts_with(head))
     };
     let mut numbers: BTreeMap<&str, Option<u32>> = BTreeMap::new();
     let paragraphs = &document.paragraphs;
     let mut moved: Option<usize> = None;
     for (index, paragraph) in paragraphs.iter().enumerate() {
-        let text = paragraph.text.trim_matches('\u{c}').trim();
-        let number = if carries(text) && paragraph.number.is_none() {
+        let number = if carries(paragraph) && paragraph.number.is_none() {
             // 제 아래(이어진 표 · 식 표제는 건너뛴 첫 문단)의 번호만 옮긴다 — 보정하면서 새로 넣은 표제가 뒤 절 문단의
             // 번호를 가져가면 그 문단이 번호를 잃는다.
             let next = paragraphs[index + 1..]
                 .iter()
-                .position(|next| !carries(next.text.trim_matches('\u{c}').trim()))
+                .position(|next| !carries(next))
                 .map(|offset| index + 1 + offset)
                 .filter(|next| paragraphs[*next].number.is_some());
             moved = next;

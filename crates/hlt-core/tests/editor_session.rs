@@ -2436,6 +2436,37 @@ fn blank_lines_of_a_final_keep_their_place() {
     );
 }
 
+/// 제목 없는 표 둘이 바로 이어진 최종본: 앞 표 문단은 뒤 표의 표제(【표 2】)를 꼬리로 들지만 표제가 아니라 제 번호의 표다 —
+/// 건너뛰면 【표 1】 이 뒤 표의 번호를 가져가 보정서를 만들 수 없다.
+#[test]
+fn adjacent_tables_keep_their_own_numbers() {
+    let temp = tempfile::tempdir().unwrap();
+    let table = |number: u32| {
+        format!(
+            concat!(
+                "<p num=\"{:04}\"><tables num=\"{}\"><table><tgroup cols=\"1\">",
+                "<colspec colnum=\"1\" align=\"justify\" colname=\"col1\" colwidth=\"5000\"/>",
+                "<tbody><row><entry align=\"justify\" colname=\"col1\">값</entry></row></tbody>",
+                "</tgroup></table></tables></p>\n"
+            ),
+            number + 1,
+            number
+        )
+    };
+    let fin = final_with(
+        temp.path(),
+        &format!(
+            "<description-of-embodiments>{}{}<p num=\"0004\">표 다음 글이다.</p></description-of-embodiments>",
+            table(1),
+            table(2)
+        ),
+    );
+    let mut session = EditorSession::open(&fin).unwrap();
+    replace_starting(&mut session, "몸체를", "몸체와 바닥을 포함하는 장치.");
+    let export = amend_final(&fin, &mut session).unwrap();
+    assert_eq!(amended_items(&export), ["청구항 1 정정"]);
+}
+
 /// 최종본이 번호를 매긴 【실시예 1】 은 표제가 아니라 그 번호의 글이다 — 표제로 읽으면 고치지 않아도 보정서가 지운다.
 #[test]
 fn a_numbered_bracket_paragraph_is_text() {
