@@ -138,3 +138,16 @@ export function basisDraft(basis: ClaimBasisDto[]): string {
   lines.push('따라서 본 보정은 신규사항 추가에 해당하지 않습니다.');
   return lines.join('\n');
 }
+
+/** 앞뒤가 같은 글에서 바뀐 곳만 앞뒤 조금(번호 다시 매기기 미리 보기). */
+export function changedPart(before: string, after: string): [string, string] {
+  const a = Array.from(before);
+  const b = Array.from(after);
+  let head = 0;
+  while (head < a.length && head < b.length && a[head] === b[head]) head += 1;
+  let tail = 0;
+  while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail += 1;
+  const from = Math.max(0, head - 8);
+  const cut = (chars: string[]) => `${from > 0 ? '…' : ''}${chars.slice(from, chars.length - tail + 8).join('')}${tail > 8 ? '…' : ''}`;
+  return [cut(a), cut(b)];
+}

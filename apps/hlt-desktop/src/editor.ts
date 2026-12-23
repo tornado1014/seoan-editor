@@ -34,7 +34,6 @@ import {
   editorExportComparisonTable,
   editorFinAmendments,
   editorSetFinAmendments,
-  type AmendmentStateDto,
   editorReadReview,
   editorAmendmentBasis,
   editorAmendmentMarks,
@@ -84,11 +83,8 @@ import {
   editorImport,
   editorImportFinish,
   editorCp949Scan,
-  type Cp949FindingDto,
   editorNewOpinion,
   editorNewSpecification,
-  type SpecKindDto,
-  type SpecOptionsDto,
   editorNewTab,
   editorInsertItem,
   editorInsertStandardHeading,
@@ -121,12 +117,9 @@ import {
   type SubmitIssueDto,
   type SourceDto,
   type AlignmentDto,
-  type ClaimBasisDto,
   type ParagraphMarkDto,
   type DescriptionNoteDto,
-  type ProposedClaimDto,
   type ReviewOutcomeDto,
-  type ReviewReportDto,
 } from './contracts';
 import { documentStats, htmlRuns, landingOf, nestClaims, outlineTree, repeatedSentences, renderPage, sectionOf } from './editor-view';
 import type { OutlineNode } from './editor-view';
@@ -155,44 +148,32 @@ import { describe } from './describe-error';
 import { icon, BOOK_ICON } from './icons';
 import { type Release, RELEASES_URL, releaseNotesHtml } from './release-notes';
 import {
-  basisDraft,
+  changedPart,
   CP949_SUSPECT,
   escapeHtml,
   goTarget,
   ITEM_KINDS,
-  parseNumbers,
   shortenPaths,
   STANDARD_HEADINGS,
   standardName,
   toCsv,
 } from './text';
+import {
+  askAmendmentStates,
+  askFigureRange,
+  askGo,
+  askNumber,
+  askPictureScale,
+  askRemoval,
+  askSpecification,
+  askStandardHeading,
+  askTableSize,
+  reviewCp949,
+} from './dialogs';
+import { askBasis, askCitations, askReview, askSubmit, reviewSummary, SUBMIT_GROUPS } from './review-dialogs';
+import { openWindow } from './windows';
 
 const SCALE = 1.3;
-/** 제출 전 점검 종류 → 묶음 이름(점검 창 · 일괄 점검 표의 열). */
-const SUBMIT_GROUPS: [SubmitIssueDto['kind'], string][] = [
-  ['unnumbered', '빈 식별번호'],
-  ['figure_missing', '도면이 없는 「도 N」'],
-  ['figure_unmentioned', '본문이 말하지 않는 도면'],
-  ['sign_unused', '본문에 안 나오는 부호'],
-  ['sign_names', '같은 부호 · 다른 이름(괄호 안 = 쓰인 수)'],
-  ['sign_shared', '같은 이름 · 다른 부호(한두 번만 다른 부호)'],
-  ['citation', '청구항 인용'],
-  ['claim_ending', '마침표로 끝나지 않는 청구항'],
-  ['duplicate_heading', '두 번 나온 청구항 · 도면 번호'],
-  ['empty_heading', '본문이 없는 표제'],
-  ['representative', '대표도'],
-  ['abstract_long', '요약 길이(권장 400자)'],
-  ['spacing', '띄어쓰기(공백 두 칸 · 문장부호 앞 · 문단 끝 · 전각 공백)'],
-  ['sequence_file', '서열목록 파일'],
-  ['title_format', '발명의 명칭 꼴(한글{English})'],
-  ['structure', '식별항목(짝 · 자리 · 번호 · 순서 · 필수)'],
-  ['heading_style', '식별항목 · 명칭에 글자 속성'],
-  ['image', '도면 · 대표도 그림'],
-  ['claim_body', '청구항 번호 · 내용'],
-  ['table', '표'],
-  ['format', '표준서식과 다른 줄 간격 · 글자 크기(280% · 12pt)'],
-];
-
 /** 단축키 모음(도움말). */
 const SHORTCUTS: [string, string][] = [
   ['⌘O', '열기'],
@@ -651,7 +632,7 @@ export function mountEditor(root: HTMLElement): void {
     try {
       const issues = await editorSubmissionChecks();
       if (issues.length === 0) return say('점검 통과 — 걸리는 곳이 없습니다.');
-      void askSubmit(issues, true, focusId);
+      void submitReview(issues, { viewOnly: true, focusId });
     } catch (error) {
       fail('점검', error);
     }
@@ -1211,6 +1192,8 @@ export function mountEditor(root: HTMLElement): void {
   // 문단을 다시 굽어 통특기 줄나눔으로 바로잡는다. 문단 나누기 · 붙이기 · 서식은 다시 굽기를 기다리고,
   // 그동안 누른 키는 버리지 않고 뒤에 이어 처리한다.
   const input = q<HTMLTextAreaElement>('.caret-input');
+  /** 키를 다시 문서로 — 창 · 메뉴 · 찾기 막대를 닫은 뒤. */
+  const focusDocument = () => input.focus({ preventScroll: true });
   let caret: Caret | null = null;
   /** 고른 구간의 다른 끝(같은 문단). 커서와 같으면 고른 것이 없다. */
   let anchor: Caret | null = null;
@@ -1274,7 +1257,7 @@ export function mountEditor(root: HTMLElement): void {
   function goAndFocus(id: string, offset = 0) {
     const land = landingOf(view?.paragraphs ?? [], id, offset);
     jumpTo(land.paragraph, land.offset);
-    input.focus({ preventScroll: true });
+    focusDocument();
   }
   /**
    * 옆 창 마디 · 문단을 누르는 mousedown: 기본 동작(포커스를 입력 칸 밖으로)을 막는다. 막지 않으면 눌러 가기마다 입력 칸이
@@ -1488,7 +1471,7 @@ export function mountEditor(root: HTMLElement): void {
       try {
         const findings = await editorCp949Scan(text);
         if (findings.length > 0) {
-          const choices = await reviewCp949(findings, '입력한 글');
+          const choices = await reviewCp949(root, findings, '입력한 글');
           fix = choices && ((value) => Array.from(value, (ch) => choices[ch] ?? ch).join(''));
         }
       } catch (error) {
@@ -1496,7 +1479,7 @@ export function mountEditor(root: HTMLElement): void {
         fix = null;
       } finally {
         holding -= 1;
-        input.focus({ preventScroll: true });
+        focusDocument();
         if (fix) insert(fix);
         while (holding === 0 && backlog.length > 0) backlog.shift()!();
       }
@@ -1693,7 +1676,7 @@ export function mountEditor(root: HTMLElement): void {
     event.preventDefault();
     const shift = event.shiftKey;
     act(() => (isCell(next.paragraph) && !cellTexts.has(next.paragraph) ? void enterCell(next, shift) : place(next, shift)));
-    input.focus({ preventScroll: true });
+    focusDocument();
     dragging = true;
   });
   window.addEventListener('mousemove', (event) => {
@@ -1901,7 +1884,7 @@ export function mountEditor(root: HTMLElement): void {
       compare(at, selection.from) >= 0 &&
       compare(at, selection.to) <= 0;
     if (at && !inside) act(() => place(at, false));
-    input.focus({ preventScroll: true });
+    focusDocument();
     const cell = (event.target as HTMLElement).closest<HTMLElement>('[data-cell]')?.dataset.cell ?? null;
     void contextMenu(cell, pictureAt(event)).catch((error) => fail('메뉴', error));
   });
@@ -1944,8 +1927,8 @@ export function mountEditor(root: HTMLElement): void {
         if (end) [at, before] = [end, false];
       }
     }
-    const number = await askNumber(kind, suggested);
-    input.focus({ preventScroll: true });
+    const number = await askNumber(root, kind, suggested);
+    focusDocument();
     if (!number) return;
     await insertItems(at, before, kind, [number], numbers);
   }
@@ -1968,80 +1951,11 @@ export function mountEditor(root: HTMLElement): void {
       .map((paragraph) => paragraph.text.match(/^【도 ([A-Za-z0-9]+)】$/)?.[1])
       .filter((number): number is string => Boolean(number));
     const next = Math.max(0, ...existing.map((number) => parseInt(number, 10) || 0)) + 1;
-    const numbers = await askFigureRange(`${next}-${next + 1}`);
-    input.focus({ preventScroll: true });
+    const numbers = await askFigureRange(root, `${next}-${next + 1}`);
+    focusDocument();
     if (!numbers) return;
     const end = drawingsEnd();
     await insertItems(end ?? caret.paragraph, false, '도', numbers, existing);
-  }
-
-  function askFigureRange(value: string): Promise<string[] | null> {
-    return new Promise((resolve) => {
-      const box = document.createElement('form');
-      box.className = 'item-ask item-range';
-      box.innerHTML = `<label>【도 <input class="item-numbers" value="${value}" size="10" autocomplete="off" spellcheck="false">】</label>
-        <button type="submit">추가</button><button type="button" class="item-cancel">취소</button><span class="item-hint">예: 2-4, 7</span>`;
-      const field = box.querySelector<HTMLInputElement>('.item-numbers')!;
-      const done = (numbers: string[] | null) => {
-        box.remove();
-        resolve(numbers);
-      };
-      box.addEventListener('submit', (event) => {
-        event.preventDefault();
-        const numbers = parseNumbers(field.value);
-        if (numbers) done(numbers);
-        else box.querySelector('.item-hint')!.textContent = '번호는 「2-4, 7」처럼 적습니다';
-      });
-      box.querySelector('.item-cancel')!.addEventListener('click', () => done(null));
-      box.addEventListener('keydown', (event) => {
-        if (event.key === 'Escape') done(null);
-      });
-      root.append(box);
-      field.focus();
-      field.select();
-    });
-  }
-
-  /** 새 명세서 창(통특기 새문서와 같은 선택사항): 실용신안은 도면이 늘 있고 · PCT 는 제출유예가 없다. 취소면 null. */
-  function askSpecification(): Promise<{ kind: SpecKindDto; options: SpecOptionsDto } | null> {
-    return new Promise((resolve) => {
-      const box = document.createElement('form');
-      box.className = 'item-ask spec-ask';
-      box.innerHTML = `<label>종류 <select class="spec-kind">
-          <option value="patent">특허명세서</option><option value="utility">실용신안명세서</option><option value="pct">PCT특허 국내진입명세서</option>
-        </select></label>
-        <label><input type="checkbox" class="spec-drawings" checked> 도면 포함</label>
-        <label><input type="checkbox" class="spec-deferred"> 특허청구범위 제출유예</label>
-        <label><input type="checkbox" class="spec-industrial"> 산업상 이용 가능성</label>
-        <button type="submit">만들기</button><button type="button" class="item-cancel">취소</button>`;
-      const kind = box.querySelector<HTMLSelectElement>('.spec-kind')!;
-      const check = (name: string) => box.querySelector<HTMLInputElement>(`.spec-${name}`)!;
-      const sync = () => {
-        const utility = kind.value === 'utility';
-        check('drawings').disabled = utility;
-        if (utility) check('drawings').checked = true;
-        check('deferred').disabled = kind.value === 'pct';
-        if (check('deferred').disabled) check('deferred').checked = false;
-      };
-      kind.addEventListener('change', sync);
-      const done = (value: { kind: SpecKindDto; options: SpecOptionsDto } | null) => {
-        box.remove();
-        resolve(value);
-      };
-      box.addEventListener('submit', (event) => {
-        event.preventDefault();
-        done({
-          kind: kind.value as SpecKindDto,
-          options: { drawings: check('drawings').checked, deferred: check('deferred').checked, industrial: check('industrial').checked },
-        });
-      });
-      box.querySelector('.item-cancel')!.addEventListener('click', () => done(null));
-      box.addEventListener('keydown', (event) => {
-        if (event.key === 'Escape') done(null);
-      });
-      root.append(box);
-      kind.focus();
-    });
   }
 
   /** 표준식별항목: 문서에 아직 없는 번호 없는 표제를 골라 작성지침 차례 자리에 넣는다(커서와 무관 · 커서는 빈 본문으로). */
@@ -2053,36 +1967,12 @@ export function mountEditor(root: HTMLElement): void {
       warn('표준식별항목이 모두 있습니다');
       return;
     }
-    const name = await askStandardHeading(missing);
-    input.focus({ preventScroll: true });
+    const name = await askStandardHeading(root, missing);
+    focusDocument();
     if (!name) return;
     await structural('표준식별항목 넣기', async () => {
       const result = await editorInsertStandardHeading(name);
       return { next: result.view, caret: { paragraph: result.body, offset: 0 } };
-    });
-  }
-
-  function askStandardHeading(names: string[]): Promise<string | null> {
-    return new Promise((resolve) => {
-      const box = document.createElement('form');
-      box.className = 'item-ask item-standard';
-      box.innerHTML = `<label>표준식별항목 <select>${names.map((name) => `<option value="${name}">【${name}】</option>`).join('')}</select></label>
-        <button type="submit">넣기</button><button type="button" class="item-cancel">취소</button><span class="item-hint">작성지침 차례 자리에 넣습니다</span>`;
-      const select = box.querySelector('select')!;
-      const done = (value: string | null) => {
-        box.remove();
-        resolve(value);
-      };
-      box.addEventListener('submit', (event) => {
-        event.preventDefault();
-        done(select.value);
-      });
-      box.querySelector('.item-cancel')!.addEventListener('click', () => done(null));
-      box.addEventListener('keydown', (event) => {
-        if (event.key === 'Escape') done(null);
-      });
-      root.append(box);
-      select.focus();
     });
   }
 
@@ -2159,8 +2049,8 @@ export function mountEditor(root: HTMLElement): void {
   async function removeItem() {
     if (!canEdit()) return;
     const here = caret ? charsOf(caret.paragraph).join('').match(/^【(.+) ([A-Za-z0-9]+)】$/) : null;
-    const asked = await askRemoval(here?.[1] ?? '청구항', here?.[2] ?? '');
-    input.focus({ preventScroll: true });
+    const asked = await askRemoval(root, here?.[1] ?? '청구항', here?.[2] ?? '');
+    focusDocument();
     if (!asked) return;
     const first = (view?.paragraphs ?? []).findIndex((paragraph) => paragraph.text === `【${asked.kind} ${asked.numbers[0]}】`);
     const previous = first > 0 ? view!.paragraphs[first - 1].id : null;
@@ -2171,589 +2061,56 @@ export function mountEditor(root: HTMLElement): void {
     }));
   }
 
-  /** 단락삭제 창(통특기와 같은 꼴): 삭제 대상 종류 · 삭제 번호(「3, 5-7」). */
-  function askRemoval(kind: string, number: string): Promise<{ kind: string; numbers: string[] } | null> {
-    return new Promise((resolve) => {
-      const box = document.createElement('form');
-      box.className = 'item-ask item-remove';
-      box.innerHTML = `<label>삭제 대상 <select>${ITEM_KINDS.map((k) => `<option value="${k}">【${k} 】</option>`).join('')}</select></label>
-        <label>삭제 번호 <input class="item-numbers" value="${number}" size="10" autocomplete="off" spellcheck="false"></label>
-        <button type="submit">단락삭제 실행</button><button type="button" class="item-cancel">취소</button><span class="item-hint">예: 3, 5-7</span>`;
-      const select = box.querySelector('select')!;
-      select.value = kind;
-      const field = box.querySelector<HTMLInputElement>('.item-numbers')!;
-      const done = (value: { kind: string; numbers: string[] } | null) => {
-        box.remove();
-        resolve(value);
-      };
-      box.addEventListener('submit', (event) => {
-        event.preventDefault();
-        const numbers = parseNumbers(field.value);
-        if (numbers) done({ kind: select.value, numbers });
-        else box.querySelector('.item-hint')!.textContent = '번호는 「3, 5-7」처럼 적습니다';
-      });
-      box.querySelector('.item-cancel')!.addEventListener('click', () => done(null));
-      box.addEventListener('keydown', (event) => {
-        if (event.key === 'Escape') done(null);
-      });
-      root.append(box);
-      field.focus();
-      field.select();
+  /** ⌘G 가기: 식별번호 · 청구항 · 도 · 표제 → 그 문단 첫머리로. */
+  async function go() {
+    const found = await askGo(
+      root,
+      // 식별번호 없는 문서는 매겨질 번호로도 간다.
+      (text) => goTarget(text, (view?.paragraphs ?? []).map((p) => (p.number || !planned.has(p.id) ? p : { ...p, number: planned.get(p.id) }))),
+      focusDocument,
+    );
+    if (!found) return;
+    jumpTo(found.id);
+    say(`가기: ${found.text}`);
+  }
+
+  /** 보정서 앞 청구항 인용 점검(「그래도 만들기」면 참). */
+  const reviewCitations = (issues: CitationIssueDto[]) =>
+    askCitations(root, issues, {
+      go: (claim) => {
+        const target = view?.paragraphs.find((paragraph) => paragraph.text.trim() === `【청구항 ${claim}】`);
+        if (target) place({ paragraph: target.id, offset: 0 }, false);
+      },
+      closed: focusDocument,
     });
-  }
 
-  /** 읽기 전용 보정서 보기(통특기 보정서생성 뒤 「…dta - 읽기 전용」 창): 【보정대상 항목】 · 【보정방법】 · 【보정내용】. */
-  /** 식별항목 번호 묻기(작은 입력 칸 · Enter = 넣기 · Esc = 취소). 영문 · 숫자만. */
-  /** CP949 밖 글자 확인 표: 줄 = 글자 한 종류(코드 · 몇 곳 · 처음 나온 곳 앞뒤 글 · 바꿀 글자 칸 · 지움).
-   *  돌려줌 = 고른 대응(글자 → 바꿀 글 · 빈 글 = 지움) · 취소면 `null`. 바꿀 글도 CP949 인지 확인한 뒤에 닫는다. */
-  function reviewCp949(findings: Cp949FindingDto[], what: string): Promise<Record<string, string> | null> {
-    return new Promise((resolve) => {
-      const box = document.createElement('form');
-      box.className = 'cp949-review';
-      const rows = findings
-        .map((item, i) => {
-          const from = escapeHtml(item.from);
-          const context = escapeHtml(item.context).split(from).join(`<mark>${from}</mark>`);
-          const none = item.suggestion === null;
-          return `<tr class="${none ? 'cp949-none' : ''}"><td class="cp949-char">${from}</td><td>${item.code}</td><td>${item.count}곳</td>
-            <td class="cp949-context">${context}</td>
-            <td><input data-row="${i}" value="${escapeHtml(item.suggestion ?? '')}" placeholder="${none ? '대응 없음 — 입력' : ''}" size="9" autocomplete="off" spellcheck="false"></td>
-            <td><input type="checkbox" data-drop="${i}"></td></tr>`;
-        })
-        .join('');
-      box.innerHTML = `<header>${escapeHtml(what)} — HLT(CP949)에 쓸 수 없는 글자</header>
-        <p class="cp949-hint">바꿀 글자를 확인하거나 고치세요. 대응이 없는 글자(붉은 줄)는 직접 넣거나 「지움」을 고르세요.</p>
-        <div class="cp949-table"><table><thead><tr><th>글자</th><th>코드</th><th>횟수</th><th>앞뒤 글</th><th>바꿀 글자</th><th>지움</th></tr></thead><tbody>${rows}</tbody></table></div>
-        <p class="cp949-error" aria-live="polite"></p>
-        <div class="cp949-buttons"><button type="submit">바꾸기</button><button type="button" class="cp949-cancel">취소</button></div>`;
-      const error = box.querySelector<HTMLParagraphElement>('.cp949-error')!;
-      const done = (value: Record<string, string> | null) => {
-        box.remove();
-        resolve(value);
-      };
-      box.addEventListener('submit', async (event) => {
-        event.preventDefault();
-        const choices: Record<string, string> = {};
-        for (const [i, item] of findings.entries()) {
-          const drop = box.querySelector<HTMLInputElement>(`[data-drop="${i}"]`)!.checked;
-          const value = drop ? '' : box.querySelector<HTMLInputElement>(`[data-row="${i}"]`)!.value;
-          if (!value && !drop) {
-            error.textContent = `${item.from} (${item.code}): 바꿀 글자를 넣거나 「지움」을 고르세요.`;
-            return;
-          }
-          choices[item.from] = value;
-        }
-        const still = await editorCp949Scan(Object.values(choices).join(''));
-        if (still.length > 0) {
-          error.textContent = `바꿀 글자에도 쓸 수 없는 글자가 있습니다: ${still.map((item) => `${item.from} (${item.code})`).join(', ')}`;
-          return;
-        }
-        done(choices);
-      });
-      box.querySelector('.cp949-cancel')!.addEventListener('click', () => done(null));
-      box.addEventListener('keydown', (event) => {
-        if (event.key === 'Escape') done(null);
-      });
-      root.append(box);
-      box.querySelector<HTMLInputElement>('[data-row]')?.focus();
-    });
-  }
+  /** 제출 전 점검 창(「그래도 만들기」면 참) — `options.viewOnly` 는 보기만. */
+  const submitReview = (issues: SubmitIssueDto[], options?: { viewOnly?: boolean; focusId?: string | null }) =>
+    askSubmit(
+      root,
+      issues,
+      {
+        go: jumpTo,
+        fixFormat: standardizeFormat,
+        fixSpaces: async () => {
+          if (!canEdit()) return null;
+          await run('공백 두 칸 고치기', editorFixDoubleSpaces);
+          return editorSubmissionChecks().catch(() => issues);
+        },
+        closed: focusDocument,
+      },
+      options,
+    );
 
-  /** ⌘G 가기: 식별번호 · 청구항 · 도 · 표제 → 그 문단 첫머리로(못 찾으면 창을 두고 다시 치게). */
-  function askGo(): Promise<void> {
-    return new Promise((resolve) => {
-      const box = document.createElement('form');
-      box.className = 'item-ask go-ask';
-      box.innerHTML = `<label>가기 <input class="go-text" size="14" autocomplete="off" spellcheck="false"></label>
-        <button type="submit">가기</button><span class="item-hint">0049 · 청구항 7 · 도 3 · 기술분야</span>`;
-      const field = box.querySelector<HTMLInputElement>('.go-text')!;
-      const done = () => {
-        box.remove();
-        input.focus({ preventScroll: true });
-        resolve();
-      };
-      box.addEventListener('submit', (event) => {
-        event.preventDefault();
-        // 식별번호 없는 문서는 매겨질 번호로도 간다.
-        const paragraphs = view?.paragraphs.map((p) => (p.number || !planned.has(p.id) ? p : { ...p, number: planned.get(p.id) }));
-        const id = paragraphs ? goTarget(field.value, paragraphs) : null;
-        if (!id) {
-          box.querySelector('.item-hint')!.textContent = `「${field.value.trim()}」이(가) 없습니다`;
-          field.select();
-          return;
-        }
-        done();
-        jumpTo(id);
-        say(`가기: ${field.value.trim()}`);
-      });
-      field.addEventListener('keydown', (event) => {
-        if (event.key === 'Escape') done();
-      });
-      root.append(box);
-      field.focus();
-    });
-  }
-
-  function askNumber(kind: string, suggested: string): Promise<string | null> {
-    return new Promise((resolve) => {
-      const box = document.createElement('form');
-      box.className = 'item-ask';
-      box.innerHTML = `<label>【${kind} <input class="item-number" value="${suggested}" size="6" autocomplete="off" spellcheck="false">】</label>
-        <button type="submit">넣기</button><button type="button" class="item-cancel">취소</button><span class="item-hint">영문 · 숫자</span>`;
-      const field = box.querySelector<HTMLInputElement>('.item-number')!;
-      const done = (value: string | null) => {
-        box.remove();
-        resolve(value);
-      };
-      box.addEventListener('submit', (event) => {
-        event.preventDefault();
-        if (/^[A-Za-z0-9]+$/.test(field.value)) done(field.value);
-        else box.querySelector('.item-hint')!.textContent = '번호는 영문과 숫자만 됩니다';
-      });
-      box.querySelector('.item-cancel')!.addEventListener('click', () => done(null));
-      field.addEventListener('keydown', (event) => {
-        if (event.key === 'Escape') done(null);
-      });
-      root.append(box);
-      field.focus();
-      field.select();
-    });
-  }
-
-  /** 그림 크기를 mm 로 넣기(비율 고정 — 한 칸을 고치면 다른 칸이 따라온다) → 그 배율로 다시 굽는다. */
-  /** 보정안 불러오기 창: 보정안 고르기 · 상세설명 오기 후보(바른 말 고쳐 쓰기) · 도면 할 일. 취소면 null. */
-  function askReview(
-    report: ReviewReportDto,
-  ): Promise<{ claims: ProposedClaimDto[]; tracked: boolean; notes: DescriptionNoteDto[] } | null> {
-    const summary = (claims: ProposedClaimDto[]) => {
-      const changed = claims.filter((c) => c.before.length > 0 && c.after.length > 0 && c.before.join() !== c.after.join());
-      const deleted = claims.filter((c) => c.after.length === 0);
-      const added = claims.filter((c) => c.before.length === 0);
-      const list = (items: ProposedClaimDto[]) => items.map((c) => c.number).join(', ');
-      return [
-        changed.length ? `바뀐 항 ${list(changed)}` : '',
-        deleted.length ? `삭제 ${list(deleted)}` : '',
-        added.length ? `새 항 ${list(added)}` : '',
-      ]
-        .filter(Boolean)
-        .join(' · ');
-    };
-    return new Promise((resolve) => {
-      const box = document.createElement('form');
-      box.className = 'item-ask review-ask';
-      const proposals = report.proposals
-        .map(
-          (proposal, index) => `<label class="review-proposal"><input type="radio" name="proposal" value="${index}"${
-            index === 0 ? ' checked' : ''
-          }> ${escapeHtml(proposal.label)} — ${escapeHtml(summary(proposal.claims) || '바뀐 청구항 없음')}${
-            proposal.tracked ? '' : ' <em>(추적 변경 없음 · 보정 전 대조 생략)</em>'
-          }</label>`,
-        )
-        .join('');
-      const notes = report.notes
-        .map(
-          (note, index) => `<label class="review-note" title="${escapeHtml(note.sentence)}"><input type="checkbox" data-note="${index}"${
-            note.right && !note.positional && report.matches[index] > 0 ? ' checked' : ''
-          }> [${note.paragraphs.join('], [')}] “${escapeHtml(note.wrong)}” → <input class="review-right" data-note="${index}" size="16" value="${escapeHtml(
-            note.right ?? '',
-          )}" placeholder="바른 말"> <small>(${
-            report.matches[index] > 0
-              ? `<button type="button" class="review-goto" data-note="${index}" title="그 자리로 — 창을 접고 찾기 막대로">${report.matches[index]}곳</button>`
-              : '0곳'
-          }${
-            note.positional ? ' · 한 자리만 고치라는 정정 — 화면에서 직접' : ''
-          })</small></label>`,
-        )
-        .join('');
-      const figures = report.figures
-        .map((figure) => `<li title="${escapeHtml(figure.sentence)}">도 ${escapeHtml(figure.number)} — 그림 위 오른쪽 클릭 「그림 바꾸기…」</li>`)
-        .join('');
-      box.innerHTML = `<strong>보정안 불러오기</strong>
-        ${report.proposals.length ? `<fieldset><legend>청구항</legend>${proposals}<label class="review-proposal"><input type="radio" name="proposal" value="-1"> 청구항은 걸지 않음</label></fieldset>` : ''}
-        ${notes ? `<fieldset><legend>상세설명 오기 정정(고른 것만 · 그 번호 문단 안에서)</legend>${notes}</fieldset>` : ''}
-        ${figures ? `<fieldset><legend>도면(새 그림이 있어야 한다)</legend><ul>${figures}</ul></fieldset>` : ''}
-        <button type="submit">걸기</button><button type="button" class="item-cancel">취소</button>
-        <span class="item-hint">걸고 나서 화면에서 확인 · 손본 뒤 「보정서」를 누르세요 · 되돌리기 한 번에 전부 돌아갑니다</span>`;
-      // 「N곳」: 창을 접고(고른 것은 그대로) 찾기 막대로 그 번호 문단 안에서 차례로 · 띠를 누르면 창이 다시 보인다.
-      const reopen = document.createElement('button');
-      reopen.type = 'button';
-      reopen.className = 'review-reopen';
-      reopen.textContent = '보정안 창 다시 열기';
-      reopen.addEventListener('click', () => {
-        reopen.remove();
-        box.hidden = false;
-      });
-      box.querySelectorAll<HTMLButtonElement>('.review-goto').forEach((button) =>
-        button.addEventListener('click', () => {
-          const note = report.notes[Number(button.dataset.note)];
-          box.hidden = true;
-          root.append(reopen);
-          void findIn(note.wrong, note.paragraphs);
-        }),
-      );
-      const done = (value: { claims: ProposedClaimDto[]; tracked: boolean; notes: DescriptionNoteDto[] } | null) => {
-        reopen.remove();
-        box.remove();
-        input.focus({ preventScroll: true });
-        resolve(value);
-      };
-      box.addEventListener('submit', (event) => {
-        event.preventDefault();
-        const chosen = Number(box.querySelector<HTMLInputElement>('input[name="proposal"]:checked')?.value ?? -1);
-        const proposal = report.proposals[chosen];
-        const picked = report.notes.flatMap((note, index) => {
-          const on = box.querySelector<HTMLInputElement>(`input[type="checkbox"][data-note="${index}"]`)!.checked;
-          const right = box.querySelector<HTMLInputElement>(`.review-right[data-note="${index}"]`)!.value;
-          return on && right ? [{ ...note, right }] : [];
-        });
-        done({ claims: proposal?.claims ?? [], tracked: proposal?.tracked ?? false, notes: picked });
-      });
-      box.querySelector('.item-cancel')!.addEventListener('click', () => done(null));
-      box.addEventListener('keydown', (event) => {
-        if (event.key === 'Escape') done(null);
-      });
-      root.append(box);
-      box.querySelector<HTMLButtonElement>('button[type="submit"]')!.focus();
-    });
-  }
-
-  /** 보정안을 건 결과 한 줄. */
-  function reviewSummary(outcome: ReviewOutcomeDto, figures: number): string {
-    const list = (items: string[]) => items.join(', ');
-    const notes = outcome.notes_applied.reduce((sum, [, count]) => sum + count, 0);
-    return [
-      outcome.claims_changed.length ? `바뀐 항 ${list(outcome.claims_changed)}` : '',
-      outcome.claims_deleted.length ? `삭제 ${list(outcome.claims_deleted)}` : '',
-      outcome.claims_added.length ? `새 항 ${list(outcome.claims_added)}` : '',
-      outcome.claims_failed.length
-        ? `못 건 항 ${outcome.claims_failed.map(([number, why]) => `${number}(${why})`).join(', ')}`
-        : '',
-      notes ? `오기 ${notes}곳 정정` : '',
-      figures ? `도면 ${figures}개는 「그림 바꾸기…」로` : '',
-    ]
-      .filter(Boolean)
-      .join(' · ') || '바뀐 것이 없습니다';
-  }
-
-  /** 보정 근거 창: 청구항 · 새 말마다 근거 후보(체크 · 누르면 그 단락으로) → 초안 글(고쳐 쓸 수 있다) → 복사 · 새 의견서. */
-  function askBasis(basis: ClaimBasisDto[]): Promise<{ kind: 'copy' | 'opinion'; text: string } | null> {
-    const phraseCount = basis.reduce((sum, claim) => sum + claim.phrases.length, 0);
-    return new Promise((resolve) => {
-      // 화면 전체를 덮는 창(왼쪽 = 청구항별 근거 후보 · 오른쪽 = 초안) — 좁으면 위아래로.
-      const shade = document.createElement('div');
-      shade.className = 'basis-shade';
-      const box = document.createElement('form');
-      box.className = 'basis-ask';
-      box.setAttribute('role', 'dialog');
-      box.setAttribute('aria-label', '보정 근거');
-      const hitRow = (hit: ClaimBasisDto['phrases'][number]['hits'][number], c: number, p: number, h: number) => `
-        <label class="basis-hit">
-          <input type="checkbox" data-c="${c}" data-p="${p}" data-h="${h}"${
-            (h === 0 && (hit.exact || hit.score >= 0.8)) || (h === 1 && hit.exact) ? ' checked' : ''
-          }>
-          <button type="button" class="basis-go" data-number="${hit.number}" title="그 단락으로 가기(창을 접습니다)">【${hit.number}】</button>
-          <span class="basis-match ${hit.exact ? 'exact' : ''}">${hit.exact ? '통째로' : `낱말 ${Math.round(hit.score * 100)}%`}</span>
-          <span class="basis-quote" title="${escapeHtml(hit.quote)}">${escapeHtml(hit.quote)}</span>
-          <span class="basis-figures">${hit.figures.length ? `도 ${hit.figures.map(escapeHtml).join(', ')}` : ''}</span>
-        </label>`;
-      const cards = basis
-        .map(
-          (claim, c) => `<section class="basis-claim">
-            <header><strong>청구항 ${claim.claim}</strong><span class="basis-badge ${claim.added ? 'added' : ''}">${claim.added ? '새 항' : '바뀐 항'}</span></header>
-            ${claim.phrases
-              .map(
-                (phrase, p) => `<div class="basis-phrase">
-                  <div class="basis-phrase-text"><span class="basis-label">새로 넣은 말</span>${escapeHtml(phrase.text)}</div>
-                  ${
-                    phrase.hits.length
-                      ? `<div class="basis-hits">${phrase.hits.slice(0, 3).map((hit, h) => hitRow(hit, c, p, h)).join('')}${
-                          phrase.hits.length > 3
-                            ? `<div class="basis-more" hidden>${phrase.hits
-                                .slice(3)
-                                .map((hit, h) => hitRow(hit, c, p, h + 3))
-                                .join('')}</div><button type="button" class="basis-more-toggle">후보 ${phrase.hits.length - 3}개 더 보기</button>`
-                            : ''
-                        }</div>`
-                      : '<div class="basis-none">근거 단락을 찾지 못했습니다 — 초안에 직접 쓰세요.</div>'
-                  }
-                </div>`,
-              )
-              .join('')}
-          </section>`,
-        )
-        .join('');
-      box.innerHTML = `
-        <header class="basis-head">
-          <div><h2>보정 근거</h2><p>청구항 ${basis.length}개 · 새로 넣은 말 ${phraseCount}개 — 근거로 쓸 단락을 고르면 의견서 초안이 바로 바뀝니다.</p></div>
-          <button type="button" class="item-cancel basis-close" aria-label="닫기">✕</button>
-        </header>
-        <div class="basis-body">
-          <div class="basis-list">${cards}</div>
-          <aside class="basis-side">
-            <label for="basis-draft">의견서 초안 <small>고쳐 쓸 수 있습니다 · 체크를 바꾸면 다시 만듭니다</small></label>
-            <textarea id="basis-draft" class="basis-draft" spellcheck="false"></textarea>
-            <div class="basis-actions">
-              <button type="button" class="basis-copy primary">글 복사</button>
-              <button type="button" class="basis-opinion">새 의견서로 열기</button>
-            </div>
-          </aside>
-        </div>`;
-      const draft = box.querySelector<HTMLTextAreaElement>('.basis-draft')!;
-      const redraft = () => {
-        draft.value = basisDraft(
-          basis.map((claim, c) => ({
-            ...claim,
-            phrases: claim.phrases.map((phrase, p) => ({
-              ...phrase,
-              hits: phrase.hits.filter(
-                (_, h) => box.querySelector<HTMLInputElement>(`input[data-c="${c}"][data-p="${p}"][data-h="${h}"]`)!.checked,
-              ),
-            })),
-          })),
-        );
-      };
-      redraft();
-      box.addEventListener('change', (event) => {
-        if ((event.target as HTMLElement).matches('input[type="checkbox"]')) redraft();
-      });
-      // 【번호】: 창을 접고 그 단락으로 · 띠를 누르면 고른 것 · 고쳐 쓴 초안 그대로 다시 보인다.
-      const reopen = document.createElement('button');
-      reopen.type = 'button';
-      reopen.className = 'review-reopen';
-      reopen.textContent = '보정 근거 창 다시 열기';
-      reopen.addEventListener('click', () => {
-        reopen.remove();
-        shade.hidden = false;
-      });
-      const done = (value: { kind: 'copy' | 'opinion'; text: string } | null) => {
-        reopen.remove();
-        shade.remove();
-        input.focus({ preventScroll: true });
-        resolve(value);
-      };
-      box.querySelector('.basis-copy')!.addEventListener('click', () => done({ kind: 'copy', text: draft.value }));
-      box.querySelector('.basis-opinion')!.addEventListener('click', () => done({ kind: 'opinion', text: draft.value }));
-      box.querySelector('.item-cancel')!.addEventListener('click', () => done(null));
-      shade.addEventListener('mousedown', (event) => {
-        if (event.target === shade) done(null);
-      });
-      box.addEventListener('keydown', (event) => {
-        if (event.key === 'Escape') done(null);
-      });
-      for (const button of box.querySelectorAll<HTMLButtonElement>('.basis-go')) {
-        button.addEventListener('click', () => {
-          const target = view?.paragraphs.find((paragraph) => paragraph.number === button.dataset.number);
-          if (!target) return;
-          shade.hidden = true;
-          root.append(reopen);
-          jumpTo(target.id);
-        });
-      }
-      for (const toggle of box.querySelectorAll<HTMLButtonElement>('.basis-more-toggle')) {
-        toggle.addEventListener('click', () => {
-          const more = toggle.previousElementSibling as HTMLElement;
-          more.hidden = !more.hidden;
-          toggle.textContent = more.hidden ? `후보 ${more.children.length}개 더 보기` : '후보 접기';
-        });
-      }
-      box.addEventListener('submit', (event) => event.preventDefault());
-      shade.append(box);
-      root.append(shade);
-      box.querySelector<HTMLButtonElement>('.basis-copy')!.focus();
-    });
-  }
-
-  /** 보정서 앞 청구항 인용 점검: 문제 목록(누르면 그 항으로) · 「그래도 만들기」면 true. */
-  /** 제출 전 점검 창: 종류별 목록 · 「가기」는 창을 접고 그 문단으로(띠로 다시 열기) · 그래도 만들기 / 멈추기. */
-  function askSubmit(issues: SubmitIssueDto[], viewOnly = false, focusId: string | null = null): Promise<boolean> {
-    const groups = SUBMIT_GROUPS;
-    return new Promise((resolve) => {
-      const box = document.createElement('form');
-      box.className = 'item-ask review-ask submit-ask';
-      box.innerHTML = `<strong>제출 전 점검 — ${issues.length}건</strong>${groups
-        .map(([kind, title]) => {
-          const rows = issues
-            .map((issue, index) => ({ issue, index }))
-            .filter(({ issue }) => issue.kind === kind)
-            .map(
-              ({ issue, index }) =>
-                `<li>${issue.paragraph_id ? `<button type="button" class="submit-go" data-index="${index}">가기</button> ` : ''}${issue.code ? `<code class="submit-code" title="통특기 매뉴얼 오류코드">${escapeHtml(issue.code)}</code> ` : ''}${escapeHtml(issue.detail)}</li>`,
-            )
-            .join('');
-          const fix =
-            kind === 'spacing' && issues.some((issue) => issue.kind === kind && issue.detail.startsWith('공백 두 칸'))
-              ? '<button type="button" class="submit-fix-spaces">공백 두 칸 → 한 칸으로 모두 고치기</button>'
-              : kind === 'format'
-                ? '<button type="button" class="submit-fix-format">표준서식으로 모두 고치기</button>'
-                : '';
-          return rows ? `<fieldset><legend>${title}</legend>${fix}<ul>${rows}</ul></fieldset>` : '';
-        })
-        .join('')}
-        ${viewOnly ? '<button type="button" class="item-cancel">닫기</button>' : '<button type="submit">그래도 만들기</button><button type="button" class="item-cancel">멈추기</button>'}`;
-      const reopen = document.createElement('button');
-      reopen.type = 'button';
-      reopen.className = 'review-reopen';
-      reopen.textContent = '점검 창 다시 열기';
-      reopen.addEventListener('click', () => {
-        reopen.remove();
-        box.hidden = false;
-      });
-      const done = (value: boolean) => {
-        reopen.remove();
-        box.remove();
-        input.focus({ preventScroll: true });
-        resolve(value);
-      };
-      box.addEventListener('submit', (event) => {
-        event.preventDefault();
-        done(true);
-      });
-      box.querySelector('.item-cancel')!.addEventListener('click', () => done(false));
-      box.addEventListener('keydown', (event) => {
-        if (event.key === 'Escape') done(false);
-      });
-      box.querySelector<HTMLButtonElement>('.submit-fix-format')?.addEventListener('click', async (event) => {
-        const button = event.currentTarget as HTMLButtonElement;
-        if (!canEdit()) return;
-        button.disabled = true;
-        const changed = await standardizeFormat();
-        if (changed === null) return;
-        button.closest('fieldset')!.querySelector('ul')!.remove();
-        button.replaceWith(
-          Object.assign(document.createElement('p'), {
-            textContent: osKeys(`${changed}문단을 표준서식(줄 간격 280% · 12pt)으로 고쳤습니다(⌘Z로 되돌리기).`),
-          }),
-        );
-      });
-      box.querySelector<HTMLButtonElement>('.submit-fix-spaces')?.addEventListener('click', async (event) => {
-        const button = event.currentTarget as HTMLButtonElement;
-        if (!canEdit()) return;
-        button.disabled = true;
-        await run('공백 두 칸 고치기', editorFixDoubleSpaces);
-        // 표 칸 글은 고치지 않는다 — 다시 점검해 남은 곳만 둔다.
-        const double = (issue: SubmitIssueDto) => issue.kind === 'spacing' && issue.detail.startsWith('공백 두 칸');
-        const left = new Set((await editorSubmissionChecks().catch(() => issues)).filter(double).map((issue) => issue.paragraph_id));
-        for (const go of button.parentElement!.querySelectorAll<HTMLButtonElement>('.submit-go')) {
-          const issue = issues[Number(go.dataset.index)];
-          if (double(issue) && !left.has(issue.paragraph_id)) go.closest('li')!.remove();
-        }
-        button.replaceWith(
-          Object.assign(document.createElement('p'), {
-            textContent: osKeys(`공백 두 칸을 한 칸으로 고쳤습니다(⌘Z로 되돌리기).${left.size ? ` 표 칸 ${left.size}곳은 직접 고치세요.` : ''}`),
-          }),
-        );
-      });
-      for (const button of box.querySelectorAll<HTMLButtonElement>('.submit-go')) {
-        button.addEventListener('click', () => {
-          const id = issues[Number(button.dataset.index)].paragraph_id!;
-          box.hidden = true;
-          root.append(reopen);
-          jumpTo(id);
-        });
-      }
-      root.append(box);
-      box.querySelector<HTMLButtonElement>('button[type="submit"], .item-cancel')!.focus();
-      const here = focusId ? box.querySelector<HTMLElement>(`.submit-go[data-index="${issues.findIndex((issue) => issue.paragraph_id === focusId)}"]`)?.closest('li') : null;
-      here?.classList.add('submit-focus');
-      here?.scrollIntoView({ block: 'center' });
-    });
-  }
-
-  function askCitations(issues: CitationIssueDto[]): Promise<boolean> {
-    const what: Record<CitationIssueDto['kind'], (cited: string) => string> = {
-      mis_reference: (cited) => `자기 항 · 뒤 항 · 없는 항(${cited})을 인용`,
-      removed: (cited) => `지운 청구항 ${cited}을(를) 인용`,
-      duplicate_multiple: () => '다중 인용 항을 다시 다중 인용(중복 다중참조)',
-      no_alternative: () => '「내지」 범위 뒤에 「어느」가 없습니다(택일어 미사용)',
-      range_mis_reference: (cited) => `범위 안에 자기 항 · 뒤 항 · 없는 항(${cited})`,
-      and_citation: () => '「및 · 과 · 와」로 묶어 인용(택일적이 아닙니다)',
-      range_no_alternative: () => '범위 인용 뒤에 「어느」가 없습니다',
-    };
-    const app = new Set<CitationIssueDto['kind']>(['removed', 'range_mis_reference', 'and_citation', 'range_no_alternative']);
-    return new Promise((resolve) => {
-      const box = document.createElement('form');
-      box.className = 'item-ask citation-ask';
-      box.innerHTML = `<strong>청구항 인용 점검 — ${issues.length}건</strong><ul>${issues
-        .map(
-          (issue, index) => `<li><button type="button" class="citation-go" data-index="${index}">청구항 ${issue.claim}</button> ${what[
-            issue.kind
-          ](issue.cited.join(', '))}${app.has(issue.kind) ? ' <small>(특허로 점검 페이지는 못 잡는 것)</small>' : ''}</li>`,
-        )
-        .join('')}</ul>
-        <button type="submit">그래도 만들기</button><button type="button" class="item-cancel">취소</button>`;
-      const done = (value: boolean) => {
-        box.remove();
-        input.focus({ preventScroll: true });
-        resolve(value);
-      };
-      box.addEventListener('submit', (event) => {
-        event.preventDefault();
-        done(true);
-      });
-      box.querySelector('.item-cancel')!.addEventListener('click', () => done(false));
-      box.addEventListener('keydown', (event) => {
-        if (event.key === 'Escape') done(false);
-      });
-      for (const button of box.querySelectorAll<HTMLButtonElement>('.citation-go')) {
-        button.addEventListener('click', () => {
-          const heading = `【청구항 ${issues[Number(button.dataset.index)].claim}】`;
-          const target = view?.paragraphs.find((paragraph) => paragraph.text.trim() === heading);
-          if (target) place({ paragraph: target.id, offset: 0 }, false);
-        });
-      }
-      root.append(box);
-      box.querySelector<HTMLButtonElement>('button[type="submit"]')!.focus();
-    });
-  }
-
-  function pictureSize(picture: HTMLImageElement): Promise<void> {
+  /** 그림 크기를 mm 로 넣기(비율 고정) → 그 배율로 다시 굽는다. */
+  async function pictureSize(picture: HTMLImageElement) {
     // 인쇄는 그림을 표시 크기보다 0.76pt 작게 그린다(print.rs DRAW_INSET_WIDTH/HEIGHT) — 되돌려 표시 크기로 보인다.
     const mm = (pt: number) => ((pt + 0.76) * 25.4) / 72;
     const width = mm(parseFloat(picture.dataset.width ?? '0'));
     const height = mm(parseFloat(picture.dataset.height ?? '0'));
-    if (!(width > 0 && height > 0)) return Promise.resolve();
-    return new Promise((resolve) => {
-      const box = document.createElement('form');
-      box.className = 'item-ask';
-      box.innerHTML = `<label>가로 <input class="picture-width" size="6" autocomplete="off"> mm</label>
-        <label>× 세로 <input class="picture-height" size="6" autocomplete="off"> mm</label>
-        <button type="submit">바꾸기</button><button type="button" class="item-cancel">취소</button>
-        <span class="item-hint">비율 고정 · 본문 174 × 240mm, 표 칸은 칸 폭보다 커지지 않습니다</span>`;
-      const across = box.querySelector<HTMLInputElement>('.picture-width')!;
-      const down = box.querySelector<HTMLInputElement>('.picture-height')!;
-      across.value = width.toFixed(1);
-      down.value = height.toFixed(1);
-      const follow = (from: HTMLInputElement, to: HTMLInputElement, ratio: number) =>
-        from.addEventListener('input', () => {
-          const value = parseFloat(from.value);
-          if (value > 0) to.value = (value * ratio).toFixed(1);
-        });
-      follow(across, down, height / width);
-      follow(down, across, width / height);
-      const done = () => {
-        box.remove();
-        input.focus({ preventScroll: true });
-        resolve();
-      };
-      box.addEventListener('submit', (event) => {
-        event.preventDefault();
-        const value = parseFloat(across.value);
-        if (!(value > 0)) {
-          box.querySelector('.item-hint')!.textContent = '0 보다 큰 숫자를 넣어 주세요';
-          return;
-        }
-        done();
-        const scale = value / width;
-        if (Math.abs(scale - 1) >= 0.001) void run('그림 크기', () => editorResizeImage(picture.dataset.image!, scale));
-      });
-      box.querySelector('.item-cancel')!.addEventListener('click', done);
-      box.addEventListener('keydown', (event) => {
-        if (event.key === 'Escape') done();
-      });
-      root.append(box);
-      across.focus();
-      across.select();
-    });
+    if (!(width > 0 && height > 0)) return;
+    const scale = await askPictureScale(root, width, height, focusDocument);
+    if (scale !== null && Math.abs(scale - 1) >= 0.001) void run('그림 크기', () => editorResizeImage(picture.dataset.image!, scale));
   }
 
   /** 우클릭한 표 칸 기준의 표 메뉴(줄 · 칸 번호는 0 부터 · 넣기 번호 = 새 줄/칸이 설 자리). */
@@ -2802,43 +2159,13 @@ export function mountEditor(root: HTMLElement): void {
       say('표: 넣을 자리(문단)를 먼저 누르세요.');
       return;
     }
-    const size = await askTableSize();
-    input.focus({ preventScroll: true });
+    const size = await askTableSize(root);
+    focusDocument();
     if (!size) return;
     await structural('표 넣기', async () => ({
       next: (await editorInsertTable(after, size.rows, size.columns)).view,
       caret: null,
     }));
-  }
-
-  function askTableSize(): Promise<{ rows: number; columns: number } | null> {
-    return new Promise((resolve) => {
-      const box = document.createElement('form');
-      box.className = 'item-ask';
-      box.innerHTML = `<label>줄 <input class="table-rows" type="number" min="1" max="200" value="2" size="4"></label>
-        <label>칸 <input class="table-columns" type="number" min="1" max="40" value="2" size="4"></label>
-        <button type="submit">표 넣기</button><button type="button" class="item-cancel">취소</button><span class="item-hint">줄 1–200 · 칸 1–40</span>`;
-      const rows = box.querySelector<HTMLInputElement>('.table-rows')!;
-      const columns = box.querySelector<HTMLInputElement>('.table-columns')!;
-      const done = (value: { rows: number; columns: number } | null) => {
-        box.remove();
-        resolve(value);
-      };
-      box.addEventListener('submit', (event) => {
-        event.preventDefault();
-        const size = { rows: Number(rows.value), columns: Number(columns.value) };
-        const ok = Number.isInteger(size.rows) && Number.isInteger(size.columns) && size.rows >= 1 && size.rows <= 200 && size.columns >= 1 && size.columns <= 40;
-        if (ok) done(size);
-        else box.querySelector('.item-hint')!.textContent = '줄은 1–200, 칸은 1–40 사이 정수';
-      });
-      box.querySelector('.item-cancel')!.addEventListener('click', () => done(null));
-      box.addEventListener('keydown', (event) => {
-        if (event.key === 'Escape') done(null);
-      });
-      root.append(box);
-      rows.focus();
-      rows.select();
-    });
   }
 
   async function contextMenu(cell: string | null, picture: HTMLImageElement | null = null) {
@@ -3156,7 +2483,7 @@ export function mountEditor(root: HTMLElement): void {
   q<HTMLElement>('.find-bar').addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
       q<HTMLElement>('.find-bar').hidden = true;
-      input.focus({ preventScroll: true });
+      focusDocument();
     }
   });
   document.addEventListener('keydown', (event) => {
@@ -3172,7 +2499,7 @@ export function mountEditor(root: HTMLElement): void {
     }
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'g' && view && !root.querySelector('.go-ask')) {
       event.preventDefault();
-      void askGo();
+      void go();
       return;
     }
     if ((event.metaKey || event.ctrlKey) && event.key === 'f' && view) {
@@ -3266,23 +2593,21 @@ export function mountEditor(root: HTMLElement): void {
 
   /** 설정 창: 숫자 칸 · 켬/끔 → 저장(모든 탭에 바로). */
   function openSettings() {
-    root.querySelector('.settings-shade')?.remove();
     const current = settings;
     if (!current) return say('설정을 읽는 중입니다 — 잠시 뒤 다시 여세요.');
-    const shade = document.createElement('div');
-    shade.className = 'basis-shade settings-shade';
-    shade.innerHTML = `<form class="basis-ask settings-ask"><header><strong>설정</strong></header>
+    const { shade, close } = openWindow(
+      root,
+      'settings-shade',
+      `<form class="basis-ask settings-ask"><header><strong>설정</strong></header>
       <label>자동 저장 간격 <input name="autosave" type="number" min="1" max="60" value="${current.autosave_minutes}"> 분 — 고친 뒤 손을 멈추면 복구본을 둡니다</label>
       <label>이전 판 보관 <input name="keep" type="number" min="1" max="100" value="${current.history_keep}"> 개 — 파일마다 최근 판만</label>
       <label>이전 판 보관 기간 <input name="days" type="number" min="1" max="365" value="${current.history_days}"> 일 — 지난 판은 지웁니다</label>
       <label>문서 배율 <input name="zoom" type="number" min="50" max="200" step="10" value="${Math.round(current.zoom * 100)}"> % — ${osKeys('⌘+ · ⌘− · ⌘0')}</label>
       <label><input name="marks" type="checkbox"${current.marks_default ? ' checked' : ''}> 문단부호(↵)를 기본으로 보이기</label>
-      <div class="settings-buttons"><button type="submit">저장</button><button type="button" class="settings-cancel">취소</button></div></form>`;
+      <div class="settings-buttons"><button type="submit">저장</button><button type="button" class="settings-cancel">취소</button></div></form>`,
+      focusDocument,
+    );
     const form = shade.querySelector<HTMLFormElement>('form')!;
-    const close = () => {
-      shade.remove();
-      input.focus({ preventScroll: true });
-    };
     const number = (name: string, fallback: number) => {
       const value = Number(form.querySelector<HTMLInputElement>(`[name="${name}"]`)!.value);
       return Number.isFinite(value) && value > 0 ? value : fallback;
@@ -3299,10 +2624,6 @@ export function mountEditor(root: HTMLElement): void {
       close();
     });
     shade.querySelector('.settings-cancel')!.addEventListener('click', close);
-    form.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape') close();
-    });
-    root.append(shade);
     form.querySelector<HTMLInputElement>('input')!.focus();
   }
 
@@ -3316,22 +2637,19 @@ export function mountEditor(root: HTMLElement): void {
 
   /** 상용구 창: 넣기 · 고치기 · 지우기 · 새로(설정에 저장 — 모든 탭이 같은 목록). */
   function openSnippets() {
-    root.querySelector('.snippet-shade')?.remove();
     const list = settings?.snippets ?? [];
-    const shade = document.createElement('div');
-    shade.className = 'basis-shade snippet-shade';
-    shade.innerHTML = `<div class="basis-ask batch-ask"><header><strong>상용구</strong><button type="button" class="snippet-new">새 상용구</button><button type="button" class="batch-close">닫기</button></header><div class="batch-body"><table><tbody>${list
+    const { shade, close } = openWindow(
+      root,
+      'snippet-shade',
+      `<div class="basis-ask batch-ask"><header><strong>상용구</strong><button type="button" class="snippet-new">새 상용구</button><button type="button" class="batch-close">닫기</button></header><div class="batch-body"><table><tbody>${list
       .map(
         (snippet, index) =>
           `<tr><td><strong>${escapeHtml(snippet.name)}</strong></td><td class="snippet-text">${escapeHtml(snippet.text)}</td><td><button type="button" class="snippet-insert" data-index="${index}">넣기</button><button type="button" class="snippet-edit" data-index="${index}">고치기</button><button type="button" class="snippet-delete" data-index="${index}">지우기</button></td></tr>`,
       )
-      .join('')}</tbody></table>${list.length ? '' : '<p>상용구가 없습니다 — 「새 상용구」로 만드세요.</p>'}</div></div>`;
-    const close = () => {
-      shade.remove();
-      input.focus({ preventScroll: true });
-    };
+      .join('')}</tbody></table>${list.length ? '' : '<p>상용구가 없습니다 — 「새 상용구」로 만드세요.</p>'}</div></div>`,
+      focusDocument,
+    );
     const at = (button: Element) => Number((button as HTMLElement).dataset.index);
-    shade.querySelector('.batch-close')!.addEventListener('click', close);
     for (const button of shade.querySelectorAll('.snippet-insert')) {
       button.addEventListener('click', () => {
         close();
@@ -3362,10 +2680,6 @@ export function mountEditor(root: HTMLElement): void {
     };
     shade.querySelector('.snippet-new')!.addEventListener('click', () => edit(null));
     for (const button of shade.querySelectorAll('.snippet-edit')) button.addEventListener('click', () => edit(at(button)));
-    shade.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape') close();
-    });
-    root.append(shade);
   }
 
   /** 이전 판 창: 저장이 덮기 전에 남긴 판(새것부터) → 고른 판을 새 탭에서 이름 없는 문서로. */
@@ -3381,28 +2695,30 @@ export function mountEditor(root: HTMLElement): void {
       pick?.done(null);
       return say(`이전 판이 없습니다 — 저장할 때마다 덮기 전 판을 남깁니다(파일마다 최근 ${settings?.history_keep ?? 10}개 · ${settings?.history_days ?? 30}일).`);
     }
-    root.querySelector('.history-shade')?.remove();
-    const shade = document.createElement('div');
-    shade.className = 'basis-shade history-shade';
-    shade.innerHTML = `<div class="basis-ask batch-ask"><header><strong>이전 판</strong><button type="button" class="batch-close">닫기</button></header><div class="batch-body"><p>${pick ? '저장할 때 덮인 판입니다. 「이 판에 견주기」를 누르면 보정 표시가 그 판에 견준 바뀐 글을 보입니다 — 문서는 그대로입니다.' : '저장할 때 덮인 판입니다. 「열기」는 새 탭에 이름 없는 문서로 엽니다 — 원본은 그대로이고, 저장하면 이름을 묻습니다.'}</p><table><thead><tr><th>저장한 때</th><th>크기</th><th></th></tr></thead><tbody>${kept
+    let picked: number | null = null;
+    const { shade, close } = openWindow(
+      root,
+      'history-shade',
+      `<div class="basis-ask batch-ask"><header><strong>이전 판</strong><button type="button" class="batch-close">닫기</button></header><div class="batch-body"><p>${pick ? '저장할 때 덮인 판입니다. 「이 판에 견주기」를 누르면 보정 표시가 그 판에 견준 바뀐 글을 보입니다 — 문서는 그대로입니다.' : '저장할 때 덮인 판입니다. 「열기」는 새 탭에 이름 없는 문서로 엽니다 — 원본은 그대로이고, 저장하면 이름을 묻습니다.'}</p><table><thead><tr><th>저장한 때</th><th>크기</th><th></th></tr></thead><tbody>${kept
       .map(
         (item, index) =>
           `<tr><td>${escapeHtml(item.saved)}</td><td>${Math.max(1, Math.round(item.size / 1024)).toLocaleString()} KB</td><td>${pick ? `<button type="button" class="history-pick" data-index="${index}">이 판에 견주기</button>` : `<button type="button" class="history-open" data-index="${index}">열기</button>`}</td></tr>`,
       )
-      .join('')}</tbody></table></div></div>`;
-    shade.querySelector('.batch-close')!.addEventListener('click', () => {
-      shade.remove();
-      pick?.done(null);
-    });
+      .join('')}</tbody></table></div></div>`,
+      () => {
+        focusDocument();
+        pick?.done(picked);
+      },
+    );
     for (const button of shade.querySelectorAll<HTMLButtonElement>('.history-pick')) {
       button.addEventListener('click', () => {
-        shade.remove();
-        pick?.done(Number(button.dataset.index));
+        picked = Number(button.dataset.index);
+        close();
       });
     }
     for (const button of shade.querySelectorAll<HTMLButtonElement>('.history-open')) {
       button.addEventListener('click', async () => {
-        shade.remove();
+        close();
         try {
           const opened = await editorHistoryOpen(Number(button.dataset.index));
           if (opened) {
@@ -3414,7 +2730,6 @@ export function mountEditor(root: HTMLElement): void {
         }
       });
     }
-    root.append(shade);
   }
 
   /** 「이전 판…」 기준: 이전 판 창에서 하나 골라 백엔드가 그 판을 견줄 기준으로 푼다(고른 판 이름 · 취소 = `null`). */
@@ -3429,7 +2744,6 @@ export function mountEditor(root: HTMLElement): void {
 
   /** 명령 찾기(⌘K): 툴바 단추 · 「도구」 메뉴를 이름 · 설명으로 거르고 ↑↓ · Enter 로 실행(꺼진 것은 흐리게 · 실행 안 함). */
   function openPalette() {
-    root.querySelector('.palette-shade')?.remove();
     const commands = [
       ...[...root.querySelectorAll<HTMLButtonElement>('.editor-toolbar [data-action], .zoom-box [data-action]')].map((button) => ({
         // 메뉴가 열리는 단추의 「▾」는 이름이 아니다 · 아이콘뿐인 단추(문서 배율)는 aria-label.
@@ -3446,17 +2760,16 @@ export function mountEditor(root: HTMLElement): void {
         run: () => insertSnippet(snippet.text),
       })),
     ].filter((command) => command.label);
-    const shade = document.createElement('div');
-    shade.className = 'basis-shade palette-shade';
-    shade.innerHTML = '<div class="palette"><input class="palette-text" type="text" placeholder="명령 이름 · 설명(예: 대비표, 일괄, 원문)" aria-label="명령 찾기"><ul class="palette-list"></ul></div>';
+    const { shade, close } = openWindow(
+      root,
+      'palette-shade',
+      '<div class="palette"><input class="palette-text" type="text" placeholder="명령 이름 · 설명(예: 대비표, 일괄, 원문)" aria-label="명령 찾기"><ul class="palette-list"></ul></div>',
+      focusDocument,
+    );
     const field = shade.querySelector<HTMLInputElement>('.palette-text')!;
     const list = shade.querySelector<HTMLUListElement>('.palette-list')!;
     let shown: typeof commands = [];
     let active = 0;
-    const close = () => {
-      shade.remove();
-      input.focus({ preventScroll: true });
-    };
     const runAt = (index: number) => {
       const command = shown[index];
       if (!command) return;
@@ -3489,8 +2802,7 @@ export function mountEditor(root: HTMLElement): void {
       render();
     });
     field.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape') close();
-      else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault();
         active = (active + (event.key === 'ArrowDown' ? 1 : shown.length - 1)) % Math.max(1, shown.length);
         render();
@@ -3502,7 +2814,6 @@ export function mountEditor(root: HTMLElement): void {
     shade.addEventListener('click', (event) => {
       if (event.target === shade) close();
     });
-    root.append(shade);
     render();
     field.focus();
   }
@@ -3569,33 +2880,21 @@ export function mountEditor(root: HTMLElement): void {
 
   /** 일괄 처리 결과 창: 표 · CSV 로 저장 · 닫기. */
   function showBatch(title: string, header: string[], rows: string[][], csvName: string) {
-    const shade = document.createElement('div');
-    shade.className = 'basis-shade batch-shade';
-    shade.innerHTML = `<div class="basis-ask batch-ask"><header><strong>${escapeHtml(title)}</strong><button type="button" class="batch-csv">CSV 로 저장</button><button type="button" class="batch-close">닫기</button></header><div class="batch-body"><table><thead><tr>${header
+    const { shade } = openWindow(
+      root,
+      'batch-shade',
+      `<div class="basis-ask batch-ask"><header><strong>${escapeHtml(title)}</strong><button type="button" class="batch-csv">CSV 로 저장</button><button type="button" class="batch-close">닫기</button></header><div class="batch-body"><table><thead><tr>${header
       .map((cell) => `<th>${escapeHtml(cell)}</th>`)
       .join('')}</tr></thead><tbody>${rows
       .map((row) => `<tr>${row.map((cell) => `<td>${escapeHtml(cell)}</td>`).join('')}</tr>`)
-      .join('')}</tbody></table></div></div>`;
-    shade.querySelector('.batch-close')!.addEventListener('click', () => shade.remove());
+      .join('')}</tbody></table></div></div>`,
+      focusDocument,
+    );
     shade.querySelector('.batch-csv')!.addEventListener('click', async () => {
       const path = await editorSaveCsv(csvName, toCsv([header, ...rows])).catch((error) => (fail('CSV 저장', error), null));
       if (path) say(`저장함: ${path}`);
     });
-    root.append(shade);
   }
-
-  /** 바뀐 곳만 앞뒤 조금(번호 다시 매기기 미리 보기). */
-  const fragment = (before: string, after: string) => {
-    const a = Array.from(before);
-    const b = Array.from(after);
-    let head = 0;
-    while (head < a.length && head < b.length && a[head] === b[head]) head += 1;
-    let tail = 0;
-    while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail += 1;
-    const from = Math.max(0, head - 8);
-    const cut = (chars: string[]) => `${from > 0 ? '…' : ''}${chars.slice(from, chars.length - tail + 8).join('')}${tail > 8 ? '…' : ''}`;
-    return [cut(a), cut(b)];
-  };
 
   /** 번호 다시 매기기: 미리 보기 → 적용(되돌리기 한 번). */
   async function renumber(figures: boolean) {
@@ -3609,33 +2908,34 @@ export function mountEditor(root: HTMLElement): void {
     }
     // 최종본 · 보정 명세서: 보정에서는 지운 항 · 도면 번호를 다시 매기지 않는 것이 실무다.
     const amendment = view.paragraphs.some((paragraph) => paragraph.number);
-    const shade = document.createElement('div');
-    shade.className = 'basis-shade renumber-shade';
-    shade.innerHTML = `<div class="basis-ask batch-ask"><header><strong>${what} 번호 다시 매기기 — ${edits.length}곳</strong><button type="button" class="renumber-apply">적용</button><button type="button" class="batch-close">취소</button></header>${
+    const { shade, close } = openWindow(
+      root,
+      'renumber-shade',
+      `<div class="basis-ask batch-ask"><header><strong>${what} 번호 다시 매기기 — ${edits.length}곳</strong><button type="button" class="renumber-apply">적용</button><button type="button" class="batch-close">취소</button></header>${
       amendment
         ? `<p class="renumber-warn">최종본(보정) 문서입니다. 보정에서는 지운 ${what}의 번호를 다시 매기지 않고 「삭제」로 남기는 것이 실무입니다. 새로 쓰는 명세서에만 쓰세요.</p>`
         : ''
     }<div class="batch-body"><table><thead><tr><th>바꾸기 전</th><th>바꾼 뒤</th></tr></thead><tbody>${edits
       .map((edit) => {
-        const [before, after] = fragment(edit.before, edit.after);
+        const [before, after] = changedPart(edit.before, edit.after);
         return `<tr><td>${escapeHtml(before)}</td><td>${escapeHtml(after)}</td></tr>`;
       })
-      .join('')}</tbody></table></div></div>`;
-    shade.querySelector('.batch-close')!.addEventListener('click', () => shade.remove());
+      .join('')}</tbody></table></div></div>`,
+      focusDocument,
+    );
     shade.querySelector('.renumber-apply')!.addEventListener('click', () => {
-      shade.remove();
+      close();
       void run(`${what} 번호 다시 매기기`, () => editorReplaceTexts(edits.map((edit) => [edit.id, edit.after])));
     });
-    root.append(shade);
   }
 
   /** 표 창(부호 목록 · 되풀이 문장 · 문서 통계): 제목 · 머리 · 줄(마지막 칸이 문단 id 면 「가기」). */
   function showTable(title: string, header: string[], rows: { cells: string[]; go?: string | null }[], className: string) {
-    root.querySelector(`.${className}`)?.remove();
-    const shade = document.createElement('div');
-    shade.className = `basis-shade ${className}`;
     const withGo = rows.some((row) => row.go);
-    shade.innerHTML = `<div class="basis-ask batch-ask"><header><strong>${escapeHtml(title)}</strong><button type="button" class="batch-close">닫기</button></header><div class="batch-body"><table><thead><tr>${header
+    const { shade, close } = openWindow(
+      root,
+      className,
+      `<div class="basis-ask batch-ask"><header><strong>${escapeHtml(title)}</strong><button type="button" class="batch-close">닫기</button></header><div class="batch-body"><table><thead><tr>${header
       .map((cell) => `<th>${escapeHtml(cell)}</th>`)
       .join('')}${withGo ? '<th></th>' : ''}</tr></thead><tbody>${rows
       .map(
@@ -3644,15 +2944,15 @@ export function mountEditor(root: HTMLElement): void {
             withGo ? `<td>${row.go ? `<button type="button" class="table-go" data-index="${index}">가기</button>` : ''}</td>` : ''
           }</tr>`,
       )
-      .join('')}</tbody></table></div></div>`;
-    shade.querySelector('.batch-close')!.addEventListener('click', () => shade.remove());
+      .join('')}</tbody></table></div></div>`,
+      focusDocument,
+    );
     for (const button of shade.querySelectorAll<HTMLButtonElement>('.table-go')) {
       button.addEventListener('click', () => {
-        shade.remove();
+        close();
         jumpTo(rows[Number(button.dataset.index)].go!);
       });
     }
-    root.append(shade);
   }
 
   async function signList() {
@@ -3712,10 +3012,10 @@ export function mountEditor(root: HTMLElement): void {
   function openHelp() {
     // 도움말을 열었으면 처음 실행 권유는 할 일을 다 했다.
     root.querySelector<HTMLButtonElement>('.tour-invite-close')?.click();
-    openTourList(root, () =>
-      showTable('단축키 모음', ['단축키', '하는 일'], SHORTCUTS.map((cells) => ({ cells: cells.map((cell) => osKeys(cell)) })), 'shortcut-shade'),
-    );
+    openTourList(root, showShortcuts, focusDocument);
   }
+  const showShortcuts = () =>
+    showTable('단축키 모음', ['단축키', '하는 일'], SHORTCUTS.map((cells) => ({ cells: cells.map((cell) => osKeys(cell)) })), 'shortcut-shade');
 
   /** 「도구」 메뉴 · ⌘K 명령 찾기가 함께 쓰는 목록. */
   const TOOLS: { label: string; run: () => void }[] = [
@@ -3751,56 +3051,18 @@ export function mountEditor(root: HTMLElement): void {
       say('이 최종본에는 보정서가 없습니다.');
       return;
     }
-    const box = document.createElement('form');
-    box.className = 'item-ask amend-states';
-    const option = (value: AmendmentStateDto, label: string, selected: boolean) =>
-      `<option value="${value}"${selected ? ' selected' : ''}>${label}</option>`;
-    box.innerHTML = `<strong>보정서 상태 — ${list.length}건</strong>
-      <p>다시 만들 보정서는 앞서 만든 것을 「제외」나 「삭제」로 바꾼 뒤 만드세요.</p>
-      <table><thead><tr><th>보정서</th><th>날짜</th><th>상태</th></tr></thead><tbody>${list
-        .map(
-          (item, index) => `<tr><td>${escapeHtml(item.name)}</td><td>${escapeHtml(item.date)}</td><td><select data-index="${index}">${option('submitted', '제출', item.submitted)}${option('excluded', '제외', !item.submitted)}${option('deleted', '삭제', false)}</select></td></tr>`,
-        )
-        .join('')}</tbody></table>
-      <p class="amend-states-warning" aria-live="polite"></p>
-      <button type="submit">바꾸기</button><button type="button" class="item-cancel">취소</button>`;
-    const selects = [...box.querySelectorAll<HTMLSelectElement>('select')];
-    const warning = box.querySelector<HTMLParagraphElement>('.amend-states-warning')!;
-    const chosen = () => selects.map((select) => [list[Number(select.dataset.index)], select.value as AmendmentStateDto] as const);
-    const warn = () => {
-      const notes: string[] = [];
-      if (chosen().some(([item, state]) => item.submitted && state === 'excluded'))
-        notes.push('이미 제출한 보정서를 제외하고 보정서를 만들어 제출하면 요지 변경의 원인이 될 수 있습니다.');
-      if (chosen().some(([, state]) => state === 'deleted')) notes.push('「삭제」한 보정서는 최종본에서 완전히 지웁니다(이전 판은 남깁니다).');
-      warning.textContent = notes.join(' ');
-    };
-    for (const select of selects) select.addEventListener('change', warn);
-    const close = () => {
-      box.remove();
-      input.focus({ preventScroll: true });
-    };
-    box.querySelector('.item-cancel')!.addEventListener('click', close);
-    box.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape') close();
-    });
-    box.addEventListener('submit', async (event) => {
-      event.preventDefault();
-      const changed = chosen().filter(([item, state]) => state !== (item.submitted ? 'submitted' : 'excluded'));
-      close();
-      if (changed.length === 0) return;
-      try {
-        const opened = await editorSetFinAmendments(changed.map(([item, state]) => [item.name, state]));
-        if (opened) {
-          images.clear();
-          layout(opened, false);
-          say(`보정서 상태를 바꿨습니다(${changed.length}건). 최종본을 새 기준으로 다시 열었습니다.`);
-        }
-      } catch (error) {
-        fail('보정서 상태', error);
+    const changed = await askAmendmentStates(root, list, focusDocument);
+    if (changed.length === 0) return;
+    try {
+      const opened = await editorSetFinAmendments(changed);
+      if (opened) {
+        images.clear();
+        layout(opened, false);
+        say(`보정서 상태를 바꿨습니다(${changed.length}건). 최종본을 새 기준으로 다시 열었습니다.`);
       }
-    });
-    root.append(box);
-    selects[0].focus();
+    } catch (error) {
+      fail('보정서 상태', error);
+    }
   }
 
   async function comparisonTable() {
@@ -3857,10 +3119,10 @@ export function mountEditor(root: HTMLElement): void {
       else tool?.run();
     } else if (id === 'batch:generate' || id === 'batch:check') void runBatch(id === 'batch:generate' ? 'generate' : 'check');
     else if (id === 'help:tours') openHelp();
-    else if (id === 'help:shortcuts') showTable('단축키 모음', ['단축키', '하는 일'], SHORTCUTS.map((cells) => ({ cells: cells.map((cell) => osKeys(cell)) })), 'shortcut-shade');
+    else if (id === 'help:shortcuts') showShortcuts();
     else if (id === 'palette') openPalette();
     else if (id === 'go') {
-      if (view) void askGo();
+      if (view) void go();
       else needDocument('가기');
     }
   });
@@ -3906,11 +3168,12 @@ export function mountEditor(root: HTMLElement): void {
       return;
     }
     if (!html) return;
-    const shade = document.createElement('div');
-    shade.className = 'basis-shade release-notes-shade';
-    shade.innerHTML = `<div class="basis-ask batch-ask release-notes"><header><strong>서안 ${escapeHtml(updated.to)} 새 기능</strong><button type="button" class="batch-close">닫기</button></header><div class="batch-body">${html}</div></div>`;
-    shade.querySelector('.batch-close')!.addEventListener('click', () => shade.remove());
-    root.append(shade);
+    openWindow(
+      root,
+      'release-notes-shade',
+      `<div class="basis-ask batch-ask release-notes"><header><strong>서안 ${escapeHtml(updated.to)} 새 기능</strong><button type="button" class="batch-close">닫기</button></header><div class="batch-body">${html}</div></div>`,
+      focusDocument,
+    );
   })();
 
   void listen<string>('close-requested', async (event) => {
@@ -3944,7 +3207,7 @@ export function mountEditor(root: HTMLElement): void {
       let opened = result.view;
       if (result.review.length > 0) {
         say('쓸 수 없는 글자 확인 중…');
-        const choices = await reviewCp949(result.review, 'Word · XML 불러오기');
+        const choices = await reviewCp949(root, result.review, 'Word · XML 불러오기');
         say(choices ? 'HLT 만드는 중…' : '');
         opened = await editorImportFinish(choices);
       }
@@ -4035,7 +3298,14 @@ export function mountEditor(root: HTMLElement): void {
             say('청구항에 새로 넣은 말이 없습니다.');
             break;
           }
-          const action = await askBasis(basis);
+          const action = await askBasis(root, basis, {
+            go: (number) => {
+              const target = view?.paragraphs.find((paragraph) => paragraph.number === number);
+              if (target) jumpTo(target.id);
+              return Boolean(target);
+            },
+            closed: focusDocument,
+          });
           if (action?.kind === 'copy') {
             await navigator.clipboard.writeText(action.text);
             say('보정 근거 초안을 복사했습니다 — 의견서에 붙여 넣으세요.');
@@ -4088,7 +3358,7 @@ export function mountEditor(root: HTMLElement): void {
         await openDocument(editorOpen);
         break;
       case 'new-spec': {
-        const asked = await askSpecification();
+        const asked = await askSpecification(root);
         if (!asked) break;
         say('명세서 만드는 중…');
         try {
@@ -4226,7 +3496,7 @@ export function mountEditor(root: HTMLElement): void {
           // 대표도가 없는 출원도 있다 — 막지 않고 다 만든 뒤 알림만.
           notice = all.some((issue) => issue.kind === 'representative_missing') ? ' · 알림: 【대표도】가 없습니다(없는 출원이면 괜찮습니다)' : '';
           const issues = all.filter((issue) => issue.kind !== 'representative_missing');
-          if (issues.length > 0 && !(await askSubmit(issues))) {
+          if (issues.length > 0 && !(await submitReview(issues))) {
             say('제출파일 만들기를 멈췄습니다 — 고친 뒤 다시 누르세요.');
             break;
           }
@@ -4254,7 +3524,7 @@ export function mountEditor(root: HTMLElement): void {
             break;
           }
           leftButton.hidden = true;
-          const picked = await askReview(report);
+          const picked = await askReview(root, report, { find: (note) => void findIn(note.wrong, note.paragraphs), closed: focusDocument });
           if (!picked) break;
           let outcome: ReviewOutcomeDto | null = null;
           await structural('보정안 불러오기', async () => {
@@ -4286,7 +3556,7 @@ export function mountEditor(root: HTMLElement): void {
         // 통특기와 같게: 최종본에서만 · 고친 것이 없으면 「변경된 내용이 없습니다.」 · 끝나면 읽기 전용 보정서.
         try {
           const issues = await editorClaimIssues();
-          if (issues.length > 0 && !(await askCitations(issues))) {
+          if (issues.length > 0 && !(await reviewCitations(issues))) {
             say('보정서 만들기를 멈췄습니다 — 청구항 인용을 고친 뒤 다시 누르세요.');
             break;
           }

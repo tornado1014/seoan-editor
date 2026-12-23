@@ -2,6 +2,8 @@
 // 투어는 데이터(단계 목록) · 엔진은 하나. 투어는 문서를 고치지 않는다 — 단계 준비로 연 것(찾기 막대 등)은 끝낼 때 되돌린다.
 
 import { isWindows, osKeys } from './keys';
+import { escapeHtml } from './text';
+import { openWindow } from './windows';
 
 /** 설정 메뉴 자리 — 맥은 앱 메뉴, 윈도는 「도구」 끝. */
 const SETTINGS_MENU = isWindows() ? '「도구 › 설정…」' : '「서안 통특기 › 설정…」';
@@ -350,36 +352,34 @@ export function runTour(root: HTMLElement, tour: Tour, onEnd: () => void = () =>
 }
 
 /** 도움말: 기능 투어 목록(묶음별) · 단축키 모음. */
-export function openHelp(root: HTMLElement, showShortcuts: () => void): void {
-  root.querySelector('.help-shade')?.remove();
-  const shade = document.createElement('div');
-  shade.className = 'basis-shade help-shade';
+export function openHelp(root: HTMLElement, showShortcuts: () => void, closed?: () => void): void {
   // 묶음 차례 = 툴바 차례(처음이라면 → 파일 → 편집 → 보기 → 도구 → 점검 → 보정).
   const ORDER = ['처음이라면', '파일', '편집', '보기', '도구', '점검', '보정(OA 대응)'];
   const groups = [...new Set(TOURS.map((tour) => tour.group))].sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b));
-  const escape = (text: string) =>
-    text.replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch]!);
-  shade.innerHTML = `<div class="basis-ask batch-ask help-ask"><header><strong>도움말 — 기능 투어</strong><button type="button" class="help-shortcuts">단축키 모음</button><button type="button" class="batch-close">닫기</button></header><div class="batch-body"><p class="help-lead">기능을 고르면 실제 화면에서 그 기능의 단추 · 칸을 차례로 짚어 줍니다(← → 로 이동 · Esc 로 끝내기).</p>${groups
+  const { shade, close } = openWindow(
+    root,
+    'help-shade',
+    `<div class="basis-ask batch-ask help-ask"><header><strong>도움말 — 기능 투어</strong><button type="button" class="help-shortcuts">단축키 모음</button><button type="button" class="batch-close">닫기</button></header><div class="batch-body"><p class="help-lead">기능을 고르면 실제 화면에서 그 기능의 단추 · 칸을 차례로 짚어 줍니다(← → 로 이동 · Esc 로 끝내기).</p>${groups
     .map(
       (group) =>
-        `<section><h3>${escape(group)}</h3><ul>${TOURS.filter((tour) => tour.group === group)
+        `<section><h3>${escapeHtml(group)}</h3><ul>${TOURS.filter((tour) => tour.group === group)
           .map(
             (tour) =>
-              `<li><button type="button" class="help-tour" data-tour="${tour.id}"><strong>${escape(osKeys(tour.title))}</strong><span>${escape(osKeys(tour.summary))}</span></button></li>`,
+              `<li><button type="button" class="help-tour" data-tour="${tour.id}"><strong>${escapeHtml(osKeys(tour.title))}</strong><span>${escapeHtml(osKeys(tour.summary))}</span></button></li>`,
           )
           .join('')}</ul></section>`,
     )
-    .join('')}</div></div>`;
-  shade.querySelector('.batch-close')!.addEventListener('click', () => shade.remove());
+    .join('')}</div></div>`,
+    closed,
+  );
   shade.querySelector('.help-shortcuts')!.addEventListener('click', () => {
-    shade.remove();
+    close();
     showShortcuts();
   });
   for (const button of shade.querySelectorAll<HTMLButtonElement>('.help-tour')) {
     button.addEventListener('click', () => {
-      shade.remove();
+      close();
       runTour(root, TOURS.find((tour) => tour.id === button.dataset.tour)!);
     });
   }
-  root.append(shade);
 }

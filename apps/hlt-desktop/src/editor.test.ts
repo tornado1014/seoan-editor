@@ -1097,6 +1097,7 @@ describe('page editing', () => {
     field.value = '【0002】';
     box.requestSubmit();
     expect(root.querySelector('.go-ask')).toBeNull();
+    await settle();
     expect(root.querySelector('.editor-status')!.textContent).toBe('가기: 【0002】');
     type(root, 'X');
     await settle(500);
@@ -1601,6 +1602,7 @@ describe('page editing', () => {
     box.querySelector<HTMLInputElement>('.go-text')!.value = '2';
     box.requestSubmit();
     expect(root.querySelector('.go-ask')).toBeNull();
+    await settle();
     type(root, 'X');
     await settle(500);
     expect(last('editor_replace_text')).toEqual(['editor_replace_text', expect.objectContaining({ paragraphId: 'paragraph:2' })]);
@@ -1758,6 +1760,17 @@ describe('page editing', () => {
     expect(strip(root).textContent).toBe('점검 통과');
     expect(root.querySelectorAll('.nk-live').length).toBe(0);
     await settle(500);
+  });
+
+  test('점검 창: 【대표도】 없음만 걸려도 빈 창이 아니라 그 까닭이 보인다', async () => {
+    liveIssues = [issueOf('warning', null)];
+    const root = await open();
+    await settle(10);
+    submitAnswer = [{ kind: 'representative_missing', paragraph_id: null, detail: '도면이 있는데 【대표도】가 없습니다' }];
+    strip(root).click();
+    await settle(10);
+    expect(root.querySelector('.submit-ask strong')!.textContent).toBe('제출 전 점검 — 1건');
+    expect([...root.querySelectorAll('.submit-ask li')].map((row) => row.textContent)).toEqual(['도면이 있는데 【대표도】가 없습니다']);
   });
 
   test('상시 점검: 도구 메뉴에서 끄면 표시 · 띠가 사라지고 fetch 가 안 불린다 · 켜면 돌아온다', async () => {
@@ -3161,6 +3174,14 @@ describe('릴리스 노트', () => {
     expect([...shade.querySelectorAll('h3')].map((h) => h.textContent)).toEqual(['서안 0.6.46', '서안 0.6.45']);
     shade.querySelector<HTMLButtonElement>('.batch-close')!.click();
     expect(root.querySelector('.release-notes-shade')).toBeNull();
+  });
+
+  test('새 기능 창이 떠 있으면 키가 뒤 문서로 가지 않고 · Esc 로 닫으면 문서로 돌아간다', async () => {
+    const { root } = await mountWith({ from: '0.6.44', to: '0.6.46' }, async () => new Response(JSON.stringify(RELEASES)));
+    expect(root.querySelector('.release-notes-shade')!.contains(document.activeElement)).toBe(true);
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(root.querySelector('.release-notes-shade')).toBeNull();
+    expect(document.activeElement).toBe(root.querySelector('.caret-input'));
   });
 
   test('업데이트가 아니거나 노트를 못 받으면 띄우지 않는다', async () => {
