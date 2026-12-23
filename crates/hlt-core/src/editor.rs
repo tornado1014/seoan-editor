@@ -1020,7 +1020,16 @@ impl EditorSession {
                 .find(|cell| cell.id == cell_id)
                 .ok_or_else(|| editor_error("cell"))?;
             let edited = splice(&cells(&cell.inlines), &text.chars().collect::<Vec<_>>());
+            let before = std::mem::take(&mut cell.image_ids);
             set_cell(cell, &edited);
+            // 표를 단 문단도 칸 그림을 센다 — 지운 그림이 거기 남으면 굽기가 닻 수가 다르다고 거절한다.
+            let removed: Vec<String> = before
+                .into_iter()
+                .filter(|id| !cell.image_ids.contains(id))
+                .collect();
+            for paragraph in &mut model.paragraphs {
+                paragraph.image_ids.retain(|id| !removed.contains(id));
+            }
             Ok(())
         })
     }
@@ -3396,46 +3405,56 @@ fn renumber(model: &mut HmlDocument) {
     model.summary.content_paragraph_count = model.paragraphs.len() as u64;
 }
 
-/// 절마다 표제 문단(그 절의 첫 표제)의 글.
-fn heading_texts(model: &HmlDocument) -> std::collections::BTreeMap<String, String> {
-    let mut out = std::collections::BTreeMap::new();
+/// 구조 창에 적힌 이름(절 기록)이 표제 글과 같은 절 → 그 표제 문단(그 절의 첫 표제)의 id.
+fn registered_headings(model: &HmlDocument) -> std::collections::BTreeMap<String, String> {
+    let mut first = std::collections::BTreeMap::new();
     for paragraph in &model.paragraphs {
         if let (Some(section), Some(_)) = (&paragraph.section_id, &paragraph.marker) {
-            out.entry(section.clone())
-                .or_insert_with(|| paragraph.text.trim().to_string());
+            first.entry(section.as_str()).or_insert(paragraph);
         }
     }
-    out
-}
-
-/// 구조 창에 적힌 이름(절 기록)이 표제 글과 같은 절.
-fn registered_headings(model: &HmlDocument) -> std::collections::BTreeSet<String> {
-    let texts = heading_texts(model);
     model
         .sections
         .iter()
-        .filter(|section| texts.get(&section.id) == Some(&section.title))
-        .map(|section| section.id.clone())
+        .filter_map(|section| {
+            let heading = first.get(section.id.as_str())?;
+            (heading.text.trim() == section.title).then(|| (section.id.clone(), heading.id.clone()))
+        })
         .collect()
 }
 
 /// 표제 글을 고쳤으면(번호 다시 매기기 등) 통특기 왼쪽 구조 창의 이름도 새 글로 — 안 그러면 구조 창만 옛 번호로 남는다.
-/// 연 파일에서 이름과 글이 이미 달랐던 절(`registered` 에 없다)은 건드리지 않는다.
-fn rename_sections(model: &mut HmlDocument, registered: &std::collections::BTreeSet<String>) {
+/// 연 파일에서 이름과 글이 이미 달랐던 절(`registered` 에 없다)은 건드리지 않는다. 표제 앞에 끼운 문단(【표 1】 넣기)이나 표제를
+/// 나눈 앞 조각은 이름을 바꾸지 않는다 — 옛 표제가 그 절에 그대로 있는데 구조 창에서만 사라진다.
+fn rename_sections(
+    model: &mut HmlDocument,
+    registered: &std::collections::BTreeMap<String, String>,
+) {
     /// 절 기록의 이름 칸(바이트).
     const NAME_BYTES: usize = 51;
-    let texts = heading_texts(model);
     for section in &mut model.sections {
-        let Some(text) = texts.get(&section.id).filter(|text| {
-            registered.contains(&section.id)
-                && **text != section.title
-                && text.starts_with('【')
-                && text.ends_with('】')
-                && encoding_rs::EUC_KR.encode(text).0.len() <= NAME_BYTES
-        }) else {
+        let Some(heading) = registered.get(&section.id) else {
             continue;
         };
-        section.title.clone_from(text);
+        let mut own = model
+            .paragraphs
+            .iter()
+            .filter(|paragraph| paragraph.section_id.as_ref() == Some(&section.id));
+        if own.clone().any(|other| other.text.trim() == section.title) {
+            continue;
+        }
+        let Some(text) = own
+            .find(|paragraph| paragraph.id == *heading)
+            .map(|paragraph| paragraph.text.trim())
+            .filter(|text| {
+                text.starts_with('【')
+                    && text.ends_with('】')
+                    && encoding_rs::EUC_KR.encode(text).0.len() <= NAME_BYTES
+            })
+        else {
+            continue;
+        };
+        section.title = text.to_string();
         section.kind = crate::hml::section_kind(text).to_string();
         section.level = crate::hml::section_level(text, &[]);
     }
@@ -3673,6 +3692,13 @@ fn split_cells(model: &mut HmlDocument, index: usize, edited: Vec<Cell>, page_br
             })
             .collect();
         paragraph.source_line_bytes.clear();
+        // 새 문단으로 간 그림의 닻도 옮긴다 — 앞 문단을 가리킨 채면 다음에 넣는 그림이 그 앞에 끼어, 화면과 저장 파일의 그림
+        // 차례가 갈리고 「그림 바꾸기」가 다른 그림을 덮는다.
+        for image in &mut model.images {
+            if image.cell_id.is_none() && paragraph.image_ids.contains(&image.id) {
+                image.paragraph_id = Some(paragraph.id.clone());
+            }
+        }
         replacements.push(paragraph);
     }
     model.paragraphs.splice(index..=index, replacements);

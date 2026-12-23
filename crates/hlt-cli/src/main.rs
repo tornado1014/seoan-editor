@@ -1691,7 +1691,9 @@ fn ordered(operations: &[EditOperation]) -> Result<Vec<&EditOperation>, CoreErro
     let back = |id: &str| std::cmp::Reverse(paragraph_index(id).unwrap_or(0));
     let mut order: Vec<(usize, &EditOperation)> = operations.iter().enumerate().collect();
     order.sort_by_key(|(at, operation)| match operation {
-        EditOperation::Picture { .. } | EditOperation::Cell { .. } => (0, back(""), 0, 0),
+        // 그림 바꾸기가 맨 먼저 — 칸 글을 고치며 `_` 를 빼면 그림이 줄어 뒤 그림의 id 가 당겨진다.
+        EditOperation::Picture { .. } => (0, back(""), 0, 0),
+        EditOperation::Cell { .. } => (0, back(""), 1, 0),
         // 같은 문단이면 그 뒤에 넣는 그림이 먼저(글을 나눠도 마지막 조각 뒤에 남는다) · 그림이 여럿이면 뒤에 적은 것부터.
         EditOperation::InsertPicture {
             insert_picture_after: id,

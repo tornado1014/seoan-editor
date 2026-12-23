@@ -2914,3 +2914,145 @@ fn a_changed_title_shows_in_the_marks_and_the_table() {
     assert_eq!(labels, ["발명의 명칭", "【0001】"]);
     assert_eq!(rows[0].before, "시험 장치{TEST APPARATUS}");
 }
+
+/// 그림 앞에서 문단을 나눈 뒤 그림을 더 넣어도 화면과 저장 파일의 그림 차례가 같다 — 옛 닻이 남아 새 그림이 앞에 끼면
+/// 「그림 바꾸기」가 다른 그림을 덮었다.
+#[test]
+fn a_picture_moved_by_a_split_keeps_its_place_before_a_new_one() {
+    let temp = tempfile::tempdir().unwrap();
+    let fin = synthetic_fin(temp.path());
+    let mut session = EditorSession::open(&fin).unwrap();
+    let picture = |width: u32| {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(width, 30, image::Rgb([0, 0, 0]))
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        bytes.into_inner()
+    };
+    let place = |session: &EditorSession| {
+        let field = session
+            .paragraphs()
+            .into_iter()
+            .position(|p| p.text.trim() == "【기술분야】")
+            .unwrap();
+        session.paragraphs()[field + 1..]
+            .iter()
+            .map(|p| p.id.clone())
+            .collect::<Vec<_>>()
+    };
+    let first = place(&session)[0].clone();
+    session.insert_picture(&first, &picture(60)).unwrap();
+    // 그림 문단 앞에 글을 쓰고 그림 앞에서 나눈다.
+    let anchor = place(&session)[1].clone();
+    session.replace_text(&anchor, "그림 \n_ 끝").unwrap();
+    session
+        .insert_picture(&place(&session)[1], &picture(120))
+        .unwrap();
+    // 문서 차례대로 【기술분야】 그림의 너비(점) — 자리가 아니라 그림 알맹이로 견준다.
+    let widths = |session: &EditorSession| -> Vec<u32> {
+        let mut images: Vec<_> = session.document.images.iter().collect();
+        images.sort_by_key(|image| {
+            let index: usize = image.paragraph_id["paragraph:".len()..].parse().unwrap();
+            (index, image.occurrence)
+        });
+        images[..2]
+            .iter()
+            .map(|image| {
+                let png = session.image_png(image.object_code).unwrap();
+                image::load_from_memory(&png).unwrap().width()
+            })
+            .collect()
+    };
+    let saved = |session: &mut EditorSession| {
+        let output = temp.path().join("저장.HLT");
+        std::fs::copy(session.materialize().unwrap(), &output).unwrap();
+        widths(&EditorSession::open(&output).unwrap())
+    };
+    // 새 그림이 옛 그림 앞에 들어갔다.
+    assert_eq!(widths(&session), [120, 60]);
+    assert_eq!(saved(&mut session), [120, 60]);
+    // 첫 그림(새 것)을 바꾸면 그것만 바뀐다.
+    let first = session
+        .document
+        .images
+        .iter()
+        .find(|image| image.paragraph_id == place(&session)[2])
+        .unwrap()
+        .id
+        .clone();
+    session.replace_picture(&first, &picture(200)).unwrap();
+    assert_eq!(widths(&session), [200, 60]);
+    assert_eq!(saved(&mut session), [200, 60]);
+}
+
+/// 표제 앞에 끼운 문단은 그 절의 이름이 되지 않는다 — 【청구범위】 앞에 【표 1】 을 넣으면 통특기 구조 창에서 【청구범위】 가 사라졌다.
+#[test]
+fn an_item_put_before_a_heading_does_not_take_its_name_in_the_outline() {
+    let temp = tempfile::tempdir().unwrap();
+    let fin = synthetic_fin(temp.path());
+    let titles = |session: &EditorSession| -> Vec<String> {
+        session
+            .document
+            .sections
+            .iter()
+            .map(|section| section.title.clone())
+            .collect()
+    };
+    let id = |session: &EditorSession, text: &str| {
+        session
+            .paragraphs()
+            .into_iter()
+            .find(|p| p.text.trim() == text)
+            .unwrap()
+            .id
+    };
+    let opened = titles(&EditorSession::open(&fin).unwrap());
+    assert!(opened.contains(&"【청구범위】".to_string()), "{opened:?}");
+    let mut session = EditorSession::open(&fin).unwrap();
+    let claims = id(&session, "【청구범위】");
+    session.insert_item(&claims, true, "표", "1").unwrap();
+    assert_eq!(titles(&session), opened);
+    // 표제 앞에 글을 끼워 나눠도 같다.
+    let mut session = EditorSession::open(&fin).unwrap();
+    let claim = id(&session, "【청구항 2】");
+    session
+        .replace_text(&claim, "【청구항 5】\n새 장치.\n【청구항 2】")
+        .unwrap();
+    assert_eq!(titles(&session), opened);
+    // 표제 글을 고치면 이름도 따라간다.
+    let mut session = EditorSession::open(&fin).unwrap();
+    let claim = id(&session, "【청구항 2】");
+    session.replace_text(&claim, "【청구항 3】").unwrap();
+    assert!(titles(&session).contains(&"【청구항 3】".to_string()));
+}
+
+/// 표 칸 글에서 그림 자리(`_`)를 빼면 그 그림이 지워진다 — 연 파일의 칸 그림은 닻 수가 다르다며 고침이 통째로 거절됐다.
+#[test]
+fn a_picture_in_a_cell_of_an_opened_file_can_be_removed() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("의견서.HLT");
+    hlt_core::save_new_opinion_as_new(&path, hlt_core::WriteOptions::default()).unwrap();
+    let mut session = EditorSession::open(&path).unwrap();
+    let body = session.paragraphs()[1].id.clone();
+    session.insert_table(&body, 1, 2).unwrap();
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(20, 20, image::Rgb([0, 0, 0]))
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    for at in 0..2 {
+        let cell = session.document.cells[at].id.clone();
+        session
+            .insert_picture_in_cell(&cell, 0, bytes.get_ref())
+            .unwrap();
+    }
+    let saved = temp.path().join("저장.HLT");
+    std::fs::copy(session.materialize().unwrap(), &saved).unwrap();
+    let mut session = EditorSession::open(&saved).unwrap();
+    assert_eq!(session.document.images.len(), 2);
+    let cell = session.document.cells[0].id.clone();
+    session.replace_cell_text(&cell, "글만").unwrap();
+    assert_eq!(session.document.images.len(), 1);
+    assert_eq!(session.cell_text(&cell).as_deref(), Some("글만"));
+    let other = session.document.cells[1].id.clone();
+    assert_eq!(session.cell_text(&other).as_deref(), Some("_"));
+}
