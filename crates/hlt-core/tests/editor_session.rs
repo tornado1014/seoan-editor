@@ -2693,6 +2693,47 @@ fn a_changed_representative_figure_is_reported() {
     assert_eq!(amended_items(&export), ["청구항 1 정정"]);
 }
 
+/// 새로 붙인 서열목록도 보정서에 담기지 않는다 — 말없이 빠뜨리지 않고 `not_included` 로 알린다.
+#[test]
+fn a_newly_attached_sequence_listing_is_reported() {
+    let temp = tempfile::tempdir().unwrap();
+    let fin = final_with(
+        temp.path(),
+        "<description-of-embodiments><p num=\"0002\">실시 글이다.</p></description-of-embodiments>",
+    );
+    let listing = temp.path().join("seq.xml");
+    std::fs::write(
+        &listing,
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ST26SequenceListing dtdVersion=\"V1_3\" fileName=\"seq.xml\"><SequenceTotalQuantity>1</SequenceTotalQuantity></ST26SequenceListing>\n",
+    )
+    .unwrap();
+    let mut session = EditorSession::open(&fin).unwrap();
+    session.insert_sequence_listing(&listing).unwrap();
+    let error = amend_final(&fin, &mut session).unwrap_err();
+    assert_eq!(error.details["reason"], "amendment_not_included");
+    assert_eq!(error.details["where"], "서열목록");
+    replace_starting(&mut session, "몸체를", "몸체와 바닥을 포함하는 장치.");
+    let export = amend_final(&fin, &mut session).unwrap();
+    assert_eq!(export.not_included, ["서열목록"]);
+    assert_eq!(amended_items(&export), ["청구항 1 정정"]);
+}
+
+/// 표 · 식으로 시작하는 항목의 표제 바로 아래에 새로 쓴 줄: 이을 번호 문단이 없다 — 말없이 빠뜨리지 않고 거절한다.
+#[test]
+fn a_new_line_above_a_leading_formula_is_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let fin = final_with(
+        temp.path(),
+        "<description-of-embodiments><p num=\"0002\"><maths num=\"1\"><img id=\"i0009\" he=\"20\" wi=\"40\" file=\"pat00001.jpg\" img-format=\"jpg\"/></maths></p>\n<p num=\"0003\">여기서 a는 b이다.</p></description-of-embodiments>",
+    );
+    let mut session = EditorSession::open(&fin).unwrap();
+    let heading = "【발명을 실시하기 위한 구체적인 내용】";
+    replace_starting(&mut session, heading, &format!("{heading}\n새 글이다."));
+    replace_starting(&mut session, "몸체를", "몸체와 바닥을 포함하는 장치.");
+    let error = amend_final(&fin, &mut session).unwrap_err();
+    assert_eq!(error.details["reason"], "new_paragraph_alone");
+}
+
 /// 명칭 보정은 보정서에 실리니 보정 표시와 대비표에도 나온다(대비표 맨 앞 줄).
 #[test]
 fn a_changed_title_shows_in_the_marks_and_the_table() {
