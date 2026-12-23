@@ -59,6 +59,7 @@
         "export-amendment",
         "print-pdf",
         "render",
+        "check-submission",
         "check-numbers",
         "validate-kipo-xml",
         "check-claims",

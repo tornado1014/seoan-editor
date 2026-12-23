@@ -112,6 +112,22 @@ fn the_contract_schema_lists_exactly_the_commands_of_the_table() {
     assert_eq!(listed, table);
 }
 
+/// 스킬 문서(`skills/seoan/SKILL.md`)가 모르는 명령은 하네스가 못 쓴다 — 명령을 더하면 문서에도 적는다.
+#[test]
+fn the_skill_document_mentions_every_command() {
+    let skill =
+        std::fs::read_to_string(support::repo_root().join("skills/seoan/SKILL.md")).unwrap();
+    let words: std::collections::BTreeSet<&str> = skill
+        .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '-'))
+        .collect();
+    let missing: Vec<String> = commands()
+        .iter()
+        .map(|entry| entry["name"].as_str().unwrap().to_string())
+        .filter(|name| !words.contains(name.as_str()))
+        .collect();
+    assert!(missing.is_empty(), "SKILL.md 에 없는 명령: {missing:?}");
+}
+
 fn request_schema(command: &str) -> jsonschema::JSONSchema {
     let (_, help) = run(&["help", command]);
     let schema = help["result"]["request_schema"].clone();

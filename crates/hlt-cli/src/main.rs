@@ -23,6 +23,7 @@ use hlt_core::{
 use serde::Serialize;
 
 mod audit;
+mod check;
 mod commands;
 mod render;
 
@@ -1636,7 +1637,8 @@ struct EditRequest {
     operations: Vec<EditOperation>,
 }
 
-/// 편집기 고침 한 가지: 문단 글(`\n` = 줄 나누기 · 청구항 줄 수가 바뀌는 보정) · 앞 문단에 붙이기(줄 줄이기) · 그림 바꾸기(도면 보정).
+/// 편집기 고침 한 가지: 문단 글(`\n` = 줄 나누기 · 청구항 줄 수가 바뀌는 보정) · 앞 문단에 붙이기(줄 줄이기) · 표 칸 글 ·
+/// 그림 바꾸기(도면 보정) · 그림 넣기(문단 뒤 · 종이보다 크면 줄인다).
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(untagged)]
 enum EditOperation {
@@ -1646,6 +1648,14 @@ enum EditOperation {
     },
     Merge {
         merge: String,
+    },
+    Cell {
+        cell_id: String,
+        text: String,
+    },
+    InsertPicture {
+        insert_picture_after: String,
+        image: String,
     },
     Picture {
         image_id: String,
@@ -1683,8 +1693,8 @@ struct EditResult {
 }
 
 /// 편집기 고침을 걸고 새 이름으로 저장한다(보정서생성 앞 단계: `edit-as-new` → `export-amendment <fin> <after.HLT> <out.fin>`).
-/// id 는 입력 파일의 `inspect` 문단 · 그림 id 다. 고칠 때마다 문단 id 가 차례대로 다시 매겨지므로 그림 바꾸기를 먼저,
-/// 문단 고침은 뒤 문단부터 건다(앞 문단 번호가 밀리지 않는다).
+/// id 는 입력 파일의 `inspect` 문단 · 칸 · 그림 id 다. 고칠 때마다 문단 id 가 차례대로 다시 매겨지므로 칸 글 · 그림 바꾸기를
+/// 먼저, 문단 고침은 뒤 문단부터 건다(앞 문단 번호가 밀리지 않는다 · 같은 문단이면 그 뒤에 넣는 그림이 먼저).
 fn run_edit_as_new(args: &[String], stdout: &mut impl Write) -> u8 {
     const COMMAND: &str = "edit-as-new";
     // 보정서까지(선택): `--amendment <새.fin> --dta-name <이름.dta> --date <YYYY-MM-DD>` — 같은 세션에서 낸다.
@@ -1722,31 +1732,42 @@ fn run_edit_as_new(args: &[String], stdout: &mut impl Write) -> u8 {
         let mut session = hlt_core::EditorSession::open(Path::new(input))?;
         let mut review_outcome = None;
         let mut order: Vec<&EditOperation> = request.operations.iter().collect();
+        let index = |id: &str| {
+            id.strip_prefix("paragraph:")
+                .and_then(|n| n.parse::<i64>().ok())
+                .unwrap_or(0)
+        };
         order.sort_by_key(|operation| match operation {
-            EditOperation::Picture { .. } => (0, 0),
-            // 보정안은 문단 차례를 바꾸니 맨 나중에(다른 고침의 id 는 입력 파일 기준).
-            EditOperation::Review { .. } => (2, 0),
+            EditOperation::Picture { .. } | EditOperation::Cell { .. } => (0, 0, 0),
+            EditOperation::InsertPicture {
+                insert_picture_after: id,
+                ..
+            } => (1, -index(id), 0),
             EditOperation::Text {
                 paragraph_id: id, ..
             }
-            | EditOperation::Merge { merge: id } => {
-                let index = id
-                    .strip_prefix("paragraph:")
-                    .and_then(|n| n.parse::<i64>().ok())
-                    .unwrap_or(0);
-                (1, -index)
-            }
+            | EditOperation::Merge { merge: id } => (1, -index(id), 1),
+            // 보정안은 문단 차례를 바꾸니 맨 나중에(다른 고침의 id 는 입력 파일 기준).
+            EditOperation::Review { .. } => (2, 0, 0),
         });
+        let read_picture = |path: &str| {
+            std::fs::read(path).map_err(|_| CoreError::new(ErrorCode::IoError, COMMAND, false))
+        };
         for operation in order {
             match operation {
                 EditOperation::Text { paragraph_id, text } => {
                     session.replace_text(paragraph_id, text)?;
                 }
                 EditOperation::Merge { merge } => session.merge_with_previous(merge)?,
+                EditOperation::Cell { cell_id, text } => {
+                    session.replace_cell_text(cell_id, text)?
+                }
+                EditOperation::InsertPicture {
+                    insert_picture_after,
+                    image,
+                } => session.insert_picture(insert_picture_after, &read_picture(image)?)?,
                 EditOperation::Picture { image_id, image } => {
-                    let bytes = std::fs::read(image)
-                        .map_err(|_| CoreError::new(ErrorCode::IoError, COMMAND, false))?;
-                    session.replace_picture(image_id, &bytes)?;
+                    session.replace_picture(image_id, &read_picture(image)?)?;
                 }
                 EditOperation::Review {
                     review,
@@ -1923,8 +1944,7 @@ fn run_generate_hlt(args: &[String], stdout: &mut impl Write) -> u8 {
     }
 }
 
-// 표 구조 편집은 생성 소스(.docx/.hml/.xml)의 의미 모델을 고친 뒤 HLT 를 다시 굽는다.
-// HLT 를 되읽어 의미 모델로 되돌리는 경로는 아직 없다.
+// 표 구조 편집은 원본(.HLT · .docx · .hml · .xml …)의 의미 모델을 고친 뒤 HLT 를 다시 굽는다.
 fn run_table_edit_plan(args: &[String], stdout: &mut impl Write) -> u8 {
     let [command, input, operations_flag, operations_path] = args else {
         return table_edit_plan_usage(stdout);
