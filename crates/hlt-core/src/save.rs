@@ -662,14 +662,20 @@ fn ensure_output_missing(output: &Path, source: &str) -> Result<(), CoreError> {
     }
 }
 
-/// 출력이 될 임시 파일. 하드 링크로 이름만 붙여 그대로 출력이 되므로 보통 새 파일과 같은 권한(umask)으로 만든다 —
-/// tempfile 기본값(0600)이면 공유 폴더에 저장한 문서를 다른 사람이 못 연다.
+/// 출력이 될 임시 파일. 하드 링크로 이름만 붙여 그대로 출력이 되므로 보통 새 파일과 똑같이 만든다 — tempfile 기본값이면
+/// 유닉스는 권한 0600(공유 폴더에 저장한 문서를 다른 사람이 못 연다), 윈도는 「임시 파일」 속성이 출력에 남는다
+/// (그 속성이 붙은 파일은 폴더 동기화 · 복제가 건너뛸 수 있다).
 fn output_temporary(prefix: &str, parent: &Path) -> std::io::Result<tempfile::NamedTempFile> {
-    let mut builder = tempfile::Builder::new();
-    builder.prefix(prefix).suffix(".HLT.tmp");
-    #[cfg(unix)]
-    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
-    builder.tempfile_in(parent)
+    tempfile::Builder::new()
+        .prefix(prefix)
+        .suffix(".HLT.tmp")
+        .make_in(parent, |path| {
+            fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(path)
+        })
 }
 
 /// 다 쓴 `staged` 를 `target` 자리에 바꿔 끼운다(같은 폴더 · 한 번에). 있던 파일의 권한을 이어받는다 — 저장했다고
