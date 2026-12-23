@@ -1144,18 +1144,18 @@ fn save_current(
     if with_session(state, window, |session| Ok(session.read_only))? {
         return Err(refused("read_only_save"));
     }
-    let (source, stamp) = state
+    let (opened, stamp) = state
         .slot(window.label())
         .lock()
         .map(|slot| (slot.source.clone(), slot.stamp))
         .unwrap_or_default();
-    let source = source.filter(|path| {
+    let source = opened.clone().filter(|path| {
         path.extension()
             .and_then(|value| value.to_str())
             .is_some_and(|value| value.eq_ignore_ascii_case("hlt"))
     });
     let name = stem(&window.title().unwrap_or_default());
-    let ask_name = || pick_save(app, &format!("{name}.HLT"), "HLT");
+    let ask_name = || pick_save_beside(app, opened.as_deref(), &format!("{name}.HLT"), "HLT");
     let path = match source {
         // 연 뒤 다른 곳(통특기 · 다른 앱 · 동기화)에서 바뀐 파일이면 덮기 전에 묻는다 — 말없이 덮으면 그쪽 고침이 사라진다.
         Some(path) if changed_since(stamp, &path) => {
@@ -1200,16 +1200,26 @@ fn save_current(
     refuse_if_open_elsewhere(state, window, &path)?;
     keep_history(app, &path);
     with_session(state, window, |session| session.save_over(&path))?;
+    saved_to(app, window, state, &path);
+    Ok(Some(path))
+}
+
+/// 저장한 뒤(⌘S · 「다른 이름으로 저장」 둘 다 여기로): 이 탭은 이제 그 파일의 문서다 — 다음 저장 · 바뀜 확인 · 최근 문서 ·
+/// 탭 이름이 모두 그 파일을 따른다. ⛔ 한쪽만 하면 다른 이름으로 저장한 뒤의 ⌘S 가 옛 원본을 덮는다.
+fn saved_to(
+    app: &AppHandle,
+    window: &Window,
+    state: &State<'_, EditorState>,
+    path: &std::path::Path,
+) {
     if let Ok(mut slot) = state.slot(window.label()).lock() {
-        crate::source_pane::retarget_logged(app, &mut slot, path.clone());
-        slot.stamp = stamp_of(&path);
+        crate::source_pane::retarget_logged(app, &mut slot, path.to_path_buf());
     }
     crate::recovery::discard(app, window.label());
-    crate::recent::changed(window.app_handle(), Some(&path));
+    crate::recent::changed(app, Some(path));
     if let Some(name) = path.file_name() {
         let _ = window.set_title(&name.to_string_lossy());
     }
-    Ok(Some(path))
 }
 
 /// 자동 저장(고친 뒤 손을 멈추면 화면이 부른다): 고친 것이 있으면 지금 판을 복구본으로 두고, 없으면 복구본을 지운다.
@@ -2161,42 +2171,77 @@ pub fn append_log(app: &AppHandle, line: &str) -> Result<(), CoreError> {
 }
 
 fn pick_save(app: &AppHandle, name: &str, extension: &str) -> Option<PathBuf> {
-    app.dialog()
+    pick_save_beside(app, None, name, extension)
+}
+
+/// 저장 자리를 묻는다 — 처음 보이는 폴더 = `beside`(이 탭의 파일)가 있는 폴더.
+fn pick_save_beside(
+    app: &AppHandle,
+    beside: Option<&std::path::Path>,
+    name: &str,
+    extension: &str,
+) -> Option<PathBuf> {
+    let mut dialog = app
+        .dialog()
         .file()
         .set_file_name(name)
-        .add_filter(extension, &[extension])
-        .blocking_save_file()?
-        .into_path()
-        .ok()
+        .add_filter(extension, &[extension]);
+    if let Some(folder) = beside
+        .and_then(std::path::Path::parent)
+        .filter(|folder| !folder.as_os_str().is_empty())
+    {
+        dialog = dialog.set_directory(folder);
+    }
+    dialog.blocking_save_file()?.into_path().ok()
+}
+
+/// 저장 대화상자의 기본 이름: 이 탭의 파일과 같은 이름(파일이 없는 문서면 `fallback`).
+/// 읽기 전용 문서의 새 HLT 는 `_사본` 을 붙인다 — 지키려고 연 원본의 이름을 그대로 권하지 않는다.
+fn default_name(
+    source: Option<&std::path::Path>,
+    fallback: &str,
+    copy: bool,
+    extension: &str,
+) -> String {
+    let stem = source
+        .and_then(std::path::Path::file_stem)
+        .map_or(fallback.into(), |stem| stem.to_string_lossy());
+    format!("{stem}{}.{extension}", if copy { "_사본" } else { "" })
 }
 
 /// 다른 이름으로 저장 — 덮어쓰기는 저장 대화상자가 이미 물었다(`save_over` = 옆 임시 파일에 쓴 뒤 바꿔 끼운다).
+/// 그 뒤로는 새 파일의 문서다(⌘S 는 새 파일에 쓰고 원본은 그대로 남는다).
 #[tauri::command]
 pub async fn editor_save_as(
     window: Window,
     app: AppHandle,
     state: State<'_, EditorState>,
 ) -> Result<Option<String>, CoreError> {
-    let Some(path) = pick_save(&app, "편집본.HLT", "HLT") else {
+    let (source, read_only) = state
+        .slot(window.label())
+        .lock()
+        .map(|slot| {
+            (
+                slot.source.clone(),
+                slot.session
+                    .as_ref()
+                    .is_some_and(|session| session.read_only),
+            )
+        })
+        .unwrap_or_default();
+    let name = default_name(source.as_deref(), "편집본", read_only, "HLT");
+    let Some(path) = pick_save_beside(&app, source.as_deref(), &name, "HLT") else {
         return Ok(None);
     };
     refuse_if_open_elsewhere(&state, &window, &path)?;
     keep_history(&app, &path);
-    // 읽기 전용 문서는 사본을 만들면 그 사본을 고치는 문서가 된다(원본은 그대로).
-    let unlocked = with_session(&state, &window, |session| {
+    with_session(&state, &window, |session| {
         session.save_over(&path)?;
-        Ok(std::mem::take(&mut session.read_only))
+        // 읽기 전용 문서는 사본을 만들면 그 사본을 고치는 문서가 된다(원본은 그대로).
+        session.read_only = false;
+        Ok(())
     })?;
-    if unlocked {
-        if let Ok(mut slot) = state.slot(window.label()).lock() {
-            crate::source_pane::retarget_logged(&app, &mut slot, path.clone());
-            slot.stamp = stamp_of(&path);
-        }
-        crate::recent::changed(&app, Some(&path));
-        if let Some(name) = path.file_name() {
-            let _ = window.set_title(&name.to_string_lossy());
-        }
-    }
+    saved_to(&app, &window, &state, &path);
     Ok(Some(path.display().to_string()))
 }
 
@@ -2209,7 +2254,13 @@ pub async fn editor_print_pdf(
 ) -> Result<Option<String>, CoreError> {
     let font = system_batang()
         .ok_or_else(|| CoreError::new(ErrorCode::IoError, "font_batang_missing", false))?;
-    let Some(path) = pick_save(&app, "인쇄.pdf", "pdf") else {
+    let source = state
+        .slot(window.label())
+        .lock()
+        .ok()
+        .and_then(|slot| slot.source.clone());
+    let name = default_name(source.as_deref(), "인쇄", false, "pdf");
+    let Some(path) = pick_save_beside(&app, source.as_deref(), &name, "pdf") else {
         return Ok(None);
     };
     // 덮어쓰기는 저장 대화상자가 이미 물었다.
@@ -2232,23 +2283,8 @@ pub async fn editor_export_docx(
         .lock()
         .ok()
         .and_then(|slot| slot.source.clone());
-    let name = source
-        .as_deref()
-        .and_then(|path| path.file_stem())
-        .and_then(|stem| stem.to_str())
-        .unwrap_or("편집본");
-    let mut dialog = app
-        .dialog()
-        .file()
-        .set_file_name(format!("{name}.docx"))
-        .add_filter("docx", &["docx"]);
-    if let Some(folder) = source.as_deref().and_then(|path| path.parent()) {
-        dialog = dialog.set_directory(folder);
-    }
-    let Some(path) = dialog
-        .blocking_save_file()
-        .and_then(|path| path.into_path().ok())
-    else {
+    let name = default_name(source.as_deref(), "편집본", false, "docx");
+    let Some(path) = pick_save_beside(&app, source.as_deref(), &name, "docx") else {
         return Ok(None);
     };
     // 덮어쓰기는 저장 대화상자가 이미 물었다. 옆 임시 파일에 다 쓴 뒤 바꿔 끼워 실패해도 옛 파일이 남는다.
@@ -2746,6 +2782,74 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// 다른 이름으로 저장한 뒤의 ⌘S 는 새 파일로 간다(원본은 그대로) — 이어 쓰는 파일 · 바뀜 표지가 새 파일이다.
+    #[test]
+    fn saving_under_a_new_name_moves_the_tab_to_the_new_file() {
+        let dir = scratch("save-as");
+        let (original, copy) = (dir.join("출원본.HLT"), dir.join("수정본.HLT"));
+        hlt_core::save_new_opinion_as_new(&original, hlt_core::WriteOptions::default()).unwrap();
+        let before = std::fs::read(&original).unwrap();
+        let mut slot = Slot::default();
+        slot.swap_session(Some(EditorSession::open(&original).unwrap()));
+        slot.source = Some(original.clone());
+        slot.stamp = stamp_of(&original);
+        let edit_and_save = |slot: &mut Slot, text: &str, path: &std::path::Path| {
+            let session = slot.session.as_mut().unwrap();
+            let body = session.paragraphs()[1].id.clone();
+            session.replace_text(&body, text).unwrap();
+            session.save_over(path).unwrap();
+            crate::source_pane::retarget(None, slot, path.to_path_buf()).unwrap();
+        };
+        edit_and_save(&mut slot, "첫 고침", &copy);
+        assert_eq!(slot.source.as_deref(), Some(copy.as_path()));
+        assert!(!changed_since(slot.stamp, &copy));
+        // ⌘S 가 쓰는 자리는 `slot.source` 다.
+        let next = slot.source.clone().unwrap();
+        edit_and_save(&mut slot, "이어서 더 길게 고침", &next);
+        assert!(
+            !changed_since(slot.stamp, &copy),
+            "같은 이름으로 다시 저장해도 표지를 새로 적는다"
+        );
+        assert_eq!(std::fs::read(&original).unwrap(), before);
+        assert!(
+            EditorSession::open(&copy)
+                .unwrap()
+                .paragraphs()
+                .iter()
+                .any(|paragraph| paragraph.text == "이어서 더 길게 고침")
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn save_dialogs_suggest_the_name_of_the_open_file() {
+        let source = std::path::Path::new("/a/명세서 1.2.HLT");
+        assert_eq!(
+            default_name(Some(source), "편집본", false, "HLT"),
+            "명세서 1.2.HLT"
+        );
+        assert_eq!(
+            default_name(Some(source), "인쇄", false, "pdf"),
+            "명세서 1.2.pdf"
+        );
+        assert_eq!(
+            default_name(
+                Some(std::path::Path::new("/a/최종본.fin")),
+                "편집본",
+                false,
+                "HLT"
+            ),
+            "최종본.HLT"
+        );
+        // 읽기 전용(원본 보호)이면 원본 이름을 그대로 권하지 않는다 · 파일이 없는 문서는 정한 이름.
+        assert_eq!(
+            default_name(Some(source), "편집본", true, "HLT"),
+            "명세서 1.2_사본.HLT"
+        );
+        assert_eq!(default_name(None, "편집본", false, "HLT"), "편집본.HLT");
+        assert_eq!(default_name(None, "인쇄", false, "pdf"), "인쇄.pdf");
     }
 
     #[test]

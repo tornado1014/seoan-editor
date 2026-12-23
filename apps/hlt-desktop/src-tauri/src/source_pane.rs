@@ -277,8 +277,10 @@ fn persist_to(file: &Path, slot: &Slot) -> Result<(), String> {
 }
 
 /// 문서 경로가 바뀌거나 처음 생길 때(저장 · 다른 이름으로 저장)는 모두 여기로 — 기억도 같이 따라간다.
-/// 옛 열쇠가 있으면 새 열쇠로 옮기고, 없는데 든 원문이 있으면 새 열쇠로 적는다.
+/// 옛 열쇠가 있으면 새 열쇠로 옮기고, 없는데 든 원문이 있으면 새 열쇠로 적는다. 방금 쓴 파일의 표지도 여기서 새로 적는다
+/// (같은 이름으로 저장해도 — 안 적으면 다음 저장이 「다른 곳에서 바뀌었다」고 잘못 묻는다).
 pub fn retarget(file: Option<&Path>, slot: &mut Slot, new: PathBuf) -> Result<(), String> {
+    slot.stamp = crate::editor::stamp_of(&new);
     let old = slot.source.replace(new.clone());
     if old.as_deref() == Some(new.as_path()) {
         return Ok(()); // 같은 경로로 다시 저장(⌘S) — 기억 파일을 다시 쓰지 않는다
