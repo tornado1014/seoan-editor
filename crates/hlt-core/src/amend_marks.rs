@@ -1180,9 +1180,12 @@ fn citations(text: &str) -> Vec<Citation> {
     let mut out = Vec::new();
     let mut at = 0;
     'scan: while at < chars.len() {
-        let rest: String = chars[at..].iter().collect();
         for word in ALL {
-            if rest.starts_with(word) {
+            // 남은 글을 글자마다 새로 만들지 않는다 — 긴 청구항(서열 · 화합물)에서 점검이 눈에 띄게 느려진다.
+            if word
+                .chars()
+                .eq(chars[at..].iter().copied().take(word.chars().count()))
+            {
                 out.push(Citation::AllPrevious);
                 at += word.chars().count();
                 continue 'scan;

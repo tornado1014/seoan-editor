@@ -38,7 +38,53 @@ pub struct RenumberPlan {
 }
 
 /// 번호 뒤에 이어 쓰는 연결어(「제1항 내지 제3항」 · 「도 2a 및 2b」).
-const LINKS: [&str; 9] = [",", "또는", "내지", "~", "및", "과", "와", "-", "·"];
+const LINKS: [&str; 13] = [
+    ",",
+    "또는",
+    "내지",
+    "~",
+    "∼",
+    "～",
+    "및/또는",
+    "및",
+    "과",
+    "와",
+    "-",
+    "–",
+    "·",
+];
+
+/// 「항」으로 시작하지만 청구항이 아닌 말(「제2 항체」 · 「제3 항목」)의 「항」 다음.
+const NOT_CLAIM: [&str; 28] = [
+    "체",
+    "원",
+    "목",
+    "암",
+    "균",
+    "생",
+    "산화",
+    "산성",
+    "진균",
+    "염",
+    "혈",
+    "바이러스",
+    "응고",
+    "응집",
+    "공기",
+    "온",
+    "복",
+    "로",
+    "구토",
+    "히스타민",
+    "우울",
+    "당뇨",
+    "비만",
+    "노화",
+    "종양",
+    "경련",
+    "미생물",
+    "알레르기",
+];
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -238,13 +284,17 @@ fn anchor(chars: &[char], at: usize, kind: Kind) -> Option<((usize, usize), usiz
     }
 }
 
-/// 청구항 번호 뒤 「항」(있으면).
+/// 청구항 번호 뒤 「항」(있으면). 「제2 항체」 · 「제2 항-CD3 항체」의 「항」은 아니다.
 fn after_claim(chars: &[char], end: usize) -> usize {
     let next = spaces(chars, end);
-    if chars.get(next) == Some(&'항') {
-        next + 1
-    } else {
+    if chars.get(next) != Some(&'항')
+        || NOT_CLAIM.iter().any(|word| starts(chars, next + 1, word))
+        || chars.get(next + 1) == Some(&'-')
+            && chars.get(next + 2).is_some_and(char::is_ascii_alphabetic)
+    {
         end
+    } else {
+        next + 1
     }
 }
 
@@ -267,18 +317,26 @@ fn leads_to_claim(chars: &[char], mut end: usize) -> bool {
     false
 }
 
-/// `at` 의 연결어와 그 뒤(빈칸을 건너뛴) 자리.
+/// `at` 의 연결어와 그 뒤(빈칸을 건너뛴) 자리. 겹친 연결어(「4, 5, 및 6」)는 마지막 것.
 fn link(chars: &[char], at: usize) -> Option<(&'static str, usize)> {
-    let at = spaces(chars, at);
-    let link = LINKS.iter().find(|link| starts(chars, at, link))?;
-    Some((*link, spaces(chars, at + link.chars().count())))
+    let (mut found, mut at) = (None, spaces(chars, at));
+    while let Some(link) = LINKS.iter().find(|link| starts(chars, at, link)) {
+        at = spaces(chars, at + link.chars().count());
+        found = Some((*link, at));
+    }
+    found
 }
 
-/// 도면 번호 뒤 붙은 글자(3a · 3A).
+/// 도면 번호 뒤 붙은 글자(3a · 3A · 3(a)).
 fn after_figure(chars: &[char], end: usize) -> usize {
-    (end..chars.len())
+    let end = (end..chars.len())
         .find(|k| !chars[*k].is_ascii_alphabetic())
-        .unwrap_or(chars.len())
+        .unwrap_or(chars.len());
+    let at = spaces(chars, end);
+    let part = chars.get(at) == Some(&'(')
+        && chars.get(at + 1).is_some_and(char::is_ascii_alphabetic)
+        && chars.get(at + 2) == Some(&')');
+    if part { at + 3 } else { end }
 }
 
 /// 개수를 세는 말 · 단위(번호에 붙거나 한 칸 띄어 온다). 「중」은 넣지 않는다(「3중 어느 한 항」).
@@ -314,6 +372,14 @@ fn counts(chars: &[char], end: usize, kind: Kind) -> bool {
         return true;
     }
     if chars.get(end) == Some(&',') && (1..=3).all(|k| digit(end + k)) && !digit(end + 4) {
+        return true;
+    }
+    // 화합물 이름의 자리 번호(「4-메틸벤젠」).
+    if chars.get(end) == Some(&'-')
+        && chars
+            .get(end + 1)
+            .is_some_and(|ch| ch.is_alphabetic() && !matches!(ch, '제' | '청' | '도'))
+    {
         return true;
     }
     let attached = chars.get(end) != Some(&' ');
@@ -433,7 +499,8 @@ fn cited(chars: &[char], kind: Kind) -> Vec<Cited> {
                 let last = numbers.len() - 1;
                 for k in (1..marks.len()).rev() {
                     let together = marks[k].1 == Mark::Ordinal
-                        || ["내지", "~", "-", "또는"].contains(&marks[k].0);
+                        || ["내지", "~", "∼", "～", "-", "–", "또는", "및/또는"]
+                            .contains(&marks[k].0);
                     if marks[k - 1].1 != marks[k].1 || !together {
                         break;
                     }
@@ -752,5 +819,62 @@ mod tests {
         ] {
             assert_eq!(changed(text, Kind::Figure), expected, "{text}");
         }
+    }
+
+    /// 번역문에 흔한 묶음(「4, 5, 및 6」 · 물결표 여러 꼴 · 「및/또는」)의 뒤 번호도 고친다 — 두고 가면 말없이 딴 항 · 도면이 된다.
+    #[test]
+    fn numbers_after_doubled_links_and_other_tildes_are_followed() {
+        let map: BTreeMap<u32, u32> = (1..=9).map(|n| (n, n + 10)).collect();
+        let changed = |text: &str, kind| {
+            let chars: Vec<char> = text.chars().collect();
+            rewrite(&chars, &cited(&chars, kind), &map)
+        };
+        for (text, expected) in [
+            (
+                "청구항 4, 5, 및 6 중 어느 한 항",
+                "청구항 14, 15, 및 16 중 어느 한 항",
+            ),
+            ("청구항 4, 5, 또는 6에", "청구항 14, 15, 또는 16에"),
+            ("제4, 제5, 및 제6항 중", "제14, 제15, 및 제16항 중"),
+            ("청구항 4∼6 중 어느", "청구항 14∼16 중 어느"),
+            ("제1항, 및 4개의 볼트", "제11항, 및 4개의 볼트"),
+        ] {
+            assert_eq!(changed(text, Kind::Claim), expected, "{text}");
+        }
+        for (text, expected) in [
+            ("도 3, 4, 및 5a를 본다", "도 13, 14, 및 15a를 본다"),
+            ("도 3 및/또는 4를 본다", "도 13 및/또는 14를 본다"),
+            ("도 3∼5는", "도 13∼15는"),
+            ("도 3～5는", "도 13～15는"),
+            ("도 3–5는", "도 13–15는"),
+            ("도 3(a) 및 4(b)는", "도 13(a) 및 14(b)는"),
+            ("도 3 (a)와 4 (b)는", "도 13 (a)와 14 (b)는"),
+            ("도 3, 및 4개의 홈", "도 13, 및 4개의 홈"),
+            // 화합물 이름의 번호는 도면이 아니다.
+            ("도 3, 4-메틸벤젠", "도 13, 4-메틸벤젠"),
+        ] {
+            assert_eq!(changed(text, Kind::Figure), expected, "{text}");
+        }
+    }
+
+    /// 「제2 항체」 · 「제2 항목」의 「항」은 청구항이 아니다 — 고치지도, 없는 항이라 알리지도 않는다.
+    #[test]
+    fn words_that_begin_with_the_claim_word_are_not_citations() {
+        let paragraphs = doc(&[
+            "【청구항 1】",
+            "제1 항체 및 제2 항체를 포함하는 조성물.",
+            "【청구항 3】",
+            "제1항에 있어서, 제3 항체 및 제3항체, 제3 항-CD3 항체, 제3 항원, 제3 항목을 더 포함하는 조성물.",
+            "【청구항 4】",
+            "제3항 또는 제 3 항에 있어서, 제2 내지 제4 항체, 제2 항암제를 포함하는 조성물.",
+        ]);
+        let plan = claim_renumber(&paragraphs).unwrap();
+        assert_eq!(plan.dangling, []);
+        assert_eq!(plan.skipped, []);
+        assert_eq!(after(&plan.edits, "p3"), None);
+        assert_eq!(
+            after(&plan.edits, "p5").as_deref(),
+            Some("제2항 또는 제 2 항에 있어서, 제2 내지 제4 항체, 제2 항암제를 포함하는 조성물.")
+        );
     }
 }

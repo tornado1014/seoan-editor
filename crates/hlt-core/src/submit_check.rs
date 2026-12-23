@@ -708,17 +708,20 @@ fn section_of<'a>(
     Some((description[at], body))
 }
 
-/// 【도면의 간단한 설명】 한 줄이 말하는 도면 — 본문보다 넓게 읽는다(「도 1-3」 · 「도면 1」 · 「제1도」): 못 읽은 꼴을
-/// 빠진 도면이라 하지 않게.
+/// 【도면의 간단한 설명】 한 줄이 말하는 도면 — 본문보다 넓게 읽는다(「도 1-3」 · 「도 1부터 도 3까지」 · 「도 1, 2, 및 3」 ·
+/// 「도 1a~c」 · 「도면 1」 · 「제1도」): 못 읽은 꼴을 빠진 도면이라 하지 않게.
 fn listed_figures(text: &str) -> Vec<String> {
-    let text: String = text
-        .replace("도면", "도")
-        .chars()
-        .map(|ch| match ch {
-            '-' | '–' | '—' | '∼' | '～' => '~',
-            _ => ch,
-        })
-        .collect();
+    let mut text = text.replace("도면", "도").replace("부터", "~");
+    if text.contains("까지") {
+        text = text.replace("에서 도", "~ 도");
+    }
+    for word in ["내지", "-", "–", "—", "∼", "～"] {
+        text = text.replace(word, "~");
+    }
+    for word in ["및/또는", "및", "또는", "/"] {
+        text = text.replace(word, ",");
+    }
+    let text = spelled_figures(&text);
     let mut out = figure_mentions(&text);
     for (at, _) in text.match_indices('제') {
         let rest = text[at + '제'.len_utf8()..].trim_start();
@@ -731,6 +734,45 @@ fn listed_figures(text: &str) -> Vec<String> {
         {
             out.push(name.to_lowercase());
         }
+    }
+    out
+}
+
+/// 겹친 쉼표는 하나로 · 앞 번호를 줄여 쓴 글자(「1a, b」 · 「1a~c」)는 번호를 붙여(「1a, 1b」).
+fn spelled_figures(text: &str) -> String {
+    let mut out = String::new();
+    let mut number = String::new();
+    let mut comma = false;
+    let mut rest = text;
+    while let Some(ch) = rest.chars().next() {
+        let token: String = rest
+            .chars()
+            .take_while(char::is_ascii_alphanumeric)
+            .collect();
+        if token.is_empty() {
+            if !(ch == ',' && comma) {
+                out.push(ch);
+            }
+            if !ch.is_whitespace() {
+                comma = ch == ',';
+            }
+            if !ch.is_whitespace() && !matches!(ch, ',' | '~') {
+                number.clear();
+            }
+            rest = &rest[ch.len_utf8()..];
+            continue;
+        }
+        let digits: String = token.chars().take_while(char::is_ascii_digit).collect();
+        if digits.is_empty() && token.len() == 1 {
+            out.push_str(&number);
+        } else if !digits.is_empty() && token.len() == digits.len() + 1 {
+            number = digits;
+        } else {
+            number.clear();
+        }
+        out.push_str(&token);
+        comma = false;
+        rest = &rest[token.len()..];
     }
     out
 }
@@ -879,7 +921,7 @@ fn unread_signs(description: &[&EditorParagraph]) -> Option<SubmitIssue> {
     let text: String = list
         .iter()
         .flat_map(|p| p.text.chars())
-        .filter(|ch| !ch.is_whitespace() && !matches!(ch, '.' | '-' | '_'))
+        .filter(|ch| ch.is_alphanumeric())
         .collect();
     if text.is_empty()
         || ["없음", "없다", "없습니다", "생략", "생략한다"]
@@ -1647,6 +1689,15 @@ mod tests {
             (&["도 3은 사시도이다."], &["3a", "3b"]),
             (&["도 3a 및 도 3b는 사시도이다."], &["3"]),
             (&["제1도는 사시도이고, 도면 2는 단면도이다."], &["1", "2"]),
+            (&["도 1, 2, 및 3은 사시도이다."], &["1", "2", "3"]),
+            (&["도 1/2 및/또는 3은 사시도이다."], &["1", "2", "3"]),
+            (&["도 1부터 도 3까지는 사시도이다."], &["1", "2", "3"]),
+            (&["도 1에서 도 3까지는 사시도이다."], &["1", "2", "3"]),
+            (&["도 1A-C는 사시도이다."], &["1A", "1B", "1C"]),
+            (
+                &["도 1a 내지 c는 사시도, 도 2a, b는 단면도이다."],
+                &["1a", "1b", "1c", "2a", "2b"],
+            ),
             // 표로 적은 설명(【표 1】 표제가 있어도).
             (
                 &[
@@ -1661,6 +1712,15 @@ mod tests {
         ] {
             assert_eq!(found(brief, drawn), [], "{brief:?}");
         }
+        // 「까지」가 없으면 「도 1에서 도 3」은 범위가 아니다 · 「a 부재」의 글자는 도면 글자가 아니다.
+        assert_eq!(
+            found(&["도 1에서 도 3의 부재를 뗀 모습이다."], &["1", "2", "3"]),
+            [missing("2")]
+        );
+        assert_eq!(
+            found(&["도 1a는 사시도, b 부재의 확대도이다."], &["1a", "1b"]),
+            [missing("1b")]
+        );
         // 하나도 못 읽으면 도면마다가 아니라 한 줄.
         let unread = found(&["사시도 · 단면도이다."], &["1", "2"]);
         assert_eq!(unread.len(), 1);
@@ -1692,6 +1752,7 @@ mod tests {
             &["10\u{13}몸체\u{13}\u{12}"],
             &["【표 1】", "10\u{13}몸체\u{13}\u{12}"],
             &["해당 없음."],
+            &["(없음)"],
             &[""],
             &[],
         ] {
