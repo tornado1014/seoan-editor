@@ -464,6 +464,10 @@ pub fn amendment_marks_with(
             continue;
         }
         marks.changed.push(unit.label.clone());
+        // 표제만 남기고 아래 내용을 다 지운 항목은 표시할 문단이 없다.
+        if unit.parts.is_empty() {
+            continue;
+        }
         // 지금 글의 문단 경계: 문단 k 는 joined 의 [starts[k], starts[k] + 길이).
         let mut starts = Vec::with_capacity(unit.parts.len());
         let mut at = 0usize;

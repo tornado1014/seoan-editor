@@ -2368,6 +2368,23 @@ fn a_new_line_right_under_the_reference_signs_heading_rides_in_the_amendment() {
     }
 }
 
+/// 도면 · 청구항의 내용을 다 지워 표제만 남아도 보정 표시가 멈추지 않는다.
+#[test]
+fn an_emptied_figure_is_marked_as_changed() {
+    let temp = tempfile::tempdir().unwrap();
+    let fin = synthetic_fin(temp.path());
+    let mut session = EditorSession::open(&fin).unwrap();
+    let paragraphs = session.paragraphs();
+    let at = paragraphs
+        .iter()
+        .find(|p| p.text.trim() == "【도 1】")
+        .unwrap();
+    // 표제 바로 뒤에 넣은 【도 1a】 가 그림을 가져가 【도 1】 은 비었다.
+    session.insert_item(&at.id, false, "도", "1a").unwrap();
+    let marks = session.amendment_marks().unwrap();
+    assert_eq!(marks.changed, ["도 1"]);
+}
+
 /// 대표도는 보정서에 담기지 않는다 — 다른 고침과 함께면 `not_included` 로 알리고, 대표도만 바꿨으면 「변경 없음」이 아니라
 /// 담기지 않는다고 거절한다.
 #[test]
