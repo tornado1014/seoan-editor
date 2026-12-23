@@ -7,6 +7,7 @@ import type { EditorViewDto, PlannedImageDto, PlannedPageDto } from './contracts
 import { AUTOSAVE_MS, mountEditor } from './editor';
 import { basisDraft, goTarget, toCsv } from './text';
 import { sectionOf } from './editor-view';
+import { SUBMIT_GROUPS } from './review-dialogs';
 import tourSource from './tour.ts?raw';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
@@ -90,7 +91,7 @@ let sourceRemembered: string | null = null;
 let sourceLoadError: unknown = null;
 let sourceGate: Promise<void> | null = null;
 let findError: unknown = null;
-let renumberAnswer: unknown[] = [];
+let renumberAnswer: unknown[] | Record<string, unknown[]> = [];
 let signAnswer: unknown[] = [];
 let keysAnswer: (string | null)[] = [];
 let basisAnswer: unknown = null;
@@ -237,8 +238,8 @@ beforeEach(() => {
         return keysAnswer;
       case 'editor_sign_table':
         return signAnswer;
-      case 'editor_renumber_plan':
-        return renumberAnswer;
+      case 'editor_renumber_preview':
+        return { dangling: [], skipped: [], ...(Array.isArray(renumberAnswer) ? { edits: renumberAnswer } : renumberAnswer) };
       case 'editor_replace_texts':
       case 'editor_fix_double_spaces':
         return view(texts);
@@ -429,6 +430,13 @@ function press(root: HTMLElement, key: string) {
 }
 
 const q = (root: HTMLElement, selector: string) => root.querySelector<HTMLButtonElement>(selector)!;
+/** 「도구」 단추 메뉴의 항목 하나를 고른다. */
+async function runTool(root: HTMLElement, label: string) {
+  q(root, '[data-action="tools"]').click();
+  await settle(10);
+  (menus.at(-1) as unknown as { text: string; action: () => void }[]).find((item) => item.text === label)!.action();
+  await settle(10);
+}
 const last = (name: string) => calls.filter(([command]) => command === name).at(-1);
 const glyphs = (root: HTMLElement) => Array.from(root.querySelectorAll('.nk-glyph')).map((glyph) => glyph.textContent).join('');
 
@@ -1311,14 +1319,18 @@ describe('page editing', () => {
     const head = [...root.querySelectorAll('.batch-body th')].map((th) => th.textContent);
     expect(head[0]).toBe('파일');
     expect(head.slice(-2)).toEqual(['합계', '열지 못함']);
+    // 칸은 점검 종류마다 하나 · 차례대로 — 종류가 늘어도 수가 제 머리 아래에 있어야 한다.
+    const counts: Record<string, number> = { sign_shared: 2, citation: 1 };
+    const row = ['a.HLT', ...SUBMIT_GROUPS.map(([kind]) => String(counts[kind] ?? 0)), '3', ''];
+    expect(head.slice(1, -2)).toEqual(SUBMIT_GROUPS.map(([, name]) => name.replace(/\(.*\)$/, '')));
     const first = [...root.querySelectorAll('.batch-body tbody tr')][0];
-    expect([...first.querySelectorAll('td')].map((td) => td.textContent)).toEqual(['a.HLT', '0', '0', '0', '0', '0', '2', '1', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '3', '']);
+    expect([...first.querySelectorAll('td')].map((td) => td.textContent)).toEqual(row);
     expect(root.querySelector('.editor-status')!.textContent).toBe('폴더 제출 전 점검 — 2개 파일 · 걸린 파일 1');
     q(root, '.batch-csv').click();
     await settle(10);
     const [, args] = last('editor_save_csv')!;
     expect((args as { name: string }).name).toBe('제출 전 점검.csv');
-    expect((args as { text: string }).text.split('\r\n')[1]).toBe('"a.HLT","0","0","0","0","0","2","1","0","0","0","0","0","0","0","0","0","0","0","0","0","0","3",""');
+    expect((args as { text: string }).text.split('\r\n')[1]).toBe(row.map((cell) => `"${cell}"`).join(','));
   });
 
   test('toCsv: 따옴표 · 쉼표 · 줄바꿈이 든 칸', () => {
@@ -1656,13 +1668,7 @@ describe('page editing', () => {
     const long = '부재를 포함하고, 상기 부재는 기판 위에 놓이는 것을 특징으로 하는, 제3항에 있어서 그 밖의 부재를 더 포함하는 장치.';
     texts = ['【청구항 1】', '장치.', '【청구항 3】', long];
     const root = await open();
-    const tool = async (label: string) => {
-      q(root, '[data-action="tools"]').click();
-      await settle(10);
-      const items = menus[menus.length - 1] as unknown as { text: string; action: () => void }[];
-      items.find((item) => item.text === label)!.action();
-      await settle(10);
-    };
+    const tool = (label: string) => runTool(root, label);
     renumberAnswer = [];
     await tool('청구항 번호 다시 매기기…');
     expect(root.querySelector('.editor-status')!.textContent).toBe('청구항 번호가 이미 차례대로입니다.');
@@ -1684,6 +1690,33 @@ describe('page editing', () => {
     await settle(10);
     expect((last('editor_replace_texts')![1] as { edits: string[][] }).edits[0]).toEqual(['paragraph:2', '【청구항 2】']);
     expect(root.querySelector('.renumber-shade')).toBeNull();
+  });
+
+  test('번호 다시 매기기: 지운 항의 인용과 고치지 않은 번호를 보이고 · 그 자리로 간다', async () => {
+    texts = ['【청구항 1】', '장치.', '【청구항 3】', '제2항에 있어서, 제1항의 돌기와 4개의 볼트.'];
+    const root = await open();
+    renumberAnswer = {
+      edits: [{ id: 'paragraph:2', before: '【청구항 3】', after: '【청구항 2】' }],
+      dangling: [{ id: 'paragraph:3', number: 2, context: '제2항에 있어서', collides: true }],
+      skipped: [{ id: 'paragraph:1', number: 4, context: '돌기와 4개의 <볼트>', collides: false }],
+    };
+    await runTool(root, '청구항 번호 다시 매기기…');
+    const left = [...root.querySelectorAll('.renumber-left')];
+    expect(left.map((box) => box.querySelector('strong')!.textContent)).toEqual([
+      '문서에 없는 청구항을 가리키는 인용 1곳 — 고치지 않으니 먼저 확인하세요',
+      '개수 · 치수로 보아 고치지 않은 번호 1곳 — 인용이면 손으로 고치세요',
+    ]);
+    expect(left[0].querySelector('em')!.textContent).toBe('매긴 뒤 다른 청구항을 가리킴');
+    expect(left[1].querySelector('span')!.textContent).toBe('돌기와 4개의 <볼트>');
+    expect(left[1].querySelector('em')).toBeNull();
+    expect(q(root, '.renumber-apply').textContent, '인용이 딴 항을 가리키게 되면 단추 이름으로도 알린다').toBe('그래도 적용');
+    left[1].querySelector<HTMLButtonElement>('.table-go')!.click();
+    await settle(10);
+    expect(root.querySelector('.renumber-shade')).toBeNull();
+    expect(last('editor_replace_texts'), '가기는 아무것도 고치지 않는다').toBeUndefined();
+    type(root, '새');
+    await settle(500);
+    expect((last('editor_replace_text')![1] as { paragraphId: string }).paragraphId).toBe('paragraph:1');
   });
 
   test('번호 다시 매기기: 최종본(식별번호가 있는 문서)이면 보정 실무 경고', async () => {

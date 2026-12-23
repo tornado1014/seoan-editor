@@ -344,7 +344,6 @@ export const editorSourceRemembered = () => invoke<string | null>('editor_source
 export const editorParagraphKeys = () => invoke<(string | null)[]>('editor_paragraph_keys');
 /** 번호 다시 매기기: 바꿀 문단(전 · 후 글). */
 export type RenumberEditDto = { id: string; before: string; after: string };
-export const editorRenumberPlan = (figures: boolean) => invoke<RenumberEditDto[]>('editor_renumber_plan', { figures });
 /** 사람이 봐야 하는 번호 하나 — `collides` = 매긴 뒤 그 번호가 다른 항 · 도면의 것이 된다. */
 export type RenumberCitationDto = { id: string; number: number; context: string; collides: boolean };
 /** 번호 다시 매기기 계획: `dangling` = 지운(없는) 항 · 도면을 가리키는 인용, `skipped` = 개수 · 치수로 보아 고치지 않은 번호. */

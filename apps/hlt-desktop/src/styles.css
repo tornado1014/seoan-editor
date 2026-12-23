@@ -415,6 +415,11 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); box-sha
 .batch-body th, .batch-body td { border: 1px solid var(--line-soft); padding: .3rem .55rem; text-align: left; vertical-align: top; }
 .batch-body th { background: var(--sunken); position: sticky; top: 0; font-weight: 600; }
 .renumber-warn { margin: .5rem 1rem 0; padding: .5rem .75rem; background: var(--warn-soft); border: 1px solid var(--warn-line); border-radius: var(--r-control); color: var(--warn-ink); }
+.renumber-left { margin-bottom: .75rem; }
+.renumber-left ul { list-style: none; margin: .3rem 0 0; padding: 0; }
+.renumber-left li { display: flex; gap: .5rem; align-items: center; padding: .25rem 0; border-bottom: 1px solid var(--line-soft); }
+.renumber-left li span { flex: 1; }
+.renumber-left em { font-style: normal; color: var(--warn-ink); }
 
 /* 명령 찾기(⌘K) */
 .palette-shade { align-items: flex-start; padding-top: 12vh; }

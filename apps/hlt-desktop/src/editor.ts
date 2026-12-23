@@ -44,7 +44,7 @@ import {
   editorBatchGenerate,
   editorBatchStop,
   editorSaveCsv,
-  editorRenumberPlan,
+  editorRenumberPreview,
   editorSignTable,
   editorFixDoubleSpaces,
   editorReplaceTexts,
@@ -118,6 +118,7 @@ import {
   type SourceDto,
   type AlignmentDto,
   type ParagraphMarkDto,
+  type RenumberCitationDto,
   type DescriptionNoteDto,
   type ReviewOutcomeDto,
 } from './contracts';
@@ -2067,7 +2068,6 @@ export function mountEditor(root: HTMLElement): void {
   });
   // 한글 조합: 조합 중인 글은 커서 자리에 덧그리고, 조합이 끝나면 넣는다. 입력 칸은 늘 넣은 뒤 비운다
   // (WebKit 은 마지막 input 이 compositionend 앞에 올 때가 있다 — 어느 쪽이 먼저 와도 한 번만 넣는다).
-  input.addEventListener('compositionstart', () => (composing = true));
   // 툴바 · 배율 단추를 눌러도 포커스를 문서에 둔다 — 단추로 가 버리면 되돌리기 · 화살표 · 글쇠가 쪽을 다시 누를 때까지 문서에 닿지 않는다.
   // 조합 중이면 포커스가 떠나야 글자가 맺히므로 그때만 보냈다가 돌려준다(창을 여는 단추는 그 뒤에 창이 포커스를 가져간다).
   for (const bar of root.querySelectorAll<HTMLElement>('.editor-toolbar, .zoom-box')) {
@@ -2083,6 +2083,7 @@ export function mountEditor(root: HTMLElement): void {
       back = false;
     });
   }
+  input.addEventListener('compositionstart', () => (composing = true));
   input.addEventListener('compositionend', () => {
     composing = false;
     const text = input.value;
@@ -3019,26 +3020,44 @@ export function mountEditor(root: HTMLElement): void {
     openTable(root, { title, header, rows: rows.map((cells) => ({ cells })), className: 'batch-shade' }, { csv: () => void csv() }, focusDocument);
   }
 
-  /** 번호 다시 매기기: 미리 보기 → 적용(되돌리기 한 번). */
+  /** 번호 다시 매기기: 미리 보기 → 적용(되돌리기 한 번). 고치지 않는 번호(지운 항의 인용 · 개수로 본 수)는 따로 보이고 그 자리로 간다. */
   async function renumber(figures: boolean) {
     if (!view) return;
     await commit();
     const what = figures ? '도면' : '청구항';
-    const edits = await editorRenumberPlan(figures);
+    const { edits, dangling, skipped } = await editorRenumberPreview(figures);
     if (edits.length === 0) {
       say(`${what} 번호가 이미 차례대로입니다.`);
       return;
     }
     // 최종본 · 보정 명세서: 보정에서는 지운 항 · 도면 번호를 다시 매기지 않는 것이 실무다.
     const amendment = view.paragraphs.some((paragraph) => paragraph.number);
+    // 매긴 뒤 그 번호가 다른 항의 것이 되면 인용이 말없이 딴 항을 가리키고, 그때는 인용 점검도 잡지 못한다.
+    const collides = dangling.some((citation) => citation.collides);
+    const left = [...dangling, ...skipped];
+    const citations = (title: string, rows: RenumberCitationDto[], from: number) =>
+      rows.length
+        ? `<div class="renumber-left"><strong>${title}</strong><ul>${rows
+            .map(
+              (row, index) =>
+                `<li><span>${escapeHtml(row.context)}</span>${
+                  row.collides ? `<em>매긴 뒤 다른 ${what}을 가리킴</em>` : ''
+                }<button type="button" class="table-go" data-index="${from + index}">가기</button></li>`,
+            )
+            .join('')}</ul></div>`
+        : '';
     const { shade, close } = openWindow(
       root,
       'renumber-shade',
-      `<div class="basis-ask batch-ask"><header><strong>${what} 번호 다시 매기기 — ${edits.length}곳</strong><button type="button" class="renumber-apply">적용</button><button type="button" class="batch-close">취소</button></header>${
+      `<div class="basis-ask batch-ask"><header><strong>${what} 번호 다시 매기기 — ${edits.length}곳</strong><button type="button" class="renumber-apply">${collides ? '그래도 적용' : '적용'}</button><button type="button" class="batch-close">취소</button></header>${
       amendment
         ? `<p class="renumber-warn">최종본(보정) 문서입니다. 보정에서는 지운 ${what}의 번호를 다시 매기지 않고 「삭제」로 남기는 것이 실무입니다. 새로 쓰는 명세서에만 쓰세요.</p>`
         : ''
-    }<div class="batch-body"><table><thead><tr><th>바꾸기 전</th><th>바꾼 뒤</th></tr></thead><tbody>${edits
+    }<div class="batch-body">${citations(`문서에 없는 ${what}을 가리키는 인용 ${dangling.length}곳 — 고치지 않으니 먼저 확인하세요`, dangling, 0)}${citations(
+      `개수 · 치수로 보아 고치지 않은 번호 ${skipped.length}곳 — 인용이면 손으로 고치세요`,
+      skipped,
+      dangling.length,
+    )}<table><thead><tr><th>바꾸기 전</th><th>바꾼 뒤</th></tr></thead><tbody>${edits
       .map((edit) => {
         const [before, after] = changedPart(edit.before, edit.after);
         return `<tr><td>${escapeHtml(before)}</td><td>${escapeHtml(after)}</td></tr>`;
@@ -3046,6 +3065,12 @@ export function mountEditor(root: HTMLElement): void {
       .join('')}</tbody></table></div></div>`,
       focusDocument,
     );
+    for (const button of shade.querySelectorAll<HTMLButtonElement>('.table-go')) {
+      button.addEventListener('click', () => {
+        close();
+        jumpTo(left[Number(button.dataset.index)].id);
+      });
+    }
     shade.querySelector('.renumber-apply')!.addEventListener('click', () => {
       close();
       void exclusive(`${what} 번호 다시 매기기`, async () => {
