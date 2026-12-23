@@ -151,6 +151,21 @@ import {
   renderLatex,
 } from './figure-editor';
 import { recognizeFormula } from './formula-ocr';
+import { describe } from './describe-error';
+import { icon, BOOK_ICON } from './icons';
+import { type Release, RELEASES_URL, releaseNotesHtml } from './release-notes';
+import {
+  basisDraft,
+  CP949_SUSPECT,
+  escapeHtml,
+  goTarget,
+  ITEM_KINDS,
+  parseNumbers,
+  shortenPaths,
+  STANDARD_HEADINGS,
+  standardName,
+  toCsv,
+} from './text';
 
 const SCALE = 1.3;
 /** 제출 전 점검 종류 → 묶음 이름(점검 창 · 일괄 점검 표의 열). */
@@ -178,11 +193,6 @@ const SUBMIT_GROUPS: [SubmitIssueDto['kind'], string][] = [
   ['format', '표준서식과 다른 줄 간격 · 글자 크기(280% · 12pt)'],
 ];
 
-/** 표 → CSV(칸마다 따옴표 · 안의 따옴표는 둘로). */
-export function toCsv(rows: string[][]): string {
-  return rows.map((row) => row.map((cell) => `"${cell.replace(/"/g, '""')}"`).join(',')).join('\r\n');
-}
-
 /** 단축키 모음(도움말). */
 const SHORTCUTS: [string, string][] = [
   ['⌘O', '열기'],
@@ -209,104 +219,11 @@ const TOUR_SEEN = 'seoan.tour.seen';
 /** 자동 저장: 마지막 고침 뒤 이만큼 손을 멈추면 복구본을 둔다(설정 「자동 저장 간격」의 기본값). */
 export const AUTOSAVE_MS = 120_000;
 
-type Release = { tag_name: string; body?: string | null; draft?: boolean; prerelease?: boolean };
-
-const RELEASES_URL = 'https://api.github.com/repos/tornado1014/seoan-editor/releases?per_page=30';
-
-/** `a` 가 `b` 보다 뒤 판인가(점으로 나눈 숫자를 차례로 견준다 · 앞의 v 는 뗀다). */
-function isNewer(a: string, b: string): boolean {
-  const parts = (v: string) => v.replace(/^v/, '').split('.').map(Number);
-  const [x, y] = [parts(a), parts(b)];
-  for (let i = 0; i < Math.max(x.length, y.length); i++) {
-    const d = (x[i] ?? 0) - (y[i] ?? 0);
-    if (d) return d > 0;
-  }
-  return false;
-}
-
-/** 릴리스 노트(`## 제목` · `- 항목` · 문단만 쓴다)를 HTML 로 — 글은 모두 이스케이프한다. */
-function notesHtml(body: string): string {
-  let html = '';
-  let list = false;
-  for (const raw of body.split(/\r?\n/)) {
-    const line = raw.trim();
-    const item = /^[-*]\s+(.*)$/.exec(line);
-    if (list && !item) {
-      html += '</ul>';
-      list = false;
-    }
-    if (!line) continue;
-    if (item) {
-      if (!list) html += '<ul>';
-      list = true;
-      html += `<li>${escapeHtml(item[1])}</li>`;
-    } else if (/^#{1,6}\s/.test(line)) html += `<h4>${escapeHtml(line.replace(/^#+\s+/, ''))}</h4>`;
-    else html += `<p>${escapeHtml(line)}</p>`;
-  }
-  return list ? `${html}</ul>` : html;
-}
-
-/** `from` 뒤부터 `to` 까지 판의 노트(새 판 먼저 · 초안 · 시험판 제외). 보일 것이 없으면 빈 글. */
-export function releaseNotesHtml(releases: Release[], from: string, to: string): string {
-  return releases
-    .filter((r) => !r.draft && !r.prerelease && isNewer(r.tag_name, from) && !isNewer(r.tag_name, to))
-    .sort((a, b) => (isNewer(a.tag_name, b.tag_name) ? -1 : 1))
-    .map((r) => `<h3>서안 ${escapeHtml(r.tag_name.replace(/^v/, ''))}</h3>${notesHtml(r.body ?? '')}`)
-    .join('');
-}
-
-/** 상태 줄은 한 줄이라 긴 경로가 정작 상태를 밀어낸다 — 경로는 파일 이름만 남긴다(전체는 마우스를 올리면). */
-export function shortenPaths(text: string): string {
-  return text.replace(/(^|[\s(「'"])((?:[A-Za-z]:)?[\\/](?=[^\s\\/])(?:[^\\/·\n]*[\\/])+)/g, '$1');
-}
-
 /** 문서 배율 한 걸음 · 범위(50~200%). */
 export function nextZoom(zoom: number, step: -1 | 0 | 1): number {
   if (step === 0) return 1;
   return Math.min(2, Math.max(0.5, Math.round((zoom + step * 0.1) * 10) / 10));
 }
-
-/** 도구 막대 아이콘(Lucide 모양 · MIT). 선 굵기 2 · 24 격자 · 글자색을 따른다. */
-const ICONS: Record<string, string[]> = {
-  open: ['m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2'],
-  opinion: ['M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z', 'M13 8H7', 'M17 12H7'],
-  import: ['M4 22h14a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v4', 'M14 2v4a2 2 0 0 0 2 2h4', 'M2 15h10', 'm9 18 3-3-3-3'],
-  tab: ['M5 12h14', 'M12 5v14'],
-  saveAs: ['M13 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h10.2a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V11', 'M7 3v4a1 1 0 0 0 1 1h7', 'M18 15v6', 'M15 18h6'],
-  close: ['M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z', 'M14 2v4a2 2 0 0 0 2 2h4', 'm14.5 12.5-5 5', 'm9.5 12.5 5 5'],
-  save: ['M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z', 'M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7', 'M7 3v4a1 1 0 0 0 1 1h7'],
-  undo: ['M9 14 4 9l5-5', 'M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11'],
-  redo: ['m15 14 5-5-5-5', 'M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13'],
-  find: ['M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16z', 'm21 21-4.3-4.3'],
-  justify: ['M3 6h18', 'M3 12h18', 'M3 18h18'],
-  center: ['M21 6H3', 'M17 12H7', 'M19 18H5'],
-  left: ['M21 6H3', 'M15 12H3', 'M17 18H3'],
-  right: ['M21 6H3', 'M21 12H9', 'M21 18H7'],
-  indent: ['M21 6H11', 'M21 12H11', 'M21 18H3', 'm3 8 4 4-4 4'],
-  outdent: ['M21 6H11', 'M21 12H11', 'M21 18H3', 'm7 8-4 4 4 4'],
-  math: ['M18 7V4H6l6 8-6 8h12v-3'],
-  chem: ['M10 2v7.527a2 2 0 0 1-.211.896L4.72 20.55a1 1 0 0 0 .9 1.45h12.76a1 1 0 0 0 .9-1.45l-5.069-10.127A2 2 0 0 1 14 9.527V2', 'M8.5 2h7', 'M7 16h10'],
-  table: ['M3 3h18v18H3z', 'M3 9h18', 'M3 15h18', 'M9 3v18', 'M15 3v18'],
-  marks: ['M13 4v16', 'M17 4v16', 'M19 4H9.5a4.5 4.5 0 0 0 0 9H13'],
-  print: ['M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2', 'M6 9V3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v6', 'M6 14h12v8H6z'],
-  send: ['m22 2-7 20-4-9-9-4Z', 'M22 2 11 13'],
-  amend: ['M12.5 22H18a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v9.5', 'M14 2v4a2 2 0 0 0 2 2h4', 'M13.378 15.626a1 1 0 1 0-3.004-3.004l-5.01 5.012a2 2 0 0 0-.506.854l-.837 2.87a.5.5 0 0 0 .62.62l2.87-.837a2 2 0 0 0 .854-.506z'],
-  fileNew: ['M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z', 'M14 2v4a2 2 0 0 0 2 2h4', 'M9 15h6', 'M12 18v-6'],
-  columns: ['M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z', 'M12 3v18'],
-  pinned: ['M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z', 'M3 9h18'],
-  wrench: ['M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z'],
-  layers: ['m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z', 'm22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65', 'm22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65'],
-  diff: ['M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z', 'M9 10h6', 'M12 13V7', 'M9 17h6'],
-  evidence: ['M14 2v4a2 2 0 0 0 2 2h4', 'M4.27 21a2 2 0 0 0 1.73 1H18a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v3', 'm9 18-1.5-1.5', 'M5 17a3 3 0 1 0 0-6 3 3 0 0 0 0 6z'],
-  word: ['M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z', 'M14 2v4a2 2 0 0 0 2 2h4', 'M16 13H8', 'M16 17H8', 'M10 9H8'],
-  help: ['M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z', 'M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3', 'M12 17h.01'],
-  snippet: ['M17 6H3', 'M21 12H8', 'M21 18H8', 'M3 12v6'],
-  sequence: ['M7 3c0 6 10 6 10 12s-10 6-10 6', 'M17 3c0 6-10 6-10 12s10 6 10 6', 'M8 7h8', 'M8 17h8'],
-  zoomIn: ['M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16z', 'm21 21-4.3-4.3', 'M11 8v6', 'M8 11h6'],
-  zoomOut: ['M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16z', 'm21 21-4.3-4.3', 'M8 11h6'],
-};
-const icon = (name: string) =>
-  `<svg class="tb-icon" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name].map((d) => `<path d="${d}"/>`).join('')}</svg>`;
 
 export function mountEditor(root: HTMLElement): void {
   /** 쪽 그리기 배율(pt → 화면 px) — 문서 배율(설정 · ⌘+ ⌘− ⌘0)이 곱해진다. 툴바 · 개요는 그대로. */
@@ -2408,8 +2325,6 @@ export function mountEditor(root: HTMLElement): void {
   function askReview(
     report: ReviewReportDto,
   ): Promise<{ claims: ProposedClaimDto[]; tracked: boolean; notes: DescriptionNoteDto[] } | null> {
-    const escape = (text: string) =>
-      text.replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch]!);
     const summary = (claims: ProposedClaimDto[]) => {
       const changed = claims.filter((c) => c.before.length > 0 && c.after.length > 0 && c.before.join() !== c.after.join());
       const deleted = claims.filter((c) => c.after.length === 0);
@@ -2430,16 +2345,16 @@ export function mountEditor(root: HTMLElement): void {
         .map(
           (proposal, index) => `<label class="review-proposal"><input type="radio" name="proposal" value="${index}"${
             index === 0 ? ' checked' : ''
-          }> ${escape(proposal.label)} — ${escape(summary(proposal.claims) || '바뀐 청구항 없음')}${
+          }> ${escapeHtml(proposal.label)} — ${escapeHtml(summary(proposal.claims) || '바뀐 청구항 없음')}${
             proposal.tracked ? '' : ' <em>(추적 변경 없음 · 보정 전 대조 생략)</em>'
           }</label>`,
         )
         .join('');
       const notes = report.notes
         .map(
-          (note, index) => `<label class="review-note" title="${escape(note.sentence)}"><input type="checkbox" data-note="${index}"${
+          (note, index) => `<label class="review-note" title="${escapeHtml(note.sentence)}"><input type="checkbox" data-note="${index}"${
             note.right && !note.positional && report.matches[index] > 0 ? ' checked' : ''
-          }> [${note.paragraphs.join('], [')}] “${escape(note.wrong)}” → <input class="review-right" data-note="${index}" size="16" value="${escape(
+          }> [${note.paragraphs.join('], [')}] “${escapeHtml(note.wrong)}” → <input class="review-right" data-note="${index}" size="16" value="${escapeHtml(
             note.right ?? '',
           )}" placeholder="바른 말"> <small>(${
             report.matches[index] > 0
@@ -2451,7 +2366,7 @@ export function mountEditor(root: HTMLElement): void {
         )
         .join('');
       const figures = report.figures
-        .map((figure) => `<li title="${escape(figure.sentence)}">도 ${escape(figure.number)} — 그림 위 오른쪽 클릭 「그림 바꾸기…」</li>`)
+        .map((figure) => `<li title="${escapeHtml(figure.sentence)}">도 ${escapeHtml(figure.number)} — 그림 위 오른쪽 클릭 「그림 바꾸기…」</li>`)
         .join('');
       box.innerHTML = `<strong>보정안 불러오기</strong>
         ${report.proposals.length ? `<fieldset><legend>청구항</legend>${proposals}<label class="review-proposal"><input type="radio" name="proposal" value="-1"> 청구항은 걸지 않음</label></fieldset>` : ''}
@@ -2522,8 +2437,6 @@ export function mountEditor(root: HTMLElement): void {
 
   /** 보정 근거 창: 청구항 · 새 말마다 근거 후보(체크 · 누르면 그 단락으로) → 초안 글(고쳐 쓸 수 있다) → 복사 · 새 의견서. */
   function askBasis(basis: ClaimBasisDto[]): Promise<{ kind: 'copy' | 'opinion'; text: string } | null> {
-    const escape = (text: string) =>
-      text.replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch]!);
     const phraseCount = basis.reduce((sum, claim) => sum + claim.phrases.length, 0);
     return new Promise((resolve) => {
       // 화면 전체를 덮는 창(왼쪽 = 청구항별 근거 후보 · 오른쪽 = 초안) — 좁으면 위아래로.
@@ -2540,8 +2453,8 @@ export function mountEditor(root: HTMLElement): void {
           }>
           <button type="button" class="basis-go" data-number="${hit.number}" title="그 단락으로 가기(창을 접습니다)">【${hit.number}】</button>
           <span class="basis-match ${hit.exact ? 'exact' : ''}">${hit.exact ? '통째로' : `낱말 ${Math.round(hit.score * 100)}%`}</span>
-          <span class="basis-quote" title="${escape(hit.quote)}">${escape(hit.quote)}</span>
-          <span class="basis-figures">${hit.figures.length ? `도 ${hit.figures.map(escape).join(', ')}` : ''}</span>
+          <span class="basis-quote" title="${escapeHtml(hit.quote)}">${escapeHtml(hit.quote)}</span>
+          <span class="basis-figures">${hit.figures.length ? `도 ${hit.figures.map(escapeHtml).join(', ')}` : ''}</span>
         </label>`;
       const cards = basis
         .map(
@@ -2550,7 +2463,7 @@ export function mountEditor(root: HTMLElement): void {
             ${claim.phrases
               .map(
                 (phrase, p) => `<div class="basis-phrase">
-                  <div class="basis-phrase-text"><span class="basis-label">새로 넣은 말</span>${escape(phrase.text)}</div>
+                  <div class="basis-phrase-text"><span class="basis-label">새로 넣은 말</span>${escapeHtml(phrase.text)}</div>
                   ${
                     phrase.hits.length
                       ? `<div class="basis-hits">${phrase.hits.slice(0, 3).map((hit, h) => hitRow(hit, c, p, h)).join('')}${
@@ -2653,8 +2566,6 @@ export function mountEditor(root: HTMLElement): void {
   /** 보정서 앞 청구항 인용 점검: 문제 목록(누르면 그 항으로) · 「그래도 만들기」면 true. */
   /** 제출 전 점검 창: 종류별 목록 · 「가기」는 창을 접고 그 문단으로(띠로 다시 열기) · 그래도 만들기 / 멈추기. */
   function askSubmit(issues: SubmitIssueDto[], viewOnly = false, focusId: string | null = null): Promise<boolean> {
-    const escape = (text: string) =>
-      text.replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch]!);
     const groups = SUBMIT_GROUPS;
     return new Promise((resolve) => {
       const box = document.createElement('form');
@@ -2666,7 +2577,7 @@ export function mountEditor(root: HTMLElement): void {
             .filter(({ issue }) => issue.kind === kind)
             .map(
               ({ issue, index }) =>
-                `<li>${issue.paragraph_id ? `<button type="button" class="submit-go" data-index="${index}">가기</button> ` : ''}${issue.code ? `<code class="submit-code" title="통특기 매뉴얼 오류코드">${escape(issue.code)}</code> ` : ''}${escape(issue.detail)}</li>`,
+                `<li>${issue.paragraph_id ? `<button type="button" class="submit-go" data-index="${index}">가기</button> ` : ''}${issue.code ? `<code class="submit-code" title="통특기 매뉴얼 오류코드">${escapeHtml(issue.code)}</code> ` : ''}${escapeHtml(issue.detail)}</li>`,
             )
             .join('');
           const fix =
@@ -3407,13 +3318,12 @@ export function mountEditor(root: HTMLElement): void {
   function openSnippets() {
     root.querySelector('.snippet-shade')?.remove();
     const list = settings?.snippets ?? [];
-    const escape = (text: string) => escapeHtml(text);
     const shade = document.createElement('div');
     shade.className = 'basis-shade snippet-shade';
     shade.innerHTML = `<div class="basis-ask batch-ask"><header><strong>상용구</strong><button type="button" class="snippet-new">새 상용구</button><button type="button" class="batch-close">닫기</button></header><div class="batch-body"><table><tbody>${list
       .map(
         (snippet, index) =>
-          `<tr><td><strong>${escape(snippet.name)}</strong></td><td class="snippet-text">${escape(snippet.text)}</td><td><button type="button" class="snippet-insert" data-index="${index}">넣기</button><button type="button" class="snippet-edit" data-index="${index}">고치기</button><button type="button" class="snippet-delete" data-index="${index}">지우기</button></td></tr>`,
+          `<tr><td><strong>${escapeHtml(snippet.name)}</strong></td><td class="snippet-text">${escapeHtml(snippet.text)}</td><td><button type="button" class="snippet-insert" data-index="${index}">넣기</button><button type="button" class="snippet-edit" data-index="${index}">고치기</button><button type="button" class="snippet-delete" data-index="${index}">지우기</button></td></tr>`,
       )
       .join('')}</tbody></table>${list.length ? '' : '<p>상용구가 없습니다 — 「새 상용구」로 만드세요.</p>'}</div></div>`;
     const close = () => {
@@ -3437,7 +3347,7 @@ export function mountEditor(root: HTMLElement): void {
       const old = index === null ? { name: '', text: '' } : list[index];
       const form = document.createElement('form');
       form.className = 'snippet-form';
-      form.innerHTML = `<label>이름 <input name="name" value="${escape(old.name)}" required></label><label>문구 <textarea name="text" rows="5" required>${escape(old.text)}</textarea></label><div class="settings-buttons"><button type="submit">저장</button><button type="button" class="snippet-cancel">취소</button></div>`;
+      form.innerHTML = `<label>이름 <input name="name" value="${escapeHtml(old.name)}" required></label><label>문구 <textarea name="text" rows="5" required>${escapeHtml(old.text)}</textarea></label><div class="settings-buttons"><button type="submit">저장</button><button type="button" class="snippet-cancel">취소</button></div>`;
       form.addEventListener('submit', (event) => {
         event.preventDefault();
         const name = form.querySelector<HTMLInputElement>('[name="name"]')!.value.trim();
@@ -3659,14 +3569,12 @@ export function mountEditor(root: HTMLElement): void {
 
   /** 일괄 처리 결과 창: 표 · CSV 로 저장 · 닫기. */
   function showBatch(title: string, header: string[], rows: string[][], csvName: string) {
-    const escape = (text: string) =>
-      text.replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch]!);
     const shade = document.createElement('div');
     shade.className = 'basis-shade batch-shade';
-    shade.innerHTML = `<div class="basis-ask batch-ask"><header><strong>${escape(title)}</strong><button type="button" class="batch-csv">CSV 로 저장</button><button type="button" class="batch-close">닫기</button></header><div class="batch-body"><table><thead><tr>${header
-      .map((cell) => `<th>${escape(cell)}</th>`)
+    shade.innerHTML = `<div class="basis-ask batch-ask"><header><strong>${escapeHtml(title)}</strong><button type="button" class="batch-csv">CSV 로 저장</button><button type="button" class="batch-close">닫기</button></header><div class="batch-body"><table><thead><tr>${header
+      .map((cell) => `<th>${escapeHtml(cell)}</th>`)
       .join('')}</tr></thead><tbody>${rows
-      .map((row) => `<tr>${row.map((cell) => `<td>${escape(cell)}</td>`).join('')}</tr>`)
+      .map((row) => `<tr>${row.map((cell) => `<td>${escapeHtml(cell)}</td>`).join('')}</tr>`)
       .join('')}</tbody></table></div></div>`;
     shade.querySelector('.batch-close')!.addEventListener('click', () => shade.remove());
     shade.querySelector('.batch-csv')!.addEventListener('click', async () => {
@@ -3699,8 +3607,6 @@ export function mountEditor(root: HTMLElement): void {
       say(`${what} 번호가 이미 차례대로입니다.`);
       return;
     }
-    const escape = (text: string) =>
-      text.replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch]!);
     // 최종본 · 보정 명세서: 보정에서는 지운 항 · 도면 번호를 다시 매기지 않는 것이 실무다.
     const amendment = view.paragraphs.some((paragraph) => paragraph.number);
     const shade = document.createElement('div');
@@ -3712,7 +3618,7 @@ export function mountEditor(root: HTMLElement): void {
     }<div class="batch-body"><table><thead><tr><th>바꾸기 전</th><th>바꾼 뒤</th></tr></thead><tbody>${edits
       .map((edit) => {
         const [before, after] = fragment(edit.before, edit.after);
-        return `<tr><td>${escape(before)}</td><td>${escape(after)}</td></tr>`;
+        return `<tr><td>${escapeHtml(before)}</td><td>${escapeHtml(after)}</td></tr>`;
       })
       .join('')}</tbody></table></div></div>`;
     shade.querySelector('.batch-close')!.addEventListener('click', () => shade.remove());
@@ -3725,18 +3631,16 @@ export function mountEditor(root: HTMLElement): void {
 
   /** 표 창(부호 목록 · 되풀이 문장 · 문서 통계): 제목 · 머리 · 줄(마지막 칸이 문단 id 면 「가기」). */
   function showTable(title: string, header: string[], rows: { cells: string[]; go?: string | null }[], className: string) {
-    const escape = (text: string) =>
-      text.replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch]!);
     root.querySelector(`.${className}`)?.remove();
     const shade = document.createElement('div');
     shade.className = `basis-shade ${className}`;
     const withGo = rows.some((row) => row.go);
-    shade.innerHTML = `<div class="basis-ask batch-ask"><header><strong>${escape(title)}</strong><button type="button" class="batch-close">닫기</button></header><div class="batch-body"><table><thead><tr>${header
-      .map((cell) => `<th>${escape(cell)}</th>`)
+    shade.innerHTML = `<div class="basis-ask batch-ask"><header><strong>${escapeHtml(title)}</strong><button type="button" class="batch-close">닫기</button></header><div class="batch-body"><table><thead><tr>${header
+      .map((cell) => `<th>${escapeHtml(cell)}</th>`)
       .join('')}${withGo ? '<th></th>' : ''}</tr></thead><tbody>${rows
       .map(
         (row, index) =>
-          `<tr>${row.cells.map((cell) => `<td>${escape(cell)}</td>`).join('')}${
+          `<tr>${row.cells.map((cell) => `<td>${escapeHtml(cell)}</td>`).join('')}${
             withGo ? `<td>${row.go ? `<button type="button" class="table-go" data-index="${index}">가기</button>` : ''}</td>` : ''
           }</tr>`,
       )
@@ -4544,177 +4448,3 @@ const MARK_WIDTH = 7;
 const MARK_HEIGHT = 6;
 const PARAGRAPH_MARK =
   '<svg viewBox="0 0 7 6" width="100%" height="100%" aria-hidden="true"><path d="M6.2 0.4V4.6H1.2M2.8 3.1 1.1 4.6 2.8 6" fill="none" stroke="currentColor" stroke-width="0.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-
-/** 구조 창 책 아이콘(통특기 트리의 청록 책). */
-const BOOK_ICON =
-  '<svg class="tree-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3.5 8 2l6 1.5v9L8 14l-6-1.5z" fill="#4f9aa8"/><path d="M8 2v12" stroke="#2c6470" stroke-width="1"/><path d="M3.5 4.6 7 3.8v8.3l-3.5.8z" fill="#e8f3f5"/><path d="M12.5 4.6 9 3.8v8.3l3.5.8z" fill="#d3e8ec"/></svg>';
-
-/** 통특기 우클릭 「식별항목」 종류(NKEditor.exe 리소스 차례). */
-const ITEM_KINDS = ['도', '표', '청구항', '수학식', '화학식', '반응식', '참고도', '실시예'];
-/** 표준식별항목(번호 없는 표제 · 작성지침 차례 — core `kipo_rules::ORDER` 와 같은 차례 · 【서열목록】은 「서열목록 넣기」로). */
-export const STANDARD_HEADINGS = [
-  '발명의 설명',
-  '발명의 명칭',
-  '기술분야',
-  '발명의 배경이 되는 기술',
-  '선행기술문헌',
-  '특허문헌',
-  '비특허문헌',
-  '발명의 내용',
-  '해결하려는 과제',
-  '과제의 해결 수단',
-  '발명의 효과',
-  '도면의 간단한 설명',
-  '발명을 실시하기 위한 구체적인 내용',
-  '산업상 이용가능성',
-  '부호의 설명',
-  '수탁번호',
-  '청구범위',
-  '요약서',
-  '요약',
-  '대표도',
-  '색인어',
-  '도면',
-];
-/** 표제 이름을 표준 이름으로(고안 → 발명 · 옛 이름 → 새 이름). */
-export function standardName(name: string): string {
-  const plain = name.replace(/고안/g, '발명');
-  return (
-    ({ 특허청구범위: '청구범위', 배경기술: '발명의 배경이 되는 기술', '해결하고자 하는 과제': '해결하려는 과제' } as Record<string, string>)[plain] ??
-    plain
-  );
-}
-
-/** 「3, 5-7」 → ['3', '5', '6', '7'] · 틀리면 null. 범위는 숫자만(번호 1000 개까지). */
-/** 이어진 번호를 범위로(【0070】~【0076】 · 도 9~13) — 숫자가 아닌 번호(3a)는 따로. */
-function ranges(items: string[], wrap: (item: string) => string): string {
-  const sorted = [...new Set(items)].sort((a, b) => (parseInt(a, 10) || 0) - (parseInt(b, 10) || 0) || a.localeCompare(b));
-  const out: string[] = [];
-  for (let i = 0; i < sorted.length; ) {
-    let j = i;
-    while (j + 1 < sorted.length && /^\d+$/.test(sorted[j]) && /^\d+$/.test(sorted[j + 1]) && Number(sorted[j + 1]) === Number(sorted[j]) + 1) j += 1;
-    out.push(j > i ? `${wrap(sorted[i])}~${wrap(sorted[j])}` : wrap(sorted[i]));
-    i = j + 1;
-  }
-  return out.join(', ');
-}
-
-/** 숫자 끝 읽기의 받침으로 고른 조사(1 일 → 은 · 2 이 → 는 · 10 십 → 은). */
-const topic = (number: number) => ('2459'.includes(String(number).slice(-1)) ? '는' : '은');
-
-/** 보정 근거 초안(실제 의견서 「보정 근거」 꼴): 청구항마다 근거 단락 · 도면 한 문장 + 단락 인용 줄 · 끝 문장. */
-/** ⌘G 가기 대상 문단 id: 청구항(「청구항 7」 · 「제7항」 · 「7항」) · 도(「도 3a」) · 식별번호(「49」 · 「【0049】」) · 표제 이름. */
-export function goTarget(
-  text: string,
-  paragraphs: { id: string; text: string; wipo_id: number | null; number?: string | null }[],
-): string | null {
-  const query = text.trim().replace(/\s+/g, ' ');
-  const heading = (label: string) => paragraphs.find((p) => p.text.trim().replace(/\s+/g, ' ') === `【${label}】`)?.id ?? null;
-  const claim = /^(?:청구항 ?|제 ?)?(\d+)(?: ?항)?$/.exec(query);
-  if (claim && (/청구항|항/.test(query))) return heading(`청구항 ${claim[1]}`);
-  const figure = /^도 ?(\d+[a-zA-Z]?)$/.exec(query);
-  if (figure) return heading(`도 ${figure[1]}`);
-  const number = /^[【[]?(\d{1,4})[】\]]?$/.exec(query);
-  if (number) {
-    const four = number[1].padStart(4, '0');
-    const isHeading = (p: { text: string }) => /^\s*【[^】]+】\s*$/.test(p.text);
-    return (
-      paragraphs.find((p) => p.number === four)?.id ??
-      paragraphs.find((p) => p.wipo_id === Number(four) && !isHeading(p))?.id ??
-      null
-    );
-  }
-  return query ? heading(query.replace(/^【|】$/g, '')) : null;
-}
-
-export function basisDraft(basis: ClaimBasisDto[]): string {
-  const lines: string[] = [];
-  for (const claim of basis) {
-    const hits = claim.phrases.flatMap((phrase) => phrase.hits);
-    const subject = claim.added
-      ? `새로 추가한 청구항 ${claim.claim}${topic(claim.claim)}`
-      : `청구항 ${claim.claim}의 보정 사항(${claim.phrases.map((phrase) => `“${phrase.text}”`).join(', ')})은`;
-    if (hits.length === 0) {
-      lines.push(`${subject} (근거 단락을 고르지 않았습니다 — 직접 쓰세요.)`);
-      continue;
-    }
-    const figures = hits.flatMap((hit) => hit.figures);
-    const where = `단락 ${ranges(hits.map((hit) => hit.number), (n) => `【${n}】`)}${figures.length ? ` 및 도 ${ranges(figures, (n) => n)}` : ''}`;
-    lines.push(`${subject} 원출원 명세서의 ${where}에 기재된 내용에 근거한 것입니다.`);
-    const quoted = new Set<string>();
-    for (const hit of hits) {
-      if (quoted.has(hit.number)) continue;
-      quoted.add(hit.number);
-      lines.push(`- 【${hit.number}】: "${hit.quote}"`);
-    }
-    lines.push('');
-  }
-  lines.push('따라서 본 보정은 신규사항 추가에 해당하지 않습니다.');
-  return lines.join('\n');
-}
-
-export function parseNumbers(text: string): string[] | null {
-  const out: string[] = [];
-  for (const part of text.split(',').map((piece) => piece.trim()).filter(Boolean)) {
-    const range = part.match(/^(\d+)\s*-\s*(\d+)$/);
-    if (range) {
-      const [from, to] = [Number(range[1]), Number(range[2])];
-      if (to < from || to - from > 1000) return null;
-      for (let n = from; n <= to; n += 1) out.push(String(n));
-    } else if (/^[A-Za-z0-9]+$/.test(part)) out.push(part);
-    else return null;
-  }
-  return out.length ? out : null;
-}
-
-/** CP949 에 없을 수도 있는 글자(ASCII · 한글 음절 · 호환 자모 밖) — 있을 때만 바탕에 물어본다. */
-const CP949_SUSPECT = /[^\x00-\x7F\uAC00-\uD7A3\u3131-\u318E]/;
-
-function escapeHtml(text: string): string {
-  return text.replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch]!);
-}
-
-function describe(error: unknown): string {
-  if (typeof error === 'object' && error !== null && 'phase' in error) {
-    const value = error as { code?: string; phase?: string; details?: Record<string, string> };
-    const reason = value.details?.reason;
-    const plain: Record<string, string> = {
-      heading_paragraph: '표제(【 】) 문단이 걸려 있어 할 수 없습니다',
-      table_paragraph: '표 문단이 걸려 있어 할 수 없습니다',
-      heading_indent: '식별항목 표제는 들여쓸 수 없습니다(저장할 때 들여쓰기 0 으로 맞춰집니다)',
-      'table_skipped:last_row': '표의 마지막 줄은 지울 수 없습니다(표를 없애려면 「표 지우기」)',
-      'table_skipped:last_column': '표의 마지막 칸은 지울 수 없습니다(표를 없애려면 「표 지우기」)',
-      'table_skipped:cell_contains_image': '그림이 든 칸은 지울 수 없습니다',
-      'table_skipped:merge_crosses_boundary': '다른 합친 칸에 걸쳐 있어 합칠 수 없습니다',
-      'table_skipped:not_merged': '합친 칸이 아닙니다',
-      'table_skipped:size_limit': '표는 200줄 · 40칸까지입니다',
-      'table_skipped:index_out_of_range': '표 밖의 자리입니다',
-      'table_skipped:no_change': '바뀐 것이 없습니다',
-      amendment_empty: '변경된 내용이 없습니다',
-      amendment_needs_final: '최종본(.fin)으로 연 문서나 저장한 문서파일(.HLT)에서 보정서를 만듭니다',
-      fin_states_need_final: '보정서 상태는 최종본(.fin)으로 연 문서에서 바꿉니다',
-      amendment_table_empty: '견줄 보정 전 상태가 없거나 바뀐 곳이 없습니다(최종본으로 연 문서에서 고친 뒤 쓰세요)',
-      amendment_table_no_base: '고른 기준으로는 대비표를 만들 수 없습니다 — 「다른 파일…」이나 「이전 판…」을 다시 고르거나, 최종본(.fin)으로 연 문서에서 쓰세요',
-      item_missing: '그 번호의 식별항목이 없습니다',
-      open_elsewhere: '그 파일은 다른 탭에 열려 있습니다 — 그 탭에서 저장하거나 닫은 뒤 하세요',
-      read_only_save: '읽기 전용으로 연 문서입니다 — 「다른 이름으로 저장」으로 사본을 만드세요',
-      history_none: '이전 판이 없습니다',
-      picture_unreadable: '이 워드에는 서안이 읽지 못하는 그림(EMF 등)이 있어 HLT 로 만들 수 없습니다. 그림을 PNG · JPG 로 바꾼 KIPO 포맷 워드로 다시 시도하세요.',
-      sequence_not_st26: 'ST.26(XML) 서열목록 파일이 아닙니다 — WIPO Sequence 로 만든 .xml 을 고르세요(ST.25 .app 은 2022.7.1. 이전 출원용)',
-      sequence_file_missing: '서열목록 파일이 없습니다 — 옮겼거나 지웠다면 「서열목록 넣기…」로 다시 고르세요',
-      sequence_path_cp949: '파일 경로에 통특기 문자 집합(CP949)에 없는 글자가 있습니다 — 폴더 · 파일 이름을 바꾼 뒤 고르세요',
-      'save_verify:bytes': '저장한 파일을 다시 읽어 보니 쓴 것과 다릅니다(동기화 폴더 · 백신이 바꿨을 수 있습니다). 고친 것은 그대로 있으니 다른 자리에 다시 저장하세요 — 덮인 판은 「이전 판」에 있습니다',
-      'save_verify:structure': '저장한 파일이 검증을 통과하지 못했습니다. 고친 것은 그대로 있으니 다시 저장하세요 — 덮인 판은 「이전 판」에 있습니다',
-      'save_verify:read': '저장한 파일을 다시 읽지 못했습니다. 고친 것은 그대로 있으니 다시 저장하세요 — 덮인 판은 「이전 판」에 있습니다',
-      'save_verify:text': '저장한 파일의 글이 화면과 다릅니다. 고친 것은 그대로 있으니 다시 저장하세요 — 덮인 판은 「이전 판」에 있습니다',
-    };
-    if (reason && plain[reason]) return plain[reason];
-    if (value.code === 'cp949_invalid' && value.details?.char) {
-      const code = value.details.char;
-      const ch = String.fromCodePoint(parseInt(code.slice(2), 16));
-      return `「${ch}」(${code})는 통특기 문자 집합(KS X 1001 · CP949)에 없는 글자라 넣을 수 없습니다`;
-    }
-    return `${value.code ?? ''} · ${value.phase ?? ''}${reason ? ` · ${reason}` : ''}`;
-  }
-  return String(error);
-}

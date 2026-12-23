@@ -4,7 +4,8 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import type { EditorViewDto, PlannedImageDto, PlannedPageDto } from './contracts';
-import { AUTOSAVE_MS, basisDraft, goTarget, mountEditor, toCsv } from './editor';
+import { AUTOSAVE_MS, mountEditor } from './editor';
+import { basisDraft, goTarget, toCsv } from './text';
 import { sectionOf } from './editor-view';
 import tourSource from './tour.ts?raw';
 
@@ -3100,7 +3101,7 @@ describe('sectionOf', () => {
 
 describe('shortenPaths', () => {
   test('경로는 파일 이름만 남기고 상태 글은 그대로', async () => {
-    const { shortenPaths } = await import('./editor');
+    const { shortenPaths } = await import('./text');
     expect(shortenPaths('저장함: /Users/me/긴 폴더 이름/사건/문서 최종본.HLT')).toBe('저장함: 문서 최종본.HLT');
     expect(shortenPaths('보정서(1차) 생성작업을 완료하였습니다. /a/b/x.dta · 최종본 갱신 C:\\Users\\me\\y.fin')).toBe(
       '보정서(1차) 생성작업을 완료하였습니다. x.dta · 최종본 갱신 y.fin',
@@ -3131,7 +3132,7 @@ describe('릴리스 노트', () => {
   ];
 
   test('지난 판 뒤부터 지금 판까지만, 새 판 먼저 · 글은 이스케이프', async () => {
-    const { releaseNotesHtml } = await import('./editor');
+    const { releaseNotesHtml } = await import('./release-notes');
     const html = releaseNotesHtml(RELEASES, '0.6.44', '0.6.46');
     expect(html).toBe(
       '<h3>서안 0.6.46</h3><h4>새 표제</h4><ul><li>첫째 &lt;b&gt;항목&lt;/b&gt;</li><li>둘째</li></ul><p>맺는 문단</p>' +
