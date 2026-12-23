@@ -481,7 +481,8 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); box-sha
 .editor-source.drop-source { background: var(--accent-soft); }
 
 /* 상시 점검: 쪽 왼쪽 여백 동그라미(배치에 끼지 않는 절대 위치) + 상태 띠(가운데 열 안쪽 왼쪽 아래 — 배율 상자는 같은 열 오른쪽 아래, 원문 창은 다른 열이라 서로 안 덮는다) */
-.live-strip { position: absolute; left: 1rem; bottom: 14px; z-index: 6; padding: .3rem .75rem; border: 1px solid var(--line, currentColor); border-radius: 999px; background: color-mix(in srgb, var(--surface) 90%, transparent); box-shadow: var(--lift-1); font-size: 12px; cursor: pointer; color: var(--muted); }
+/* 왼쪽 아래 상태 줄(.editor-status) 바로 위 — 같은 자리에 두면 상태 글 앞머리를 가린다. */
+.live-strip { position: absolute; left: 1rem; bottom: calc(14px + 2.2rem); z-index: 6; padding: .3rem .75rem; border: 1px solid var(--line, currentColor); border-radius: 999px; background: color-mix(in srgb, var(--surface) 90%, transparent); box-shadow: var(--lift-1); font-size: 12px; cursor: pointer; color: var(--muted); }
 .live-strip.has-error { color: var(--error); }
 .live-strip.has-warning { color: var(--warn-ink); }
 .live-strip[hidden] { display: none; }

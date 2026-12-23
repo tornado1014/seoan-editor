@@ -274,11 +274,11 @@ export function mountEditor(root: HTMLElement): void {
           <button type="button" data-format="subscript" title="아래첨자">x<sub>2</sub></button>
         </div>
         <div class="tb-group panel-aligns" role="group" aria-label="문단">
-          <button type="button" data-action="align-justified" disabled title="양쪽 정렬 (커서가 있는 문단)">${icon('justify')}</button>
-          <button type="button" data-action="align-center" disabled title="가운데 정렬 (커서가 있는 문단)">${icon('center')}</button>
-          <button type="button" data-action="align-left" disabled title="왼쪽 정렬 (커서가 있는 문단)">${icon('left')}</button>
-          <button type="button" data-action="align-right" disabled title="오른쪽 정렬 (커서가 있는 문단)">${icon('right')}</button>
-          <button type="button" data-action="indent" disabled title="들여쓰기 — 문단 전체를 한 단 오른쪽으로 (커서가 있는 문단)">${icon('indent')}</button>
+          <button type="button" data-action="align-justified" disabled title="양쪽 정렬 (커서가 있는 문단 · 고른 문단 모두)">${icon('justify')}</button>
+          <button type="button" data-action="align-center" disabled title="가운데 정렬 (커서가 있는 문단 · 고른 문단 모두)">${icon('center')}</button>
+          <button type="button" data-action="align-left" disabled title="왼쪽 정렬 (커서가 있는 문단 · 고른 문단 모두)">${icon('left')}</button>
+          <button type="button" data-action="align-right" disabled title="오른쪽 정렬 (커서가 있는 문단 · 고른 문단 모두)">${icon('right')}</button>
+          <button type="button" data-action="indent" disabled title="들여쓰기 — 문단 전체를 한 단 오른쪽으로 (커서가 있는 문단 · 고른 문단 모두)">${icon('indent')}</button>
           <button type="button" data-action="outdent" disabled title="들여쓰기 취소 — 문단 전체를 한 단 왼쪽으로 (커서가 있는 문단 · ⇧Tab)">${icon('outdent')}</button>
         </div>
         <div class="tb-group" role="group" aria-label="넣기">
@@ -2068,6 +2068,21 @@ export function mountEditor(root: HTMLElement): void {
   // 한글 조합: 조합 중인 글은 커서 자리에 덧그리고, 조합이 끝나면 넣는다. 입력 칸은 늘 넣은 뒤 비운다
   // (WebKit 은 마지막 input 이 compositionend 앞에 올 때가 있다 — 어느 쪽이 먼저 와도 한 번만 넣는다).
   input.addEventListener('compositionstart', () => (composing = true));
+  // 툴바 · 배율 단추를 눌러도 포커스를 문서에 둔다 — 단추로 가 버리면 되돌리기 · 화살표 · 글쇠가 쪽을 다시 누를 때까지 문서에 닿지 않는다.
+  // 조합 중이면 포커스가 떠나야 글자가 맺히므로 그때만 보냈다가 돌려준다(창을 여는 단추는 그 뒤에 창이 포커스를 가져간다).
+  for (const bar of root.querySelectorAll<HTMLElement>('.editor-toolbar, .zoom-box')) {
+    let back = false;
+    bar.addEventListener('mousedown', (event) => {
+      back = false;
+      if (document.activeElement !== input || !(event.target as HTMLElement).closest('button')) return;
+      if (composing) back = true;
+      else keepInputFocus(event);
+    });
+    bar.addEventListener('click', () => {
+      if (back) focusDocument();
+      back = false;
+    });
+  }
   input.addEventListener('compositionend', () => {
     composing = false;
     const text = input.value;

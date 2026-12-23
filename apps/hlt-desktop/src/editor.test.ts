@@ -1628,6 +1628,30 @@ describe('page editing', () => {
     expect(root.querySelector('.find-count')!.textContent).toBe('찾을 글 오류: unclosed group');
   });
 
+  test('툴바 단추를 눌러도 포커스가 문서에 남아 되돌리기 · 글쇠가 이어진다 · 조합 중이면 글자를 맺고 돌아온다', async () => {
+    const root = await open();
+    clickAt(root, 63, 104);
+    const input = q(root, '.caret-input') as unknown as HTMLTextAreaElement;
+    const button = q(root, '[data-action="align-center"]');
+    const press = () => {
+      const down = new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true });
+      // 브라우저가 하는 일: 막지 않은 mousedown 은 포커스를 단추로 옮긴다.
+      if (button.querySelector('svg')!.dispatchEvent(down)) button.focus();
+      button.click();
+    };
+    expect(document.activeElement).toBe(input);
+    press();
+    expect(document.activeElement, '한글 조합을 깨는 포커스 왕복도 없다').toBe(input);
+    await settle(10);
+    input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    let left = 0;
+    input.addEventListener('blur', () => left++);
+    press();
+    expect(left, '조합 중에는 포커스가 떠나 글자가 맺힌다').toBeGreaterThan(0);
+    expect(document.activeElement).toBe(input);
+    input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+  });
+
   test('도구 → 청구항 번호 다시 매기기: 미리 보기(바뀐 곳만) · 적용은 한 번에 · 이미 차례면 알림 · 최종본이면 경고', async () => {
     const long = '부재를 포함하고, 상기 부재는 기판 위에 놓이는 것을 특징으로 하는, 제3항에 있어서 그 밖의 부재를 더 포함하는 장치.';
     texts = ['【청구항 1】', '장치.', '【청구항 3】', long];
