@@ -1004,3 +1004,32 @@ fn tracked_changes_are_refused_with_a_reason_but_read_only_uses_see_the_final_te
     );
     assert_eq!(read_texts(&mark), ["온전한 문단"]);
 }
+
+/// 구조가 있는 수식은 글자만 이으면 다른 식이 된다 — 거절한다. 글자뿐인 수식은 글로 받고, 글만 읽는 길은 표시를 남긴다.
+#[test]
+fn structured_equations_are_refused_and_plain_ones_stay_text() {
+    let run = |text: &str| format!("<m:r><m:t>{text}</m:t></m:r>");
+    let fraction = format!(
+        "<w:p><w:r><w:t>수학식 앞 문단</w:t></w:r></w:p>\
+         <w:p><m:oMathPara><m:oMath>{}<m:f><m:num>{}</m:num><m:den>{}</m:den></m:f></m:oMath></m:oMathPara></w:p>",
+        run("x="),
+        run("a+1"),
+        run("b")
+    );
+    let file = body_docx(&fraction);
+    assert_eq!(
+        refusal(&file),
+        ("equation".to_string(), "「x=a+1b」 문단".to_string())
+    );
+    assert_eq!(
+        hlt_core::docx_paragraph_texts(file.path()).unwrap(),
+        ["수학식 앞 문단", "[수식]"]
+    );
+
+    let plain = body_docx(&format!(
+        r#"<w:p><w:r><w:t xml:space="preserve">여기서 </w:t></w:r><m:oMath>{}{}</m:oMath><w:r><w:t>이다.</w:t></w:r></w:p>"#,
+        run("n="),
+        run("3")
+    ));
+    assert_eq!(read_texts(&plain), ["여기서 n=3이다."]);
+}

@@ -231,6 +231,14 @@ impl<'a> WordReader<'a> {
              워드의 「검토」에서 변경 내용을 모두 적용하거나 취소하고 저장한 뒤 다시 시도하세요.",
         )
     }
+
+    fn equation(&self) -> CoreError {
+        self.refuse(
+            "equation",
+            "이 워드에는 글로 옮길 수 없는 수식(수식 개체)이 있어 HLT 로 만들 수 없습니다. \
+             수식을 그림(PNG · JPG)으로 바꿔 【수학식 N】 아래에 넣고 저장한 뒤 다시 시도하세요.",
+        )
+    }
 }
 
 /// 문단을 찾을 앞머리 글(24자까지).
@@ -866,6 +874,17 @@ fn collect_paragraph_runs(
             "ins" | "moveto" if reader.read_only => collect_paragraph_runs(child, inlines, reader)?,
             "del" | "movefrom" if reader.read_only => {}
             "ins" | "del" | "moveto" | "movefrom" => return Err(reader.tracked_changes()),
+            // 분수 · 첨자 · 합 기호는 구조라 글자만 이으면 다른 식이 된다. 글자뿐인 수식(「x=1」)은 보통 글로 받는다.
+            "omath"
+                if !child
+                    .child_elements()
+                    .all(|part| part.name.eq_ignore_ascii_case("r")) =>
+            {
+                if !reader.read_only {
+                    return Err(reader.equation());
+                }
+                push_docx_text(inlines, "[수식]".to_string(), Vec::new(), None);
+            }
             _ => collect_paragraph_runs(child, inlines, reader)?,
         }
     }

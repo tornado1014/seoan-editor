@@ -26,6 +26,7 @@ export function describe(error: unknown): string {
       history_none: '이전 판이 없습니다',
       picture_unreadable: '이 워드에는 서안이 읽지 못하는 그림(EMF 등)이 있어 HLT 로 만들 수 없습니다. 그림을 PNG · JPG 로 바꾼 KIPO 포맷 워드로 다시 시도하세요.',
       tracked_changes: '이 워드에는 반영하지 않은 변경 내용(추적)이 있어 HLT 로 만들 수 없습니다. 워드의 「검토」에서 변경 내용을 모두 적용하거나 취소하고 저장한 뒤 다시 시도하세요.',
+      equation: '이 워드에는 글로 옮길 수 없는 수식(수식 개체)이 있어 HLT 로 만들 수 없습니다. 수식을 그림(PNG · JPG)으로 바꿔 【수학식 N】 아래에 넣고 저장한 뒤 다시 시도하세요.',
       sequence_not_st26: 'ST.26(XML) 서열목록 파일이 아닙니다 — WIPO Sequence 로 만든 .xml 을 고르세요(ST.25 .app 은 2022.7.1. 이전 출원용)',
       sequence_file_missing: '서열목록 파일이 없습니다 — 옮겼거나 지웠다면 「서열목록 넣기…」로 다시 고르세요',
       sequence_path_cp949: '파일 경로에 통특기 문자 집합(CP949)에 없는 글자가 있습니다 — 폴더 · 파일 이름을 바꾼 뒤 고르세요',
