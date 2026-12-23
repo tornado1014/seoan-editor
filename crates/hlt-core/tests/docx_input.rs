@@ -1438,6 +1438,7 @@ fn losses_are_noted_with_a_count_and_the_first_place() {
     let file = body_docx(
         &[
             p(&text("【발명의 설명】")),
+            "<w:altChunk r:id=\"rId8\"/>".to_string(),
             p(&format!(
                 "{}{}{}",
                 text("각주가 달린 문단"),
@@ -1469,6 +1470,7 @@ fn losses_are_noted_with_a_count_and_the_first_place() {
     assert_eq!(
         notes,
         [
+            (OtherObject, 1, ""),
             (Placeholder, 1, "「여기를 누르세요」 문단"),
             (TableOfContents, 1, "「차례」 문단"),
             (Footnote, 2, "「각주가 달린 문단」 문단"),
@@ -1480,7 +1482,7 @@ fn losses_are_noted_with_a_count_and_the_first_place() {
         ]
     );
     assert_eq!(
-        result.notes[2].line(),
+        result.notes[3].line(),
         "각주 · 미주 2곳은 옮기지 않았습니다(처음 나온 곳: 「각주가 달린 문단」 문단)"
     );
     assert!(!read_texts(&file).iter().any(|text| text.contains("글상자")));

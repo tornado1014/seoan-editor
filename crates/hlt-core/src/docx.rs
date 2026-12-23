@@ -265,6 +265,11 @@ impl<'a> WordReader<'a> {
                         }
                     }
                 }
+                // 끼워 넣은 다른 파일 — 자리를 가리킬 글이 없다.
+                "altchunk" => {
+                    self.notes.leave();
+                    self.notes.add(ImportNoteKind::OtherObject, 1);
+                }
                 "ins" | "moveto" if self.read_only => self.collect_blocks(child, blocks)?,
                 "del" | "movefrom" if self.read_only => {}
                 "ins" | "del" | "moveto" | "movefrom" => {
