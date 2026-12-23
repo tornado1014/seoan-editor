@@ -367,6 +367,7 @@ fn run_inspect_docx<O: Write, E: Write>(args: &[String], stdout: &mut O, _stderr
     }
     match inspect_docx_path(Path::new(input)) {
         Ok(result) => {
+            let warnings = import_warnings(&result.notes);
             let semantic_sha256 = hml_semantic_sha256(&result.document);
             let (page, media_items, next_cursor, has_more) = if kind == "media" {
                 let (items, next, more) = paginate(&result.media, cursor, limit);
@@ -412,7 +413,9 @@ fn run_inspect_docx<O: Write, E: Write>(args: &[String], stdout: &mut O, _stderr
                 page,
                 media_items,
             };
-            if write_envelope(stdout, &success_envelope("inspect-docx", response)).is_err() {
+            let mut envelope = success_envelope("inspect-docx", response);
+            envelope.warnings = warnings;
+            if write_envelope(stdout, &envelope).is_err() {
                 return EXIT_VERIFY_FAILED;
             }
             EXIT_OK
@@ -1882,11 +1885,8 @@ fn run_generate_hlt(args: &[String], stdout: &mut impl Write) -> u8 {
         _ => return generate_hlt_usage(stdout),
     };
     let input_path = Path::new(input);
-    let loaded = match choices_path {
-        Some(path) => load_generation_with_choices(input_path, Path::new(path)),
-        None => load_generation_document_with_substitutions(input_path),
-    };
-    let (document, payloads, substitutions) = match loaded {
+    let loaded = load_generation_with_notes(input_path, choices_path.map(Path::new));
+    let (document, payloads, substitutions, notes) = match loaded {
         Ok(value) => value,
         Err(error) => {
             let envelope: CommandEnvelope<GenerateHltOutput> =
@@ -1908,7 +1908,8 @@ fn run_generate_hlt(args: &[String], stdout: &mut impl Write) -> u8 {
                 saved,
                 cp949_substitutions: substitutions,
             };
-            let envelope = success_envelope("generate-hlt", output);
+            let mut envelope = success_envelope("generate-hlt", output);
+            envelope.warnings = import_warnings(&notes);
             if write_envelope(stdout, &envelope).is_err() {
                 return EXIT_VERIFY_FAILED;
             }
@@ -2086,35 +2087,43 @@ fn load_table_operations(path: &Path) -> Result<TableEditRequest, Box<CoreError>
 fn load_generation_document(
     input: &Path,
 ) -> Result<(HmlDocument, Vec<GeneratedImagePayload>), Box<CoreError>> {
-    load_generation_document_with_substitutions(input)
+    hlt_core::load_generation_input(input)
         .map(|(document, payloads, _)| (document, payloads))
+        .map_err(Box::new)
 }
 
-fn load_generation_document_with_substitutions(
+/// 원본에서 옮기지 못한 것 → `warnings`(종류마다 한 줄 · 처음 나온 자리).
+fn import_warnings(notes: &[hlt_core::ImportNote]) -> Vec<String> {
+    notes.iter().map(hlt_core::ImportNote::line).collect()
+}
+
+/// 불러오기 + CP949 바꾸기(`choices_path` = 고른 대응 · 없으면 대응표로 자동) + 옮기지 못한 것.
+#[allow(clippy::type_complexity)]
+fn load_generation_with_notes(
     input: &Path,
+    choices_path: Option<&Path>,
 ) -> Result<
     (
         HmlDocument,
         Vec<GeneratedImagePayload>,
         Vec<hlt_core::Cp949Substitution>,
+        Vec<hlt_core::ImportNote>,
     ),
     Box<CoreError>,
 > {
-    hlt_core::load_generation_input(input).map_err(Box::new)
+    let choices = choices_path.map(read_cp949_choices).transpose()?;
+    let (mut document, payloads, notes) =
+        hlt_core::load_generation_source_with_notes(input).map_err(Box::new)?;
+    let substitutions = match choices {
+        Some(choices) => hlt_core::apply_cp949(&mut document, &choices),
+        None => hlt_core::make_cp949_safe(&mut document),
+    }
+    .map_err(Box::new)?;
+    Ok((document, payloads, substitutions, notes))
 }
 
-/// 고른 대응(`{"−": "-"}` · 열쇠는 글자 하나)으로 원본을 바꾼다.
-fn load_generation_with_choices(
-    input: &Path,
-    choices_path: &Path,
-) -> Result<
-    (
-        HmlDocument,
-        Vec<GeneratedImagePayload>,
-        Vec<hlt_core::Cp949Substitution>,
-    ),
-    Box<CoreError>,
-> {
+/// 고른 대응(`{"−": "-"}` · 열쇠는 글자 하나).
+fn read_cp949_choices(choices_path: &Path) -> Result<hlt_core::Cp949Choices, Box<CoreError>> {
     let usage = || {
         Box::new(CoreError::new(
             ErrorCode::VerificationFailed,
@@ -2133,9 +2142,7 @@ fn load_generation_with_choices(
         };
         choices.insert(ch, to);
     }
-    let (mut document, payloads) = hlt_core::load_generation_source(input).map_err(Box::new)?;
-    let substitutions = hlt_core::apply_cp949(&mut document, &choices).map_err(Box::new)?;
-    Ok((document, payloads, substitutions))
+    Ok(choices)
 }
 
 /// `generate-hlt` 결과 = 저장 결과 + CP949 로 바꾼 글자들.
