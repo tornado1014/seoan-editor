@@ -96,20 +96,6 @@ pub(crate) const COMMANDS: &[CommandDef] = &[
         request_schema: None,
     },
     CommandDef {
-        name: "edit-plan",
-        usage: "edit-plan <in.HLT> --operations <ops.json>",
-        summary: "같은 길이 글 고치기 미리 보기(파일을 쓰지 않는다)",
-        run: out!(crate::run_edit_plan),
-        request_schema: schema!(hlt_core::ExactTextEditRequest),
-    },
-    CommandDef {
-        name: "save-as-new",
-        usage: "save-as-new <in.HLT> <absent-out.HLT> --operations <ops.json>",
-        summary: "같은 길이 글 고치기를 새 파일로 저장",
-        run: out!(crate::run_edit_save),
-        request_schema: schema!(hlt_core::ExactTextEditRequest),
-    },
-    CommandDef {
         name: "edit-plan-variable",
         usage: "edit-plan-variable <in.HLT> --operations <ops.json>",
         summary: "길이가 바뀌는 글 고치기 미리 보기(파일을 쓰지 않는다)",
@@ -182,7 +168,7 @@ pub(crate) const COMMANDS: &[CommandDef] = &[
     CommandDef {
         name: "edit-as-new",
         usage: "edit-as-new <in.HLT> <absent-out.HLT> --operations <ops.json> [--amendment <absent-out.fin> --dta-name <name.dta> --date <YYYY-MM-DD>]",
-        summary: "편집기 세션 고침(문단 글 · 합치기 · 그림 바꾸기 · 검토보고서 보정안)을 새 파일로, 선택으로 보정서까지",
+        summary: "편집기 세션 고침(문단 글 · 합치기 · 표 칸 글 · 그림 넣기/바꾸기 · 검토보고서 보정안)을 새 파일로, 선택으로 보정서까지",
         run: out!(crate::run_edit_as_new),
         request_schema: schema!(crate::EditRequest),
     },
@@ -275,6 +261,13 @@ pub(crate) const COMMANDS: &[CommandDef] = &[
         usage: "render <in.HLT> <absent-out-dir> --font <ttf|ttc> [--font-index <n>] [--page <n>] [--scale <0.25..8>] [--grid] [--cols <1..20>]",
         summary: "쪽마다 PNG 로(인쇄 PDF 와 같은 그림 · 기본 배율 2 · --grid 는 모든 쪽을 한 장에)",
         run: out!(crate::render::run_render),
+        request_schema: None,
+    },
+    CommandDef {
+        name: "check-submission",
+        usage: "check-submission <in.HLT|in.hlz|in.fin>",
+        summary: "제출 전 점검(앱과 같은 점검 · 읽기만) — 오류 · 경고마다 통특기 오류코드와 문단 id",
+        run: out!(crate::check::run_check_submission),
         request_schema: None,
     },
     CommandDef {

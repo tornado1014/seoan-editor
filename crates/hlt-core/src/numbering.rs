@@ -65,7 +65,8 @@ pub fn plan_paragraph_numbers(document: &InspectDocument) -> Result<BTreeMap<u64
             }
             continue;
         }
-        if skipping {
+        // 줄이 없는 빈 끝 문단(【도면】 이 없는 문서의 마지막)은 번호를 적을 자리도 글도 없다.
+        if skipping || (paragraph.line_ids.is_empty() && text.is_empty()) {
             continue;
         }
         counter += 1;

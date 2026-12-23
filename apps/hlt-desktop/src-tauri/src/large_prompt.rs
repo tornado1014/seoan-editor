@@ -13,14 +13,6 @@ fn gb(error: &CoreError) -> f64 {
         / 1_000_000_000.0
 }
 
-/// 검증 화면(`verify_file`)용 글 — 묻는 창이 없는 길이라 열기 안내만 한다.
-pub fn verify_message(error: &CoreError) -> String {
-    format!(
-        "이 문서는 풀면 {:.1}GB 입니다. 큰 문서는 「열기」로 열어 주세요.",
-        gb(error)
-    )
-}
-
 /// 열기를 취소했을 때 그 문서만 열려던 빈 탭을 닫는가(다른 창이 남아 있을 때만).
 pub fn should_close_empty_tab(cancelled: bool, windows: usize) -> bool {
     cancelled && windows > 1
@@ -88,14 +80,6 @@ mod tests {
             .details
             .insert("inflated_bytes".into(), bytes.to_string());
         error
-    }
-
-    #[test]
-    fn verify_wording_has_no_buttons_to_press() {
-        assert_eq!(
-            verify_message(&large(3_400_000_000)),
-            "이 문서는 풀면 3.4GB 입니다. 큰 문서는 「열기」로 열어 주세요."
-        );
     }
 
     #[test]

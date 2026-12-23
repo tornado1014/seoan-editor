@@ -70,7 +70,9 @@ pub fn amendment_table(
             .skip_while(|c| !c.is_ascii_digit())
             .take_while(char::is_ascii_digit)
             .collect();
-        (rank, digits.parse().unwrap_or(u64::MAX), at)
+        // 명칭이 맨 앞이다.
+        let last = if unit.key == "title" { 0 } else { u64::MAX };
+        (rank, digits.parse().unwrap_or(last), at)
     };
     for (at, unit) in new_units.iter().enumerate() {
         let after = joined(unit);
@@ -155,6 +157,24 @@ fn units(paragraphs: &[EditorParagraph]) -> Vec<Unit<'_>> {
             parts: paragraphs[heading + 1..*end].iter().collect(),
         });
     }
+    // 명칭은 식별번호가 없다 — 표제 뒤 다음 표제 앞까지가 한 요소.
+    if let Some(title) = paragraphs
+        .iter()
+        .position(|p| matches!(p.text.trim(), "【발명의 명칭】" | "【고안의 명칭】"))
+    {
+        let parts: Vec<&EditorParagraph> = paragraphs[title + 1..]
+            .iter()
+            .take_while(|p| !p.text.trim().starts_with('【'))
+            .filter(|p| p.number.is_none())
+            .collect();
+        if !parts.is_empty() {
+            out.push(Unit {
+                key: "title".into(),
+                label: "발명의 명칭".into(),
+                parts,
+            });
+        }
+    }
     for (at, paragraph) in paragraphs.iter().enumerate() {
         let Some(number) = paragraph.number.as_deref().filter(|_| !in_claims[at]) else {
             continue;
@@ -203,7 +223,7 @@ fn units(paragraphs: &[EditorParagraph]) -> Vec<Unit<'_>> {
     out
 }
 
-/// 번호를 받을 상세설명 문단 차례(【발명의 설명】 안 · 표제와 【발명의 명칭】 글은 빼고 【표 N】 · 【수학식 N】 · 【화학식 N】은 넣는다).
+/// 번호를 받을 상세설명 문단 차례(【발명의 설명】 · 【고안의 설명】 안 · 표제와 【발명의 명칭】 글은 빼고 【표 N】 · 【수학식 N】 · 【화학식 N】은 넣는다).
 pub(crate) fn description_body(paragraphs: &[EditorParagraph]) -> Vec<usize> {
     let (mut inside, mut title) = (false, false);
     let mut out = Vec::new();
@@ -219,9 +239,10 @@ pub(crate) fn description_body(paragraphs: &[EditorParagraph]) -> Vec<usize> {
                 }
                 continue;
             }
-            match name {
+            let name = crate::kipo_rules::normalize(name);
+            match name.as_str() {
                 "발명의 설명" => inside = true,
-                "청구범위" | "특허청구범위" | "요약서" | "도면" => inside = false,
+                "청구범위" | "요약서" | "도면" => inside = false,
                 _ => {}
             }
             title = name == "발명의 명칭";
@@ -444,6 +465,10 @@ pub fn amendment_marks_with(
             continue;
         }
         marks.changed.push(unit.label.clone());
+        // 표제만 남기고 아래 내용을 다 지운 항목은 표시할 문단이 없다.
+        if unit.parts.is_empty() {
+            continue;
+        }
         // 지금 글의 문단 경계: 문단 k 는 joined 의 [starts[k], starts[k] + 길이).
         let mut starts = Vec::with_capacity(unit.parts.len());
         let mut at = 0usize;
@@ -940,6 +965,9 @@ pub enum CitationKind {
     AndCitation,
     /// 페이지가 범위로 안 읽는 범위(「청구항 1 내지 3」 등) 뒤에 「어느」가 없다.
     RangeNoAlternative,
+    /// 다중 인용 항을 다시 다중 인용하는데 페이지가 그 번호를 다 못 읽는다(「청구항 1 내지 3」 · 「청구항 1 또는 2」 ·
+    /// 「선행 청구항들 중 어느 한 항」).
+    RangeDuplicateMultiple,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -950,28 +978,82 @@ pub struct CitationIssue {
     pub cited: Vec<u32>,
 }
 
-/// 청구항마다 인용하는 앞 항(작은 번호부터 · 겹침 없이). 인용 읽기는 인용 검사와 같다(「위 항들」 = 앞 항 전부 ·
-/// 「제N항 내지 제M항」 · 「청구항 1 내지 3」 묶음). 뒤 항 · 없는 항 인용은 뺀다(그건 인용 검사 몫). 빈 목록 = 독립항.
+/// 청구항마다 인용하는 앞 항(작은 번호부터 · 겹침 없이). 인용 읽기는 인용 검사와 같다(「위 항들」 · 「선행 청구항들 중
+/// 어느」 = 앞 항 전부 · 「제N항 내지 제M항」 · 「청구항 1 내지 3」 묶음). 뒤 항 · 없는 항 인용은 뺀다(그건 인용 검사 몫).
+/// 빈 목록 = 독립항.
 pub fn claim_parents(claims: &[(u32, String)]) -> std::collections::BTreeMap<u32, Vec<u32>> {
     let numbers: std::collections::BTreeSet<u32> =
         claims.iter().map(|(number, _)| *number).collect();
     claims
         .iter()
-        .map(|(number, text)| {
-            let read = citations(text)
-                .into_iter()
-                .flat_map(|citation| match citation {
-                    Citation::AllPrevious => (1..*number).collect::<Vec<_>>(),
-                    Citation::Range(from, to, _) => (from..=to.unwrap_or(from)).collect(),
-                });
-            let grouped = groups(text).into_iter().flat_map(|group| group.numbers);
-            let parents: std::collections::BTreeSet<u32> = read
-                .chain(grouped)
-                .filter(|cited| cited < number && numbers.contains(cited))
-                .collect();
-            (*number, parents.into_iter().collect())
-        })
+        .map(|(number, text)| (*number, parents_of(*number, text, &numbers)))
         .collect()
+}
+
+fn parents_of(number: u32, text: &str, numbers: &std::collections::BTreeSet<u32>) -> Vec<u32> {
+    let all = || (1..number).collect::<Vec<_>>();
+    let read = citations(text)
+        .into_iter()
+        .flat_map(|citation| match citation {
+            Citation::AllPrevious => all(),
+            Citation::Range(from, to, _) => (from..=to.unwrap_or(from)).collect(),
+        });
+    let grouped = groups(text).into_iter().flat_map(|group| group.numbers);
+    let previous = if cites_all_previous(text) {
+        all()
+    } else {
+        Vec::new()
+    };
+    let parents: std::collections::BTreeSet<u32> = read
+        .chain(grouped)
+        .chain(previous)
+        .filter(|cited| *cited < number && numbers.contains(cited))
+        .collect();
+    parents.into_iter().collect()
+}
+
+/// 점검 페이지가 못 읽는 「앞 항 전부」: 「선행 청구항들 중 어느 한 항」 · 「전술한 항 중 어느 하나」 등. 뒤에 「어느」가 올 때만.
+fn cites_all_previous(text: &str) -> bool {
+    const BEFORE: [&str; 12] = [
+        "선행하는",
+        "선행",
+        "전술한",
+        "전술된",
+        "이전의",
+        "이전",
+        "앞선",
+        "앞의",
+        "상기의",
+        "상기",
+        "위의",
+        "위",
+    ];
+    let chars: Vec<char> = text.chars().collect();
+    let word = |at: usize, word: &str| {
+        let count = word.chars().count();
+        (at + count <= chars.len() && word.chars().eq(chars[at..at + count].iter().copied()))
+            .then_some(at + count)
+    };
+    let hangul = |at: usize| chars.get(at).is_some_and(|ch| ('가'..='힣').contains(ch));
+    (0..chars.len()).any(|at| {
+        // 낱말 가운데(「상위 항」)는 아니다.
+        if at.checked_sub(1).is_some_and(hangul) {
+            return false;
+        }
+        let Some(end) = BEFORE.iter().find_map(|w| word(at, w)) else {
+            return false;
+        };
+        let end = end + spaces(&chars, end);
+        let Some(end) = word(end, "청구항").or_else(|| word(end, "항")) else {
+            return false;
+        };
+        // 「이전 항목 중 어느」의 「항목」 · 번호가 붙은 「상기 청구항 1」 · 한 항뿐인 「이전 항의」는 앞 항 전부가 아니다.
+        let plural = word(end, "들");
+        let end = plural.unwrap_or(end);
+        let next = end + spaces(&chars, end);
+        (word(next, "중").is_some() || plural.is_some() && word(next, "의").is_some())
+            && chooses_loosely(&chars[end..].iter().collect::<String>())
+    })
 }
 
 /// 청구항 인용 검사. `claims` = (번호, 본문 — 줄을 구분자 없이 이은 글: 특허로 목록처럼 `<br/>` 를 지운 꼴), 번호 차례.
@@ -980,6 +1062,8 @@ pub fn claim_citation_issues(claims: &[(u32, String)]) -> Vec<CitationIssue> {
         claims.iter().map(|(number, _)| *number).collect();
     // 부모 목록(같은 항을 두 번 인용하면 두 번 — 점검 페이지 `addParent` 가 그렇다) · 빈 번호(지운 항)는 부모가 없는 항.
     let mut parents: std::collections::BTreeMap<u32, Vec<u32>> = Default::default();
+    // 앱이 읽은 부모 목록(범위 · 「또는」 묶음 · 「선행 청구항들」까지) — 페이지와 같은 판정에는 쓰지 않는다.
+    let mut wide: std::collections::BTreeMap<u32, Vec<u32>> = Default::default();
     let mut issues = Vec::new();
     for (number, text) in claims {
         let number = *number;
@@ -1091,6 +1175,15 @@ pub fn claim_citation_issues(claims: &[(u32, String)]) -> Vec<CitationIssue> {
                 cited: cited_all,
             });
         }
+        let all = parents_of(number, text, &numbers);
+        if !duplicate && all.len() > 1 && all.iter().any(|parent| multi_branch(&wide, *parent)) {
+            issues.push(CitationIssue {
+                claim: number,
+                kind: CitationKind::RangeDuplicateMultiple,
+                cited: all.clone(),
+            });
+        }
+        wide.insert(number, all);
         parents.insert(number, mine);
     }
     issues
@@ -1111,9 +1204,12 @@ fn citations(text: &str) -> Vec<Citation> {
     let mut out = Vec::new();
     let mut at = 0;
     'scan: while at < chars.len() {
-        let rest: String = chars[at..].iter().collect();
         for word in ALL {
-            if rest.starts_with(word) {
+            // 남은 글을 글자마다 새로 만들지 않는다 — 긴 청구항(서열 · 화합물)에서 점검이 눈에 띄게 느려진다.
+            if word
+                .chars()
+                .eq(chars[at..].iter().copied().take(word.chars().count()))
+            {
                 out.push(Citation::AllPrevious);
                 at += word.chars().count();
                 continue 'scan;
@@ -1178,8 +1274,11 @@ fn groups(text: &str) -> Vec<Group> {
             if joins.is_empty() {
                 break;
             }
-            let Some((number, used)) =
-                single_at(&chars[next..]).or_else(|| bare_number_at(&chars, next))
+            // 「제1항과 2 개의 볼트」의 2 는 개수다.
+            let counted = digits(&chars, next)
+                .is_some_and(|(_, used)| crate::renumber::counts_things(&chars, next + used));
+            let Some((number, used)) = single_at(&chars[next..])
+                .or_else(|| bare_number_at(&chars, next).filter(|_| !counted))
             else {
                 break;
             };
@@ -1511,6 +1610,19 @@ mod tests {
         assert_eq!(numbers(&gone), [None, n("0001"), n("이전 0002"), n("0002")]);
         assert_eq!(amendment_marks(&gone, &kept).removed, ["【이전 0002】"]);
 
+        // 실용신안(【고안의 설명】)도 같은 문단이 번호를 받는다(명칭 글 · 청구항은 빼고).
+        let utility = plain(&[
+            "【고안의 설명】",
+            "【고안의 명칭】",
+            "장치",
+            "【기술분야】",
+            "가",
+            "【실용신안등록청구범위】",
+            "【청구항 1】",
+            "장치.",
+        ]);
+        assert_eq!(description_body(&utility), [4]);
+
         // 한쪽이라도 번호가 있으면(최종본 · 보정 명세서) 건드리지 않는다 — 대비표 길은 이 동작 그대로.
         let mut numbered = plain(&["【발명의 설명】", "가"]);
         numbered[1].number = n("0001");
@@ -1729,10 +1841,83 @@ mod tests {
                 (5, Removed, vec![2]),
                 (5, RangeMisReference, vec![5, 6]),
                 (5, RangeNoAlternative, vec![1]),
+                (5, RangeDuplicateMultiple, vec![1, 3, 4]), // 4 가 다중(1 · 3) — 페이지는 5 가 1 만 인용한다고 본다
             ]
         );
         // 인용이 아닌 것: 「제1 부재」 · 번호 없는 「청구항에」 · 「상기 청구항 1」(점검 페이지가 「상기」 구절로 먹는다).
         assert!(issues(&[(1, "제1 부재와 청구항에 기재된 상기 청구항 9의 장치.")]).is_empty());
+    }
+
+    /// 페이지가 한 번호만 읽는 「청구항 1 내지 3」 · 「청구항 1 또는 2」 · 「선행 청구항들」로도 다중 인용의 다중 인용을 잡는다.
+    #[test]
+    fn multiple_on_multiple_is_found_in_forms_the_page_cannot_read() {
+        use CitationKind::RangeDuplicateMultiple;
+        let last = |third: &str, fourth: &str| {
+            issues(&[(1, "장치."), (2, "장치."), (3, third), (4, fourth)])
+        };
+        let found = [(4, RangeDuplicateMultiple, vec![1, 2, 3])];
+        assert_eq!(
+            last(
+                "청구항 1 내지 2 중 어느 한 항에 있어서, 장치.",
+                "청구항 1 내지 3 중 어느 한 항에 있어서, 장치."
+            ),
+            found
+        );
+        assert_eq!(
+            last(
+                "청구항 1 또는 2에 있어서, 장치.",
+                "청구항 1 또는 3에 있어서, 장치."
+            ),
+            [(4, RangeDuplicateMultiple, vec![1, 3])]
+        );
+        for all in [
+            "선행 청구항들 중 어느 한 항에 있어서, 장치.",
+            "전술한 항 중 어느 한 항에 있어서, 장치.",
+            "이전 청구항 중 어느 하나에 따른 장치.",
+            "앞선 청구항들 중의 어느 한 항에 따른 장치.",
+            "상기 청구항들 중 어느 한 항에 있어서, 장치.",
+        ] {
+            assert_eq!(
+                last("제1항 또는 제2항에 있어서, 장치.", all),
+                found,
+                "{all}"
+            );
+            // 다중 인용 항이 없으면 문제없다 · 나무에서는 앞 항 전부를 인용한다.
+            assert!(last("제2항에 있어서, 장치.", all).is_empty(), "{all}");
+            let claims: Vec<(u32, String)> = [(1, "장치."), (2, "제1항의 장치."), (3, all)]
+                .map(|(number, text)| (number, text.to_string()))
+                .into();
+            assert_eq!(claim_parents(&claims)[&3], [1, 2], "{all}");
+        }
+        // 페이지가 잡는 꼴은 페이지 종류 하나로만 · 인용이 아닌 말은 걸지 않는다.
+        assert_eq!(
+            last(
+                "제1항 또는 제2항에 있어서, 장치.",
+                "제1항 내지 제3항 중 어느 한 항에 있어서, 장치."
+            ),
+            [(4, CitationKind::DuplicateMultiple, vec![1, 2, 3])]
+        );
+        for plain in [
+            "제3항에 있어서, 이전 항목 중 어느 하나를 고르는 장치.",
+            "제3항에 있어서, 상위 항 중 어느 하나를 고르는 장치.",
+            "제3항에 있어서, 이전 항의 부재와 어느 하나를 잇는 장치.",
+            "제3항과 2 개의 볼트 중 어느 하나를 포함하는 장치.",
+            "제3항에 있어서, 상기 청구항 1의 부재 중 어느 하나를 뺀 장치.",
+        ] {
+            assert!(
+                last("제1항 또는 제2항에 있어서, 장치.", plain).is_empty(),
+                "{plain}"
+            );
+        }
+        // 띄어 쓴 개수도 번호가 아니다(「및」 묶음으로 걸리던 거짓 오류).
+        assert!(
+            issues(&[
+                (1, "장치."),
+                (2, "장치."),
+                (3, "제1항과 2 개의 볼트를 포함하는 장치.")
+            ])
+            .is_empty()
+        );
     }
 
     fn paragraph(id: &str, text: &str, number: Option<&str>) -> EditorParagraph {

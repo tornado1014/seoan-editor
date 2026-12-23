@@ -73,34 +73,54 @@ pub fn write(app: &AppHandle, recent: &Recent) {
     }
 }
 
+fn locked() -> std::sync::MutexGuard<'static, ()> {
+    FILE_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+}
+
 /// 열기 · 다른 이름 저장(`opened`) · 탭 닫기 · 문서 닫기 뒤: 최근 목록 · 탭 목록을 적고 메뉴를 다시 채운다.
 pub fn changed(app: &AppHandle, opened: Option<&Path>) {
     let state = app.state::<crate::editor::EditorState>();
-    let _guard = FILE_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    let mut recent = read(app);
-    if let Some(path) = opened {
-        recent.recent = push_recent(&recent.recent, path);
+    {
+        let _guard = locked();
+        let mut recent = read(app);
+        if let Some(path) = opened {
+            recent.recent = push_recent(&recent.recent, path);
+        }
+        if should_record_tabs(state.quitting.load(std::sync::atomic::Ordering::SeqCst)) {
+            recent.tabs = state.open_sources();
+        }
+        write(app, &recent);
     }
-    if should_record_tabs(state.quitting.load(std::sync::atomic::Ordering::SeqCst)) {
-        recent.tabs = state.open_sources();
-    }
-    write(app, &recent);
     if opened.is_some() {
-        fill_menu(app, &recent.recent);
+        refill_menu(app);
     }
 }
 
 /// 「목록 지우기」 · 없는 파일 빼기.
 pub fn set_recent(app: &AppHandle, list: Vec<PathBuf>) {
-    let _guard = FILE_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    let mut recent = read(app);
-    recent.recent = list;
-    write(app, &recent);
-    fill_menu(app, &recent.recent);
+    {
+        let _guard = locked();
+        let mut recent = read(app);
+        recent.recent = list;
+        write(app, &recent);
+    }
+    refill_menu(app);
+}
+
+/// 메뉴를 지금 적힌 목록으로 다시 채운다 — 메인 스레드에서 한 번에(탭 여럿이 함께 열려도 비우기 · 채우기가 섞이지 않는다).
+/// ⛔ `FILE_LOCK` 을 쥔 채 메뉴를 만지지 않는다: 일꾼 스레드의 메뉴 호출은 하나하나 메인 스레드를 기다리는데, 메인 스레드가
+/// 탭을 닫으며 같은 잠금을 기다리면 둘 다 영영 멈춘다.
+fn refill_menu(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let list = {
+            let _guard = locked();
+            read(&handle).recent
+        };
+        fill_menu(&handle, &list);
+    });
 }
 
 /// 메뉴 「최근 문서」 항목을 목록대로 다시 채운다(`recent:N` · 끝에 「목록 지우기」).

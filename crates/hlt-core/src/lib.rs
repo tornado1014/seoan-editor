@@ -32,6 +32,7 @@ mod generate_tail;
 mod hml;
 mod hwp_input;
 mod import_layout;
+mod import_notes;
 mod import_opinion;
 mod inspect;
 mod kipo_rules;
@@ -106,9 +107,8 @@ pub use docx::{
 pub use docx_write::{comparison_table_docx, docx_bytes};
 pub use drawmark::{DrawMark, read_drf, write_drf};
 pub use edit::{
-    EditDecision, EditDecisionStatus, EditPlan, EditSaveResult, EditSkipReason,
-    EditStructureResult, ExactTextEditRequest, ParagraphTextEdit, document_revision,
-    plan_exact_text_edits, save_exact_text_as_new,
+    EditDecision, EditDecisionStatus, EditPlan, EditSkipReason, ExactTextEditRequest,
+    ParagraphTextEdit, document_revision,
 };
 pub use editor::{
     EditorParagraph, EditorSession, EditorSpan, FigureKind, FindFormat, FindMatch, FindQuery,
@@ -145,7 +145,7 @@ pub use format_rules::{
 pub use from_hlt::hml_document_from_hlt;
 pub use generate::{
     GeneratedHltDocument, generate_hlt_document, generate_hlt_document_with_profile,
-    load_generation_input, load_generation_source,
+    load_generation_input, load_generation_source, load_generation_source_with_notes,
 };
 pub use generate_body::{
     GeneratedFormatSpan, GeneratedImageAnchor, GeneratedLine, GeneratedLineEnding, HltBodyPlan,
@@ -174,6 +174,7 @@ pub use hml::{
 };
 pub use hwp_input::{HwpDocxConversion, hwp_bytes_to_docx, hwp_path_to_docx};
 pub use import_layout::{KIPO_BODY_INDENT_RAW, apply_kipo_body_layout, looks_like_kipo_form};
+pub use import_notes::{ImportNote, ImportNoteKind};
 pub use import_opinion::{
     AmendmentItem, amendment_hlt_from_items, amendment_items, opinion_hlt_from_text,
 };
@@ -182,7 +183,7 @@ pub use kipo_rules::{CheckImage, CheckObjects, format_checks, missing_required_h
 pub use kipo_xml::{KipoXmlDialect, KipoXmlDocument, inspect_kipo_xml_path};
 pub use new_specification::{SpecKind, SpecOptions, save_new_specification};
 pub use numbering::{number_paragraphs_as_new, plan_paragraph_numbers};
-pub use package::{hlt_from_original_fin, hlt_from_package};
+pub use package::{hlt_from_original_fin, hlt_from_package, hlt_from_package_with_notes};
 pub use paginate::{page_count, page_layout};
 #[cfg(feature = "pdf")]
 pub use pdf::write_pdf;
@@ -197,15 +198,15 @@ pub use read_model::{
     FormatInventory, FormatParagraph, ImageOccurrence, InspectSummary, LineRecord, ParagraphRecord,
     SectionRecord, ShapeRecord, SourceRange, TableRecord, UnresolvedCellFormat, UnresolvedFormat,
 };
-pub use renumber::{RenumberEdit, claim_renumber, figure_renumber};
+pub use renumber::{RenumberCitation, RenumberEdit, RenumberPlan, claim_renumber, figure_renumber};
 pub use review_report::{
     DescriptionNote, FigureNote, Proposal, ProposedClaim, ReviewReport, read_review_report,
     review_from_document_xml,
 };
 pub use save::{
     GeneratedHltSaveResult, SaveAsNewResult, StructuralParity, WriteOptions, repack_as_new,
-    save_generated_hlt_as_new, save_generated_hlt_with_profile_as_new, save_new_document_as_new,
-    save_new_opinion_as_new,
+    replace_file, save_generated_hlt_as_new, save_generated_hlt_with_profile_as_new,
+    save_new_document_as_new, save_new_opinion_as_new,
 };
 pub use schema::{PackageReport, SchemaReport, validate_kipo_package, validate_kipo_xml};
 pub use source_view::{SourceParagraph, paragraph_keys, source_keys, source_paragraphs};

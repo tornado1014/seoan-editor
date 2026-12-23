@@ -15,7 +15,6 @@ use hlt_core::{
 };
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State, Window};
-use tauri_plugin_dialog::DialogExt;
 
 use crate::editor::{EditorState, Slot, same_file};
 use crate::source_memory;
@@ -217,7 +216,7 @@ type DocKey = (Option<PathBuf>, Option<u64>);
 
 fn doc_key(slot: &Slot) -> DocKey {
     (
-        slot.source.clone(),
+        slot.source().map(Path::to_path_buf),
         slot.session.as_ref().map(|s| s.revision() >> 32),
     )
 }
@@ -268,7 +267,7 @@ fn persist(app: &AppHandle, slot: &Slot) {
 }
 
 fn persist_to(file: &Path, slot: &Slot) -> Result<(), String> {
-    match (&slot.held, &slot.source) {
+    match (&slot.held, slot.source()) {
         (Some(held), Some(doc)) => {
             source_memory::remember(file, doc, &held.path, &held.fingerprint, &held.pins)
         }
@@ -277,9 +276,11 @@ fn persist_to(file: &Path, slot: &Slot) -> Result<(), String> {
 }
 
 /// 문서 경로가 바뀌거나 처음 생길 때(저장 · 다른 이름으로 저장)는 모두 여기로 — 기억도 같이 따라간다.
-/// 옛 열쇠가 있으면 새 열쇠로 옮기고, 없는데 든 원문이 있으면 새 열쇠로 적는다.
+/// 옛 열쇠가 있으면 새 열쇠로 옮기고, 없는데 든 원문이 있으면 새 열쇠로 적는다. 방금 쓴 파일의 표지도 여기서 새로 적는다
+/// (같은 이름으로 저장해도 — 안 적으면 다음 저장이 「다른 곳에서 바뀌었다」고 잘못 묻는다).
 pub fn retarget(file: Option<&Path>, slot: &mut Slot, new: PathBuf) -> Result<(), String> {
-    let old = slot.source.replace(new.clone());
+    slot.stamp = crate::editor::stamp_of(&new);
+    let old = slot.set_source(Some(new.clone()));
     if old.as_deref() == Some(new.as_path()) {
         return Ok(()); // 같은 경로로 다시 저장(⌘S) — 기억 파일을 다시 쓰지 않는다
     }
@@ -379,9 +380,7 @@ pub async fn editor_source_pick(
     app: AppHandle,
     state: State<'_, EditorState>,
 ) -> Result<Option<SourceDto>, CoreError> {
-    let Some(path) = app
-        .dialog()
-        .file()
+    let Some(path) = crate::editor::file_dialog(&app, &window)
         .set_title("나란히 볼 원문")
         .add_filter("원문", &["docx", "pdf", "xlf", "xliff", "txlf", "mxliff"])
         .blocking_pick_file()
@@ -473,7 +472,9 @@ pub async fn editor_source_remembered(
 ) -> Result<Option<String>, CoreError> {
     let (Some(file), Some(doc)) = (
         memory_file(&app),
-        with_slot(&state, &window, |slot| Ok(slot.source.clone()))?,
+        with_slot(&state, &window, |slot| {
+            Ok(slot.source().map(Path::to_path_buf))
+        })?,
     ) else {
         return Ok(None);
     };
@@ -664,7 +665,7 @@ mod tests {
         assert!(!file.exists());
         let doc = dir.join("역문.HLT");
         std::fs::create_dir_all(&dir).unwrap();
-        slot.source = Some(doc.clone());
+        slot.set_source(Some(doc.clone()));
         persist_to(&file, &slot).unwrap();
         assert!(file.exists());
         std::fs::remove_dir_all(&dir).unwrap();
@@ -699,7 +700,7 @@ mod tests {
         let saved = dir.join("저장.HLT");
         std::fs::write(&saved, "x").unwrap();
         retarget(Some(&file), &mut slot, saved.clone()).unwrap();
-        assert_eq!(slot.source.as_deref(), Some(saved.as_path()));
+        assert_eq!(slot.source(), Some(saved.as_path()));
         let recalled = source_memory::recall(&file, &saved).unwrap();
         assert_eq!(recalled.pins, vec![pin0()]);
         assert!(recalled.source.ends_with("원문.docx"));
@@ -716,7 +717,7 @@ mod tests {
         let (a, b) = (dir.join("A.HLT"), dir.join("B.HLT"));
         std::fs::write(&a, "x").unwrap();
         std::fs::write(&b, "y").unwrap();
-        slot.source = Some(a.clone());
+        slot.set_source(Some(a.clone()));
         persist_to(&file, &slot).unwrap();
         retarget(Some(&file), &mut slot, b.clone()).unwrap();
         assert_eq!(source_memory::recall(&file, &b).unwrap().pins, vec![pin0()]);
@@ -740,13 +741,13 @@ mod tests {
         let (a, b) = (dir.join("A.HLT"), dir.join("B.HLT"));
         let mut slot = Slot::default();
         slot.swap_session(Some(new_hlt(&dir, "A.HLT")));
-        slot.source = Some(a.clone());
+        slot.set_source(Some(a.clone()));
         let key = doc_key(&slot);
         // 같은 문서면 받아들인다.
         assert!(admit_source(&slot, &key).is_ok());
         // 읽는 사이 같은 탭에서 문서 B 로 바뀌었다(열쇠 · 세션 둘 다).
         slot.swap_session(Some(new_hlt(&dir, "B.HLT")));
-        slot.source = Some(b.clone());
+        slot.set_source(Some(b.clone()));
         // `load` 의 순서 그대로: 거절되면 원문을 넣지도 적지도 않는다.
         let error = admit_source(&slot, &key).unwrap_err();
         assert_eq!(error.phase, "editor_closed");
@@ -755,9 +756,9 @@ mod tests {
         // 경로만 바뀐 경우(다른 이름으로 저장)와 경로 없는 문서끼리 바뀐 경우도 거절한다.
         let mut renamed = Slot::default();
         renamed.swap_session(Some(new_hlt(&dir, "C.HLT")));
-        renamed.source = Some(a);
+        renamed.set_source(Some(a));
         let key = doc_key(&renamed);
-        renamed.source = Some(b);
+        renamed.set_source(Some(b));
         assert!(admit_source(&renamed, &key).is_err());
         let mut pathless = Slot::default();
         pathless.swap_session(Some(new_hlt(&dir, "D.HLT")));
@@ -776,7 +777,7 @@ mod tests {
         slot.held = Some(held_from_file(&dir, vec![pin0()]));
         let a = dir.join("A.HLT");
         std::fs::write(&a, "x").unwrap();
-        slot.source = Some(a.clone());
+        slot.set_source(Some(a.clone()));
         retarget(Some(&file), &mut slot, a.clone()).unwrap();
         assert!(!file.exists(), "같은 경로면 아무것도 쓰지 않는다");
         // 다른 경로로는 종전처럼 적는다.

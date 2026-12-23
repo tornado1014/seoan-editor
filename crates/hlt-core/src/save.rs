@@ -154,10 +154,7 @@ pub fn save_generated_hlt_with_profile_as_new(
     let output_parent = output_absolute
         .parent()
         .ok_or_else(|| path_error(ErrorCode::PathNotAllowed, "output", &output_source))?;
-    let mut temporary = tempfile::Builder::new()
-        .prefix(".seoan-generated-")
-        .suffix(".HLT.tmp")
-        .tempfile_in(output_parent)
+    let mut temporary = output_temporary(".seoan-generated-", output_parent)
         .map_err(|error| io_error(&error, "temp_create", &output_source))?;
     let writer = write_hlt(
         &generated.header,
@@ -281,10 +278,7 @@ pub(crate) fn save_new_document_with_kind(
     let output_parent = output_absolute
         .parent()
         .ok_or_else(|| path_error(ErrorCode::PathNotAllowed, "output", &output_source))?;
-    let mut temporary = tempfile::Builder::new()
-        .prefix(".seoan-new-document-")
-        .suffix(".HLT.tmp")
-        .tempfile_in(output_parent)
+    let mut temporary = output_temporary(".seoan-new-document-", output_parent)
         .map_err(|error| io_error(&error, "temp_create", &output_source))?;
     let writer = write_hlt(
         &document.header,
@@ -460,10 +454,7 @@ where
     let output_parent = output_absolute
         .parent()
         .ok_or_else(|| path_error(ErrorCode::PathNotAllowed, "output", &output_source))?;
-    let mut temporary = tempfile::Builder::new()
-        .prefix(".seoan-")
-        .suffix(".HLT.tmp")
-        .tempfile_in(output_parent)
+    let mut temporary = output_temporary(".seoan-", output_parent)
         .map_err(|error| io_error(&error, "temp_create", &output_source))?;
     let writer = write_hlt(
         &source.layout.header,
@@ -671,13 +662,73 @@ fn ensure_output_missing(output: &Path, source: &str) -> Result<(), CoreError> {
     }
 }
 
+/// 출력이 될 임시 파일. 하드 링크로 이름만 붙여 그대로 출력이 되므로 보통 새 파일과 똑같이 만든다 — tempfile 기본값이면
+/// 유닉스는 권한 0600(공유 폴더에 저장한 문서를 다른 사람이 못 연다), 윈도는 「임시 파일」 속성이 출력에 남는다
+/// (그 속성이 붙은 파일은 폴더 동기화 · 복제가 건너뛸 수 있다).
+fn output_temporary(prefix: &str, parent: &Path) -> std::io::Result<tempfile::NamedTempFile> {
+    tempfile::Builder::new()
+        .prefix(prefix)
+        .suffix(".HLT.tmp")
+        .make_in(parent, |path| {
+            fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(path)
+        })
+}
+
+/// 다 쓴 `staged` 를 `target` 자리에 바꿔 끼운다(같은 폴더 · 한 번에). 있던 파일의 권한을 이어받는다 — 저장했다고
+/// 남이 읽던 파일이 닫히거나 나만 읽던 파일이 열리지 않게. 실패하면 둘 다 그대로다(`staged` 는 부른 쪽이 치운다).
+pub fn replace_file(staged: &Path, target: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    if let Ok(existing) = fs::metadata(target) {
+        // 권한을 못 바꾸는 파일 시스템(FAT 등)이면 그대로 둔다 — 저장이 먼저다.
+        let _ = fs::set_permissions(staged, existing.permissions());
+    }
+    fs::rename(staged, target)
+}
+
 fn publish_noclobber(temp: &Path, output: &Path, source: &str) -> Result<(), CoreError> {
-    fs::hard_link(temp, output).map_err(|error| {
+    publish_with(temp, output, source, |temp, output| {
+        fs::hard_link(temp, output)
+    })
+}
+
+/// 다 쓰고 검증한 임시 파일을 `output` 으로 낸다 — 있는 파일은 덮지 않는다. 먼저 하드 링크(한 번에 나타난다)로 하고,
+/// 하드 링크가 없는 곳(exFAT · FAT USB · 일부 공유 폴더)이면 새 파일로만 만들어 베낀다(베끼다 실패하면 치운다).
+fn publish_with(
+    temp: &Path,
+    output: &Path,
+    source: &str,
+    link: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(), CoreError> {
+    let failed = |error: std::io::Error| {
         if error.kind() == std::io::ErrorKind::AlreadyExists {
             path_error(ErrorCode::OutputExists, "publish", source)
         } else {
             io_error(&error, "publish", source)
         }
+    };
+    match link(temp, output) {
+        Ok(()) => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(failed(error));
+        }
+        // 까닭은 가리지 않는다(파일 시스템마다 다르다) — 정말 못 쓰는 폴더면 아래 만들기가 그 까닭으로 실패한다.
+        Err(_) => {}
+    }
+    let mut from = File::open(temp).map_err(failed)?;
+    let mut to = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(output)
+        .map_err(failed)?;
+    let copied = std::io::copy(&mut from, &mut to).and_then(|_| to.sync_all());
+    drop(to);
+    copied.map_err(|error| {
+        let _ = fs::remove_file(output);
+        failed(error)
     })
 }
 
@@ -881,6 +932,76 @@ mod tests {
         assert_eq!(error.code, ErrorCode::OutputExists);
         assert_eq!(fs::read(&output).unwrap(), b"race winner");
         assert_eq!(fs::read(&temporary).unwrap(), b"generated candidate");
+    }
+
+    /// 새로 낸 파일은 보통 새 파일과 같은 권한 · 덮은 파일은 있던 권한 그대로(전에는 둘 다 0600 이 됐다).
+    #[cfg(unix)]
+    #[test]
+    fn saved_files_have_ordinary_permissions_and_keep_the_ones_they_had() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let ordinary = directory.path().join("ordinary");
+        fs::write(&ordinary, b"x").unwrap();
+        let output = directory.path().join("의견서.HLT");
+        save_new_opinion_as_new(&output, WriteOptions::default()).unwrap();
+        assert_eq!(mode(&output), mode(&ordinary));
+
+        let mut session = crate::EditorSession::open(&output).unwrap();
+        let body = session.paragraphs()[1].id.clone();
+        session.replace_text(&body, "고침").unwrap();
+        for kept in [0o640, 0o600, 0o664] {
+            fs::set_permissions(&output, fs::Permissions::from_mode(kept)).unwrap();
+            session.save_over(&output).unwrap();
+            assert_eq!(mode(&output), kept);
+        }
+    }
+
+    /// 하드 링크가 없는 파일 시스템 흉내(exFAT · 일부 공유 폴더).
+    fn no_hard_links(_: &Path, _: &Path) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    #[test]
+    fn publish_copies_the_same_bytes_where_hard_links_are_unsupported() {
+        let directory = tempfile::tempdir().unwrap();
+        let temporary = directory.path().join("temporary.HLT");
+        let output = directory.path().join("output.HLT");
+        let bytes: Vec<u8> = (0..200_000u32).map(|n| (n % 251) as u8).collect();
+        fs::write(&temporary, &bytes).unwrap();
+
+        publish_with(&temporary, &output, "output.HLT", no_hard_links).unwrap();
+
+        assert_eq!(fs::read(&output).unwrap(), bytes);
+        assert_eq!(fs::read(&temporary).unwrap(), bytes);
+    }
+
+    #[test]
+    fn publish_without_hard_links_never_replaces_an_existing_output() {
+        let directory = tempfile::tempdir().unwrap();
+        let temporary = directory.path().join("temporary.HLT");
+        let output = directory.path().join("winner.HLT");
+        fs::write(&temporary, b"generated candidate").unwrap();
+        fs::write(&output, b"race winner").unwrap();
+
+        let error = publish_with(&temporary, &output, "winner.HLT", no_hard_links).unwrap_err();
+
+        assert_eq!(error.code, ErrorCode::OutputExists);
+        assert_eq!(fs::read(&output).unwrap(), b"race winner");
+    }
+
+    #[test]
+    fn publish_without_hard_links_leaves_nothing_behind_when_the_copy_fails() {
+        let directory = tempfile::tempdir().unwrap();
+        // 폴더는 열리지만 읽을 수 없다(윈도는 여는 데서 실패한다) — 베끼는 도중의 실패.
+        let temporary = directory.path().join("unreadable");
+        fs::create_dir(&temporary).unwrap();
+        let output = directory.path().join("output.HLT");
+
+        let error = publish_with(&temporary, &output, "output.HLT", no_hard_links).unwrap_err();
+
+        assert_eq!(error.phase, "publish");
+        assert!(!output.exists());
     }
 
     #[test]

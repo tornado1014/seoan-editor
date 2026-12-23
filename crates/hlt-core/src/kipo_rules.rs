@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 
 use crate::submit_check::heading;
-use crate::{EditorParagraph, SubmitIssue, SubmitKind};
+use crate::{CoreError, EditorParagraph, SubmitIssue, SubmitKind};
 
 /// 그림 한 장(제출 전 점검용).
 #[derive(Debug, Clone)]
@@ -112,6 +112,65 @@ const LOOSE_MARKERS: [&str; 7] = [
     "청구의 범위",
 ];
 
+/// 표 줄 끝 · 쪽나눔 문자(`export_kipo` 와 같다).
+const ROW_END: char = '\u{12}';
+const PAGE_BREAK: char = '\u{c}';
+
+/// 표 문단의 꼬리(마지막 줄 끝 뒤)가 【…】 표제면 (표 글 — 줄 끝까지, 꼬리). HLT 에서 표 바로 뒤 문단은 표 문단의 끝 줄이라,
+/// 제출파일(`export_kipo`)은 그 꼬리를 표제 문단으로 따로 세운다 — 점검도 같은 규칙으로 나눠 본다.
+pub(crate) fn table_tail_heading(text: &str) -> Option<(&str, &str)> {
+    let at = text.rfind(ROW_END)? + ROW_END.len_utf8();
+    let (table, tail) = text.split_at(at);
+    let name = tail.trim_matches(PAGE_BREAK).trim();
+    (name.starts_with('【') && name.ends_with('】')).then_some((table, tail))
+}
+
+/// 점검용 문단 목록: 꼬리가 표제인 표 문단을 표 · 표제 둘로 나눈다. 둘은 같은 문단 id 를 쓰고(「가기」가 그 표로 간다)
+/// 표 · 그림 · 번호는 앞 반쪽만 가진다. ⛔ 글을 고치는 길(번호 다시 매기기 · 보정안)에는 쓰지 않는다 — 자리가 실제 문단과 다르다.
+// 꼬리 표제의 글자 서식(E-260)은 보지 않는다: 표 문단의 서식 좌표가 읽은 길(모델 · 파일)마다 달라 거짓 오류가 난다.
+pub(crate) fn split_table_tails(paragraphs: &[EditorParagraph]) -> Vec<EditorParagraph> {
+    let mut out = Vec::with_capacity(paragraphs.len());
+    for paragraph in paragraphs {
+        let Some((table, tail)) = table_tail_heading(&paragraph.text) else {
+            out.push(paragraph.clone());
+            continue;
+        };
+        out.push(EditorParagraph {
+            text: table.to_string(),
+            ..paragraph.clone()
+        });
+        out.push(EditorParagraph {
+            id: paragraph.id.clone(),
+            text: tail.to_string(),
+            wipo_id: None,
+            number: None,
+            has_objects: false,
+            spans: Vec::new(),
+        });
+    }
+    out
+}
+
+/// 글을 고치는 일의 관문: 【`kind` N】 표제가 표 꼬리에 붙어 있으면 거절한다(그 표제를 못 보고 번호 · 자리를 잘못 센다).
+pub(crate) fn refuse_table_tail<'a>(
+    texts: impl IntoIterator<Item = &'a str>,
+    kind: &str,
+) -> Result<(), CoreError> {
+    for text in texts {
+        if let Some((_, tail)) = table_tail_heading(text)
+            && let Some(name) = heading(tail)
+            && name.strip_prefix(kind).is_some_and(|n| n.starts_with(' '))
+        {
+            let mut error = crate::editor::editor_error("heading_in_table_tail");
+            error
+                .details
+                .insert("heading".into(), format!("【{name}】"));
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
 /// 번호 없는 표준 표제의 작성지침 차례(번호 표제 · 모르는 이름은 `None`). 「고안」 · 옛 이름도 받는다.
 pub(crate) fn standard_rank(name: &str) -> Option<usize> {
     let name = normalize(name);
@@ -122,7 +181,8 @@ pub(crate) fn standard_rank(name: &str) -> Option<usize> {
     ORDER.iter().position(|o| *o == base)
 }
 
-fn normalize(name: &str) -> String {
+/// 표제 이름을 표준 이름으로(고안 → 발명 · 옛 이름 → 새 이름). 절을 나누는 다른 점검도 이것으로 맞춘 뒤 견준다.
+pub(crate) fn normalize(name: &str) -> String {
     let name = name.trim().replace("고안", "발명");
     match name.as_str() {
         "특허청구범위" | "실용신안등록청구범위" => "청구범위".into(),
@@ -165,15 +225,13 @@ fn kind(paragraphs: &[EditorParagraph]) -> Option<Kind> {
         .filter_map(|p| heading(&p.text))
         .map(normalize)
         .collect();
-    let spec = names
-        .iter()
-        .any(|n| n == "발명의 설명" || n == "DESCRIPTION" || n == "명세서");
-    if !spec {
+    let domestic = names.iter().any(|n| n == "발명의 설명");
+    if !domestic && !names.iter().any(|n| n == "DESCRIPTION" || n == "명세서") {
         return None;
     }
-    let loose = names
-        .iter()
-        .any(|n| LOOSE_MARKERS.contains(&n.as_str()) || n.is_ascii());
+    // 영문만 든 표제 하나(번역하다 남은 【FIG. 1】)로 느슨해지지 않는다 — 그것이 바로 E-201 이 걸 것이고, 느슨해지면
+    // 필수 표제 관문까지 꺼진다. 자유로운 것은 【발명의 설명】이 없는 문서와 옛 서식 표제가 있는 문서뿐이다.
+    let loose = !domestic || names.iter().any(|n| LOOSE_MARKERS.contains(&n.as_str()));
     Some(if loose { Kind::Loose } else { Kind::Domestic })
 }
 
@@ -218,6 +276,7 @@ fn present_bases(headings: &[(usize, String)]) -> BTreeSet<String> {
 
 /// 빠진 필수 표제(E-245) — 국내 명세서 꼴일 때만. 제출파일 관문(`hlt-cli export-fin`)과 점검 목록이 같이 쓴다.
 pub fn missing_required_headings(paragraphs: &[EditorParagraph]) -> Vec<&'static str> {
+    let paragraphs = &split_table_tails(paragraphs);
     if kind(paragraphs) != Some(Kind::Domestic) {
         return Vec::new();
     }
@@ -234,7 +293,8 @@ pub fn missing_required_headings(paragraphs: &[EditorParagraph]) -> Vec<&'static
 }
 
 /// 서식 · 구조 점검(명세서가 아니면 빈 목록).
-pub fn format_checks(paragraphs: &[EditorParagraph], objects: &CheckObjects) -> Vec<SubmitIssue> {
+pub fn format_checks(whole: &[EditorParagraph], objects: &CheckObjects) -> Vec<SubmitIssue> {
+    let paragraphs = &split_table_tails(whole);
     let Some(kind) = kind(paragraphs) else {
         return Vec::new();
     };
@@ -362,7 +422,13 @@ pub fn format_checks(paragraphs: &[EditorParagraph], objects: &CheckObjects) -> 
                     SubmitKind::Structure,
                     "E-201",
                     Some(p),
-                    format!("【{raw}】 — 작성지침에 없는 식별항목"),
+                    if crate::export_kipo::exports_heading(raw) {
+                        format!("【{raw}】 — 작성지침에 없는 식별항목")
+                    } else {
+                        format!(
+                            "【{raw}】 — 작성지침에 없는 식별항목(서안의 제출파일에는 이 줄이 빠지고 아래 내용만 실립니다)"
+                        )
+                    },
                 ),
                 Some(rank) if rank < rank_seen => push(
                     SubmitKind::Structure,
@@ -503,7 +569,13 @@ pub fn format_checks(paragraphs: &[EditorParagraph], objects: &CheckObjects) -> 
         // 6. 표.
         if base == "표" && number.is_some() {
             let lines: Vec<&EditorParagraph> = body(at).iter().filter(|q| filled(q)).collect();
-            let titles = lines.iter().take_while(|q| !q.has_objects).count();
+            // 표의 앵커는 본문 표 문단이 아니라 이 표제 문단이다.
+            let table =
+                objects.table_anchors.contains(&p.id) || lines.iter().any(|q| is_table(&q.text));
+            let titles = lines
+                .iter()
+                .take_while(|q| !q.has_objects && !is_table(&q.text))
+                .count();
             // 제목 뒤에 표 · 그림이 올 때만 — 표를 글줄로 적은 접수본이 있다.
             if titles > 1 && titles < lines.len() {
                 push(
@@ -514,7 +586,6 @@ pub fn format_checks(paragraphs: &[EditorParagraph], objects: &CheckObjects) -> 
                 );
             }
             let images: usize = lines.iter().map(|q| images_in(q)).sum();
-            let table = lines.iter().any(|q| objects.table_anchors.contains(&q.id));
             if !table && images > 1 {
                 push(
                     SubmitKind::Table,
@@ -570,8 +641,10 @@ pub fn format_checks(paragraphs: &[EditorParagraph], objects: &CheckObjects) -> 
             );
         }
     }
+    out.extend(export_losses(paragraphs, objects.from_final));
     // 표준서식(매뉴얼 4.3.3 · 5.1.1): 본문 줄 간격 280% · 글자 12pt. 실물 228건에 하나도 없다.
-    for p in paragraphs {
+    // 줄 간격은 문단의 것이라 꼬리를 나누지 않은 목록으로 본다(한 문단이 두 번 걸리지 않게).
+    for p in whole {
         let spacing = objects.nonstandard_spacing.contains(&p.id);
         let sized: BTreeSet<u32> = p
             .spans
@@ -602,6 +675,136 @@ pub fn format_checks(paragraphs: &[EditorParagraph], objects: &CheckObjects) -> 
             issue
                 .detail
                 .push_str(" (확인용 — 이대로 접수된 실물도 있습니다)");
+        }
+    }
+    out
+}
+
+/// 표 문단인가(줄 끝 글자가 있다).
+fn is_table(text: &str) -> bool {
+    text.contains('\u{12}')
+}
+
+/// 표준서식 · PCT 꼴에는 있지만 제출파일에 제자리가 없는 표제 — 내용이 앞 항목의 문단으로 붙는다.
+/// 그 밖의 모르는 이름은 E-201 이 건다. 【실시예 N】 은 법정 서식의 식별항목인데 통특기가 어떤 요소로 싣는지 실물이 없어
+/// 싣지 못한다 — 【반응식 N】 처럼 표제 줄이 빠진다고 알린다.
+const FOLDED: [&str; 8] = [
+    "산업상 이용가능성",
+    "수탁번호",
+    "색인어",
+    "참고도",
+    "기술적 과제",
+    "기술적 해결방법",
+    "발명의 실시를 위한 형태",
+    "발명의 실시를 위한 최선의 형태",
+];
+
+/// 제출파일(`export_kipo`)이 싣지 못하는 것 — 표 없는 【표 N】 · 글만 싣는 항목의 표 · 제자리가 없는 표제.
+/// 매뉴얼 규칙이 아니라 오류코드가 없다.
+fn export_losses(paragraphs: &[EditorParagraph], from_final: bool) -> Vec<SubmitIssue> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    // 지금 든 항목(【표 N】 · 식 표제는 항목을 바꾸지 않는다).
+    let mut item = "";
+    while at < paragraphs.len() {
+        let p = &paragraphs[at];
+        at += 1;
+        let Some(raw) = heading(&p.text) else {
+            continue;
+        };
+        let body = paragraphs[at..]
+            .iter()
+            .take_while(|q| heading(&q.text).is_none());
+        let filled = |q: &EditorParagraph| q.has_objects || !q.text.trim().is_empty();
+        let table = body.clone().any(|q| is_table(&q.text));
+        let mut push = |kind, detail| {
+            out.push(SubmitIssue {
+                kind,
+                code: None,
+                paragraph_id: Some(p.id.clone()),
+                detail,
+            })
+        };
+        let name = normalize(raw);
+        let base = split_number(&name).0;
+        let carrier = matches!(base, "표" | "수학식" | "화학식" | "반응식" | "실시예");
+        if !carrier {
+            item = raw;
+        }
+        if carrier
+            && crate::export_kipo::holds_no_headings(&format!("【{item}】"))
+            && body.clone().any(filled)
+        {
+            push(
+                SubmitKind::HeadingFolded,
+                format!(
+                    "【{raw}】 — 【{item}】 안에 있어, 서안의 제출파일에서는 이 표제부터의 내용이 【{item}】에서 빠지고 발명의 설명 끝에 붙습니다. 표제를 지우고 내용만 두세요"
+                ),
+            );
+        }
+        if base == "표" {
+            if !table && body.clone().any(filled) {
+                // 바로 아래 문단만 표 제목 자리로 가서 사라진다 — 빈 줄이면 그 뒤 글은 제 문단으로 남는다.
+                let kept = body.clone().next().is_some_and(|q| !filled(q));
+                push(
+                    SubmitKind::TableWithoutTable,
+                    if kept {
+                        format!(
+                            "【{raw}】 아래에 표가 없습니다 — 제출파일에는 이 표제가 빠지고 내용만 실립니다. 표를 넣거나 표제를 지우세요"
+                        )
+                    } else {
+                        format!(
+                            "【{raw}】 아래에 표가 없습니다 — 제출파일을 만들 수 없으니 표를 넣거나 표제를 지우세요(그림으로 넣은 표는 통특기에서 마무리하세요)"
+                        )
+                    },
+                );
+            }
+        } else if body.clone().any(|q| {
+            is_table(&q.text) && crate::export_kipo::drops_table(&format!("【{raw}】"), &q.text)
+        }) {
+            push(
+                SubmitKind::TableInSection,
+                format!(
+                    "【{raw}】 안에 표가 있습니다 — 제출파일을 만들 수 없으니 표를 글로 풀어 쓰거나 본문의 【표 N】으로 옮기세요"
+                ),
+            );
+        } else if base == "실시예" {
+            // 바로 아래가 비었어도(【표 1】 이 이어지는 등) 표제 줄의 글자가 빠진다. 최종본이 번호를 매긴 줄은 보정서에 글로 남는다.
+            let numbered = p
+                .number
+                .as_deref()
+                .is_some_and(|number| number != crate::editor::NEW_PARAGRAPH);
+            if !(from_final && numbered)
+                && !crate::export_kipo::holds_no_headings(&format!("【{item}】"))
+            {
+                push(
+                    SubmitKind::HeadingDropped,
+                    format!(
+                        "【{raw}】 — 서안의 제출파일에는 이 표제 줄이 빠지고 아래 내용만 실립니다. 줄을 남기려면 【 】를 빼고 「{raw}」로 쓰거나, 제출파일을 통특기에서 만드세요"
+                    ),
+                );
+            }
+        } else if !crate::export_kipo::exports_heading(raw) && body.clone().any(filled) {
+            if FOLDED
+                .iter()
+                .any(|folded| name == *folded || name.starts_with(&format!("{folded} ")))
+            {
+                push(
+                    SubmitKind::HeadingFolded,
+                    format!(
+                        "【{raw}】 — 서안의 제출파일에는 이 항목이 따로 실리지 않고 내용이 앞 항목 끝에 붙습니다. 이 항목이 있는 제출파일은 통특기에서 만드세요"
+                    ),
+                );
+            } else if base == "반응식"
+                && !crate::export_kipo::holds_no_headings(&format!("【{item}】"))
+            {
+                push(
+                    SubmitKind::HeadingDropped,
+                    format!(
+                        "【{raw}】 — 서안의 제출파일에는 이 표제가 빠지고 내용만 실립니다. 표제가 필요하면 통특기에서 만드세요"
+                    ),
+                );
+            }
         }
     }
     out
@@ -862,6 +1065,86 @@ mod tests {
         );
     }
 
+    /// 표 바로 뒤 표제는 표 문단의 꼬리로 온다 — 제출파일처럼 표제로 읽는다(거짓 E-303 · E-245 · E-252 가 없다).
+    #[test]
+    fn a_heading_right_after_a_table_is_read_as_a_heading() {
+        const TABLE: &str = "A\u{13}B\u{13}\u{12}1\u{13}2\u{13}\u{12}";
+        for heading in [
+            "【발명의 내용】",
+            "【발명의 효과】",
+            "【청구범위】",
+            "【청구항 2】",
+            "【요약서】",
+        ] {
+            let mut rows = good();
+            let at = rows.iter().position(|r| *r == heading).unwrap();
+            let joined: &'static str = Box::leak(format!("{TABLE}{heading}").into_boxed_str());
+            rows[at] = joined;
+            assert_eq!(codes(&rows), Vec::<&str>::new(), "{heading}");
+            assert!(missing_required_headings(&doc(&rows)).is_empty());
+        }
+        // 표 둘이 잇따른다: 【표 1】 표 · 꼬리 【표 2】 · 표.
+        let two: &'static str = Box::leak(format!("{TABLE}【표 2】").into_boxed_str());
+        let table: &'static str = TABLE;
+        assert_eq!(
+            with(|r| {
+                let at = r.iter().position(|x| *x == "표 제목").unwrap();
+                r.splice(at + 1..at + 1, [two, "둘째 표 제목", table]);
+            }),
+            Vec::<&str>::new()
+        );
+        // 꼬리 글이 표제 하나가 아니면 그대로 걸린다 · 줄 간격은 한 문단에 한 번만.
+        let stray: &'static str = Box::leak(format!("{TABLE}글【표 2】").into_boxed_str());
+        assert_eq!(with(|r| replace(r, "몸체가 있다.", stray)), ["E-303"]);
+        let mut rows = good();
+        replace(&mut rows, "【발명의 효과】", two);
+        let paragraphs = doc(&rows);
+        let at = paragraphs.iter().find(|p| p.text == two).unwrap();
+        let mut objects = objects(&paragraphs);
+        objects.nonstandard_spacing.insert(at.id.clone());
+        let spaced = format_checks(&paragraphs, &objects)
+            .into_iter()
+            .filter(|i| i.kind == SubmitKind::Format)
+            .count();
+        assert_eq!(spaced, 1);
+    }
+
+    /// 번역하다 남은 영문 표제 하나가 국내 명세서 점검 전체를 끄지 않는다.
+    #[test]
+    fn one_ascii_heading_does_not_loosen_a_domestic_specification() {
+        for (stray, mut expected) in [
+            // 【도 1】 자리에 남은 것: 모르는 표제 + 묶음 표제 바로 아래 그림은 그대로 E-201 하나.
+            ("【FIG. 1】", vec!["E-201"]),
+            ("【Abstract】", vec!["E-201"]),
+            ("【】", vec!["E-211"]),
+        ] {
+            let mut rows = good();
+            replace(&mut rows, "【도 1】", stray);
+            assert_eq!(codes(&rows), expected, "{stray}");
+            // 필수 표제가 빠지면 그대로 걸린다(CLI 관문도 이 목록을 쓴다).
+            let at = rows.iter().position(|r| *r == "【발명의 내용】").unwrap();
+            rows.remove(at);
+            assert_eq!(missing_required_headings(&doc(&rows)), ["발명의 내용"]);
+            expected.push("E-245");
+            assert_eq!(codes(&rows), expected, "{stray}");
+        }
+        // 【발명의 설명】이 없는 영문 문서 · 옛 서식은 그대로 느슨하다.
+        for rows in [
+            &["【DESCRIPTION】", "【Title】", "Device"][..],
+            &["【명세서】", "【발명의 명칭】", "장치", "【그림 1】", "_"][..],
+            &[
+                "【발명의 설명】",
+                "【기술적 과제】",
+                "과제.",
+                "【그림 1】",
+                "_",
+            ][..],
+        ] {
+            assert!(missing_required_headings(&doc(rows)).is_empty(), "{rows:?}");
+            assert_eq!(codes(rows), Vec::<&str>::new(), "{rows:?}");
+        }
+    }
+
     #[test]
     fn heading_and_title_styles_are_refused() {
         let styled = |text: &str, style: u32| {
@@ -926,6 +1209,92 @@ mod tests {
             .filter_map(|i| i.code)
             .collect();
         assert_eq!(found, ["E-203"]);
+    }
+
+    /// 표의 앵커는 표제 문단이다 — 본문 문단에서 찾으면 진짜 표 뒤 그림 둘이 「그림 표 2개」로 걸렸다.
+    #[test]
+    fn a_real_table_is_found_at_its_heading() {
+        let table = "가\u{13}나\u{13}\u{12}";
+        let found = |body: &[&'static str]| {
+            let mut rows = good();
+            let at = rows.iter().position(|x| *x == "표 제목").unwrap();
+            rows.splice(at..at + 1, body.iter().copied());
+            let paragraphs = doc(&rows);
+            let mut objects = objects(&paragraphs);
+            if body.contains(&table) {
+                objects.table_anchors.insert(paragraphs[at - 1].id.clone());
+            }
+            format_checks(&paragraphs, &objects)
+                .into_iter()
+                .map(|issue| (issue.kind, issue.code))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(found(&["제목", table, "_", "_"]), []);
+        assert_eq!(
+            found(&["제목", "제목 둘째 줄", table]),
+            [(SubmitKind::Table, Some("E-215"))]
+        );
+        assert_eq!(
+            found(&["_", "_"]),
+            [
+                (SubmitKind::Table, Some("E-271")),
+                (SubmitKind::TableWithoutTable, None)
+            ]
+        );
+        assert_eq!(
+            found(&["시료 A: 10"]),
+            [(SubmitKind::TableWithoutTable, None)]
+        );
+        assert_eq!(found(&[]), []);
+    }
+
+    /// 제출파일에 제자리가 없는 표제: 내용이 있을 때만(【실시예 N】 은 늘) 표제 이름을 대고 알린다.
+    #[test]
+    fn headings_without_a_place_in_the_submission_file_are_reported() {
+        let found = |rows: &[&str]| {
+            let paragraphs = doc(rows);
+            format_checks(&paragraphs, &objects(&paragraphs))
+                .into_iter()
+                .filter(|issue| issue.code.is_none())
+                .map(|issue| {
+                    let name = issue.detail.split(" — ").next().unwrap().to_string();
+                    (issue.kind, name)
+                })
+                .collect::<Vec<_>>()
+        };
+        let body = |heading: &'static str, text: &'static str| {
+            let mut rows = good();
+            let at = rows.iter().position(|r| *r == "【표 1】").unwrap();
+            rows.splice(at..at + 2, [heading, text]);
+            rows
+        };
+        for name in [
+            "산업상 이용가능성",
+            "수탁번호",
+            "색인어",
+            "참고도 1",
+            "기술적 과제",
+            "기술적 해결방법",
+            "발명의 실시를 위한 형태",
+            "발명의 실시를 위한 최선의 형태",
+        ] {
+            let heading: &'static str = format!("【{name}】").leak();
+            assert_eq!(
+                found(&body(heading, "글.")),
+                [(SubmitKind::HeadingFolded, heading.to_string())]
+            );
+            assert_eq!(found(&body(heading, "")), [], "빈 {heading}");
+        }
+        assert_eq!(
+            found(&body("【반응식 1】", "_")),
+            [(SubmitKind::HeadingDropped, "【반응식 1】".to_string())]
+        );
+        for text in ["글.", ""] {
+            assert_eq!(
+                found(&body("【실시예 1】", text)),
+                [(SubmitKind::HeadingDropped, "【실시예 1】".to_string())]
+            );
+        }
     }
 
     #[test]

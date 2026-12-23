@@ -1,7 +1,7 @@
 //! HLT → KIPO XML 의견서(`OpinionDOC`). 문서 종류(헤더 0x20 하위 15비트) 7.
 //!
 //! 통특기 의견서 제출 XML 과 같은 규칙:
-//! - `【의견내용】` 표제 = `<Opinion>` 요소. 그 밖의 문단 하나 = `<P indent=… align=…>` 하나(글자는 줄을 이어 붙인다).
+//! - 첫 `【의견내용】` 표제 = `<Opinion>` 요소. 그 밖의 문단(인용한 「【청구항 1】」 줄도) 하나 = `<P indent=… align=…>` 하나(글자는 줄을 이어 붙인다).
 //! - 빈 문단은 앞 `<P>` 끝에 `<BR/>` 로 붙는다.
 //! - `indent` = 첫 줄 들여쓰기 twip → mm 반올림(799 → 14) · `align` = 문단모양 정렬 대문자(JUSTIFIED · LEFT · CENTER · RIGHT).
 //! - 글자 서식은 대문자 태그(`<B>` · `<U>` · `<I>`), 안쪽부터 U, I, B.
@@ -21,6 +21,27 @@ pub(crate) fn is_opinion(document: &InspectDocument) -> bool {
     document.summary.document_type_raw & 0x7fff == 7
 }
 
+/// 제출 XML 로 옮길 마크업을 모르는 것(그림 · 표) — (거절 까닭, 문단 자리). 제출 전 점검도 이것을 쓴다.
+/// 그림 자리 글자 `_` 는 본문에도 쓰는 글자라 문서의 그림 · 표 목록으로 가른다.
+pub(crate) fn unsupported_objects(document: &InspectDocument) -> Vec<(&'static str, usize)> {
+    let tables = !document.tables.is_empty();
+    document
+        .paragraphs
+        .iter()
+        .enumerate()
+        .filter_map(|(at, paragraph)| {
+            if tables && paragraph.text.contains('\u{12}') {
+                return Some(("opinion_table", at));
+            }
+            document
+                .images
+                .iter()
+                .any(|image| image.cell_id.is_none() && image.paragraph_id == paragraph.id)
+                .then_some(("opinion_image", at))
+        })
+        .collect()
+}
+
 pub(crate) fn export_opinion_xml_path(
     path: &Path,
     options: &KipoExportOptions,
@@ -32,6 +53,9 @@ pub(crate) fn export_opinion_xml_path(
             ..InspectOptions::default()
         },
     )?;
+    if let Some((reason, at)) = unsupported_objects(&document).first() {
+        return Err(unsupported_error(&document, reason, *at));
+    }
     let (formats, _) = inspect_format_inventories(path)?;
     let (_, inflated) = crate::inflate_hlt(path)?;
     let (_, _, pages) = crate::page_layout(&document, &inflated);
@@ -51,6 +75,7 @@ pub(crate) fn export_opinion_xml_path(
 
     let mut body = String::new();
     let mut open = false;
+    let mut heading_seen = false;
     for paragraph in &document.paragraphs {
         // 제어 글자는 버린다(탭 빼고) — 서식 좌표와 같은 글자열. 통특기도 0x0f 같은 떠돌이 제어 글자를 안 싣는다(opinion).
         let text: String = paragraph
@@ -59,7 +84,8 @@ pub(crate) fn export_opinion_xml_path(
             .filter(|c| *c >= ' ' || *c == '\t')
             .collect();
         let text = text.as_str();
-        if text.starts_with('【') && text.ends_with('】') {
+        if !heading_seen && text.trim() == "【의견내용】" {
+            heading_seen = true;
             continue;
         }
         // 줄마다 (글자 수, 이 줄에서 쪽이 바뀌면 그 쪽). 끝의 빈 줄은 하나마다 `<BR/>`(빈 줄 수 = BR 수, 3/3).
@@ -161,6 +187,7 @@ pub(crate) fn export_opinion_xml_path(
         numbered_by_id: false,
         images: Vec::new(),
         sequence_file: None,
+        dropped_headings: Vec::new(),
     })
 }
 
@@ -246,6 +273,36 @@ fn escape(text: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+}
+
+/// 그림 · 표 거절. 자리 = 그 앞에서 가장 가까운 글.
+fn unsupported_error(document: &InspectDocument, reason: &str, at: usize) -> CoreError {
+    let before = document.paragraphs[..at]
+        .iter()
+        .rev()
+        .map(|paragraph| paragraph.text.trim())
+        .find(|text| text.chars().any(|c| c > ' '));
+    let place = match before {
+        Some(text) => {
+            let mut head: String = text.chars().filter(|c| *c >= ' ').take(24).collect();
+            if text.chars().count() > 24 {
+                head.push('…');
+            }
+            format!("「{head}」 다음")
+        }
+        None => "문서 첫머리".to_string(),
+    };
+    let what = if reason == "opinion_table" {
+        "표는"
+    } else {
+        "그림은"
+    };
+    let mut error = opinion_error(reason);
+    error.message = format!(
+        "{place} — 의견서의 {what} 제출파일에 실을 수 없습니다. 빼거나 통특기에서 제출파일을 만드세요"
+    );
+    error.details.insert("where".into(), place);
+    error
 }
 
 fn opinion_error(reason: &str) -> CoreError {

@@ -8,21 +8,21 @@ use std::{
 
 use hlt_core::{
     CONTRACT_VERSION, CellFormatEditPlan, CellFormatEditRequest, CellFormatEditSaveResult,
-    CharacterFormat, CoreError, DocxPackageSummary, EditPlan, EditSaveResult, ErrorCode,
-    ExactTextEditRequest, FormatEditPlan, FormatEditRequest, FormatEditSaveResult,
-    GeneratedHltSaveResult, GeneratedImagePayload, GenerationDialect, HmlDocument, HmlSummary,
-    InspectOptions, InspectSummary, KipoXmlDialect, SaveAsNewResult, TableEditPlan,
-    TableEditRequest, TableEditSaveResult, VariableEditSaveResult, VerifyOptions, VerifyResult,
-    WriteOptions, apply_table_edits, hml_semantic_sha256, inspect_cell_format_inventory,
-    inspect_docx_path, inspect_format_inventory, inspect_hml_path, inspect_kipo_xml_path,
-    inspect_path, plan_cell_format_edits, plan_exact_text_edits, plan_format_edits,
-    plan_table_edits, plan_variable_text_edits, repack_as_new, save_cell_format_edits_as_new,
-    save_exact_text_as_new, save_format_edits_as_new, save_generated_hlt_as_new,
-    save_new_document_as_new, save_variable_text_as_new, verify_path,
+    CharacterFormat, CoreError, DocxPackageSummary, EditPlan, ErrorCode, ExactTextEditRequest,
+    FormatEditPlan, FormatEditRequest, FormatEditSaveResult, GeneratedHltSaveResult,
+    GeneratedImagePayload, GenerationDialect, HmlDocument, HmlSummary, InspectOptions,
+    InspectSummary, KipoXmlDialect, SaveAsNewResult, TableEditPlan, TableEditRequest,
+    TableEditSaveResult, VariableEditSaveResult, VerifyOptions, VerifyResult, WriteOptions,
+    apply_table_edits, hml_semantic_sha256, inspect_cell_format_inventory, inspect_docx_path,
+    inspect_format_inventory, inspect_hml_path, inspect_kipo_xml_path, inspect_path,
+    plan_cell_format_edits, plan_format_edits, plan_table_edits, plan_variable_text_edits,
+    repack_as_new, save_cell_format_edits_as_new, save_format_edits_as_new,
+    save_generated_hlt_as_new, save_new_document_as_new, save_variable_text_as_new, verify_path,
 };
 use serde::Serialize;
 
 mod audit;
+mod check;
 mod commands;
 mod render;
 
@@ -292,10 +292,12 @@ fn run_export_docx(args: &[String], stdout: &mut impl Write) -> u8 {
 }
 
 fn run_open_package(args: &[String], stdout: &mut impl Write) -> u8 {
-    run_file_command(args, stdout, |input, output| {
+    run_file_command_with_warnings(args, stdout, |input, output, warnings| {
         let work =
             tempfile::tempdir().map_err(|_| CoreError::new(ErrorCode::IoError, "work", false))?;
-        let numbers = hlt_core::hlt_from_package(input, work.path(), output)?;
+        let (numbers, notes) =
+            hlt_core::hlt_from_package_with_notes(input, work.path(), output)?;
+        *warnings = import_warnings(&notes);
         Ok(serde_json::json!({ "paragraph_numbers": numbers }))
     })
 }
@@ -367,6 +369,7 @@ fn run_inspect_docx<O: Write, E: Write>(args: &[String], stdout: &mut O, _stderr
     }
     match inspect_docx_path(Path::new(input)) {
         Ok(result) => {
+            let warnings = import_warnings(&result.notes);
             let semantic_sha256 = hml_semantic_sha256(&result.document);
             let (page, media_items, next_cursor, has_more) = if kind == "media" {
                 let (items, next, more) = paginate(&result.media, cursor, limit);
@@ -412,7 +415,9 @@ fn run_inspect_docx<O: Write, E: Write>(args: &[String], stdout: &mut O, _stderr
                 page,
                 media_items,
             };
-            if write_envelope(stdout, &success_envelope("inspect-docx", response)).is_err() {
+            let mut envelope = success_envelope("inspect-docx", response);
+            envelope.warnings = warnings;
+            if write_envelope(stdout, &envelope).is_err() {
                 return EXIT_VERIFY_FAILED;
             }
             EXIT_OK
@@ -923,75 +928,6 @@ fn run_cell_format_edit_save(args: &[String], stdout: &mut impl Write) -> u8 {
     }
 }
 
-fn run_edit_plan(args: &[String], stdout: &mut impl Write) -> u8 {
-    let [command, input, operations_flag, operations_path] = args else {
-        return edit_plan_usage(stdout);
-    };
-    debug_assert_eq!(command, "edit-plan");
-    if operations_flag != "--operations" {
-        return edit_plan_usage(stdout);
-    }
-    let request = match load_operations(Path::new(operations_path)) {
-        Ok(request) => request,
-        Err(error) => {
-            let envelope: CommandEnvelope<EditPlan> = error_envelope("edit-plan", *error);
-            let _ = write_envelope(stdout, &envelope);
-            return EXIT_VERIFY_FAILED;
-        }
-    };
-    match plan_exact_text_edits(Path::new(input), &request) {
-        Ok(result) => {
-            let envelope = success_envelope("edit-plan", result);
-            if write_envelope(stdout, &envelope).is_err() {
-                return EXIT_VERIFY_FAILED;
-            }
-            EXIT_OK
-        }
-        Err(error) => {
-            let envelope: CommandEnvelope<EditPlan> = error_envelope("edit-plan", error);
-            let _ = write_envelope(stdout, &envelope);
-            EXIT_VERIFY_FAILED
-        }
-    }
-}
-
-fn run_edit_save(args: &[String], stdout: &mut impl Write) -> u8 {
-    let [command, input, output, operations_flag, operations_path] = args else {
-        return edit_save_usage(stdout);
-    };
-    debug_assert_eq!(command, "save-as-new");
-    if operations_flag != "--operations" {
-        return edit_save_usage(stdout);
-    }
-    let request = match load_operations(Path::new(operations_path)) {
-        Ok(request) => request,
-        Err(error) => {
-            let envelope: CommandEnvelope<EditSaveResult> = error_envelope("save-as-new", *error);
-            let _ = write_envelope(stdout, &envelope);
-            return EXIT_VERIFY_FAILED;
-        }
-    };
-    match save_exact_text_as_new(
-        Path::new(input),
-        Path::new(output),
-        &request,
-        WriteOptions::default(),
-    ) {
-        Ok(result) => {
-            let envelope = success_envelope("save-as-new", result);
-            if write_envelope(stdout, &envelope).is_err() {
-                return EXIT_VERIFY_FAILED;
-            }
-            EXIT_OK
-        }
-        Err(error) => {
-            let envelope: CommandEnvelope<EditSaveResult> = error_envelope("save-as-new", error);
-            let _ = write_envelope(stdout, &envelope);
-            EXIT_VERIFY_FAILED
-        }
-    }
-}
-
 fn run_variable_edit_plan(args: &[String], stdout: &mut impl Write) -> u8 {
     let [command, input, operations_flag, operations_path] = args else {
         return variable_edit_plan_usage(stdout);
@@ -1233,18 +1169,28 @@ fn run_file_command(
     stdout: &mut impl Write,
     work: impl FnOnce(&Path, &Path) -> Result<serde_json::Value, CoreError>,
 ) -> u8 {
+    run_file_command_with_warnings(args, stdout, |input, output, _| work(input, output))
+}
+
+/// [`run_file_command`] + `work` 가 채우는 경고.
+fn run_file_command_with_warnings(
+    args: &[String],
+    stdout: &mut impl Write,
+    work: impl FnOnce(&Path, &Path, &mut Vec<String>) -> Result<serde_json::Value, CoreError>,
+) -> u8 {
     let command = args[0].as_str();
     let [_, input, output] = args else {
         let error = CoreError::new(ErrorCode::VerificationFailed, "usage", false);
         let _ = write_envelope(stdout, &error_envelope::<serde_json::Value>(command, error));
         return EXIT_USAGE;
     };
+    let mut warnings = Vec::new();
     let result = if Path::new(output).exists() {
         Err(CoreError::new(ErrorCode::OutputExists, "output", false))
     } else {
-        work(Path::new(input), Path::new(output))
+        work(Path::new(input), Path::new(output), &mut warnings)
     };
-    finish_value(command, result, stdout)
+    finish_value_with_warnings(command, result, warnings, stdout)
 }
 
 /// 새 의견서: `new-opinion <absent-output.HLT> [--body <body.txt>]` — 본문 줄 하나 = 문단 하나.
@@ -1335,11 +1281,21 @@ fn finish_value(
     result: Result<serde_json::Value, CoreError>,
     stdout: &mut impl Write,
 ) -> u8 {
+    finish_value_with_warnings(command, result, Vec::new(), stdout)
+}
+
+fn finish_value_with_warnings(
+    command: &str,
+    result: Result<serde_json::Value, CoreError>,
+    warnings: Vec<String>,
+    stdout: &mut impl Write,
+) -> u8 {
     let failed = result.is_err();
-    let envelope = match result {
+    let mut envelope = match result {
         Ok(result) => success_envelope(command, result),
         Err(error) => error_envelope(command, error),
     };
+    envelope.warnings = warnings;
     if write_envelope(stdout, &envelope).is_err() || failed {
         return EXIT_VERIFY_FAILED;
     }
@@ -1636,9 +1592,10 @@ struct EditRequest {
     operations: Vec<EditOperation>,
 }
 
-/// 편집기 고침 한 가지: 문단 글(`\n` = 줄 나누기 · 청구항 줄 수가 바뀌는 보정) · 앞 문단에 붙이기(줄 줄이기) · 그림 바꾸기(도면 보정).
+/// 편집기 고침 한 가지: 문단 글(`\n` = 줄 나누기 · 청구항 줄 수가 바뀌는 보정) · 앞 문단에 붙이기(줄 줄이기) · 표 칸 글 ·
+/// 그림 바꾸기(도면 보정) · 그림 넣기(문단 뒤 · 종이보다 크면 줄인다).
 #[derive(serde::Deserialize, schemars::JsonSchema)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 enum EditOperation {
     Text {
         paragraph_id: String,
@@ -1646,6 +1603,14 @@ enum EditOperation {
     },
     Merge {
         merge: String,
+    },
+    Cell {
+        cell_id: String,
+        text: String,
+    },
+    InsertPicture {
+        insert_picture_after: String,
+        image: String,
     },
     Picture {
         image_id: String,
@@ -1665,6 +1630,8 @@ struct EditResult {
     input_source: String,
     output_source: String,
     operation_count: usize,
+    /// 통특기에 없는 글자를 바꾼 것(`generate-hlt` 와 같은 꼴 · 없으면 빈 목록).
+    cp949_substitutions: Vec<hlt_core::Cp949Substitution>,
     /// `--amendment` 를 줬으면 보정서 항목 수.
     #[serde(skip_serializing_if = "Option::is_none")]
     amendment_items: Option<usize>,
@@ -1682,9 +1649,90 @@ struct EditResult {
     basis: Option<Vec<hlt_core::ClaimBasis>>,
 }
 
+fn request_error(reason: &str, operations: &[usize]) -> CoreError {
+    let mut error = CoreError::new(ErrorCode::VerificationFailed, "operations", false);
+    error.details.insert("reason".into(), reason.into());
+    let places: Vec<String> = operations.iter().map(|at| (at + 1).to_string()).collect();
+    // 요청에 적은 차례(1부터).
+    error.details.insert("operation".into(), places.join(", "));
+    error
+}
+
+/// 요청 읽기 — 틀린 고침이 있으면 몇째인지 알린다(모르는 이름의 칸이 있으면 무시하지 않고 거절한다).
+fn read_operations(path: &Path) -> Result<Vec<EditOperation>, CoreError> {
+    let unread = || CoreError::new(ErrorCode::VerificationFailed, "operations", false);
+    let bytes = std::fs::read(path).map_err(|_| unread())?;
+    if let Ok(request) = serde_json::from_slice::<EditRequest>(&bytes) {
+        return Ok(request.operations);
+    }
+    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| unread())?;
+    let wrong = value["operations"].as_array().and_then(|operations| {
+        operations
+            .iter()
+            .position(|each| serde_json::from_value::<EditOperation>(each.clone()).is_err())
+    });
+    Err(wrong.map_or_else(unread, |at| request_error("operation_unknown", &[at])))
+}
+
+fn paragraph_index(id: &str) -> Option<usize> {
+    id.strip_prefix("paragraph:")?.parse().ok()
+}
+
+/// 거는 차례. id 는 모두 입력 파일 것인데 문단 id 는 차례라, 문단이 늘고 주는 고침은 뒤 문단부터 건다. 붙이기는 글을 다 고친 뒤에
+/// 건다 — 먼저 붙이면 앞 문단의 새 글이 붙인 글까지 덮는다. 서로 덮는 고침(같은 문단에 글 둘 · 붙일 자리에 넣는 그림)은 거절한다.
+fn ordered(operations: &[EditOperation]) -> Result<Vec<&EditOperation>, CoreError> {
+    let mut targets = std::collections::BTreeMap::new();
+    let mut pictures = std::collections::BTreeMap::new();
+    for (at, operation) in operations.iter().enumerate() {
+        let target = match operation {
+            EditOperation::Text { paragraph_id, .. } => ("text", paragraph_id),
+            EditOperation::Merge { merge } => ("merge", merge),
+            EditOperation::Cell { cell_id, .. } => ("cell", cell_id),
+            EditOperation::Picture { image_id, .. } => ("picture", image_id),
+            EditOperation::InsertPicture {
+                insert_picture_after,
+                ..
+            } => {
+                pictures.insert(paragraph_index(insert_picture_after), at);
+                continue;
+            }
+            EditOperation::Review { .. } => continue,
+        };
+        if let Some(first) = targets.insert(target, at) {
+            return Err(request_error("operations_conflict", &[first, at]));
+        }
+    }
+    for (at, operation) in operations.iter().enumerate() {
+        if let EditOperation::Merge { merge } = operation
+            && let Some(before) = paragraph_index(merge).and_then(|index| index.checked_sub(1))
+            && let Some(&picture) = pictures.get(&Some(before))
+        {
+            return Err(request_error("operations_conflict", &[picture, at]));
+        }
+    }
+    let back = |id: &str| std::cmp::Reverse(paragraph_index(id).unwrap_or(0));
+    let mut order: Vec<(usize, &EditOperation)> = operations.iter().enumerate().collect();
+    order.sort_by_key(|(at, operation)| match operation {
+        // 그림 바꾸기가 맨 먼저 — 칸 글을 고치며 `_` 를 빼면 그림이 줄어 뒤 그림의 id 가 당겨진다.
+        EditOperation::Picture { .. } => (0, back(""), 0, 0),
+        EditOperation::Cell { .. } => (0, back(""), 1, 0),
+        // 같은 문단이면 그 뒤에 넣는 그림이 먼저(글을 나눠도 마지막 조각 뒤에 남는다) · 그림이 여럿이면 뒤에 적은 것부터.
+        EditOperation::InsertPicture {
+            insert_picture_after: id,
+            ..
+        } => (1, back(id), 0, operations.len() - at),
+        EditOperation::Text {
+            paragraph_id: id, ..
+        } => (1, back(id), 1, 0),
+        EditOperation::Merge { merge: id } => (2, back(id), 0, 0),
+        // 보정안은 문단 차례를 바꾸니 맨 나중에(다른 고침의 id 는 입력 파일 기준).
+        EditOperation::Review { .. } => (3, back(""), 0, 0),
+    });
+    Ok(order.into_iter().map(|(_, operation)| operation).collect())
+}
+
 /// 편집기 고침을 걸고 새 이름으로 저장한다(보정서생성 앞 단계: `edit-as-new` → `export-amendment <fin> <after.HLT> <out.fin>`).
-/// id 는 입력 파일의 `inspect` 문단 · 그림 id 다. 고칠 때마다 문단 id 가 차례대로 다시 매겨지므로 그림 바꾸기를 먼저,
-/// 문단 고침은 뒤 문단부터 건다(앞 문단 번호가 밀리지 않는다).
+/// id 는 입력 파일의 `inspect` 문단 · 칸 · 그림 id 다(거는 차례 = `ordered`).
 fn run_edit_as_new(args: &[String], stdout: &mut impl Write) -> u8 {
     const COMMAND: &str = "edit-as-new";
     // 보정서까지(선택): `--amendment <새.fin> --dta-name <이름.dta> --date <YYYY-MM-DD>` — 같은 세션에서 낸다.
@@ -1703,6 +1751,7 @@ fn run_edit_as_new(args: &[String], stdout: &mut impl Write) -> u8 {
             return EXIT_USAGE;
         }
     };
+    let mut warnings = Vec::new();
     let result = (|| {
         if flag != "--operations" {
             return Err(CoreError::new(
@@ -1711,42 +1760,43 @@ fn run_edit_as_new(args: &[String], stdout: &mut impl Write) -> u8 {
                 false,
             ));
         }
-        let request: EditRequest = std::fs::read(operations)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .ok_or_else(|| CoreError::new(ErrorCode::VerificationFailed, "operations", false))?;
+        let operations = read_operations(Path::new(operations))?;
+        let order = ordered(&operations)?;
         if Path::new(output).exists() || amendment.is_some_and(|(fin, ..)| Path::new(fin).exists())
         {
             return Err(CoreError::new(ErrorCode::OutputExists, COMMAND, false));
         }
         let mut session = hlt_core::EditorSession::open(Path::new(input))?;
         let mut review_outcome = None;
-        let mut order: Vec<&EditOperation> = request.operations.iter().collect();
-        order.sort_by_key(|operation| match operation {
-            EditOperation::Picture { .. } => (0, 0),
-            // 보정안은 문단 차례를 바꾸니 맨 나중에(다른 고침의 id 는 입력 파일 기준).
-            EditOperation::Review { .. } => (2, 0),
-            EditOperation::Text {
-                paragraph_id: id, ..
-            }
-            | EditOperation::Merge { merge: id } => {
-                let index = id
-                    .strip_prefix("paragraph:")
-                    .and_then(|n| n.parse::<i64>().ok())
-                    .unwrap_or(0);
-                (1, -index)
-            }
-        });
+        let mut cp949_substitutions = Vec::new();
+        // 문단마다 그 고침으로 는 문단 수 — 뒤에 거는 붙이기의 id 를 그만큼 민다.
+        let mut grown = std::collections::BTreeMap::new();
+        let read_picture = |path: &str| {
+            std::fs::read(path).map_err(|_| CoreError::new(ErrorCode::IoError, COMMAND, false))
+        };
         for operation in order {
+            let paragraphs = session.document.paragraphs.len();
+            let pictures = session.document.images.len();
             match operation {
                 EditOperation::Text { paragraph_id, text } => {
                     session.replace_text(paragraph_id, text)?;
                 }
-                EditOperation::Merge { merge } => session.merge_with_previous(merge)?,
+                EditOperation::Merge { merge } => match paragraph_index(merge) {
+                    Some(index) => {
+                        let shift: usize = grown.range(..index).map(|(_, more)| more).sum();
+                        session.merge_with_previous(&format!("paragraph:{}", index + shift))?;
+                    }
+                    None => session.merge_with_previous(merge)?,
+                },
+                EditOperation::Cell { cell_id, text } => {
+                    session.replace_cell_text(cell_id, text)?
+                }
+                EditOperation::InsertPicture {
+                    insert_picture_after,
+                    image,
+                } => session.insert_picture(insert_picture_after, &read_picture(image)?)?,
                 EditOperation::Picture { image_id, image } => {
-                    let bytes = std::fs::read(image)
-                        .map_err(|_| CoreError::new(ErrorCode::IoError, COMMAND, false))?;
-                    session.replace_picture(image_id, &bytes)?;
+                    session.replace_picture(image_id, &read_picture(image)?)?;
                 }
                 EditOperation::Review {
                     review,
@@ -1778,10 +1828,33 @@ fn run_edit_as_new(args: &[String], stdout: &mut impl Write) -> u8 {
                         Some(session.apply_review(&chosen.claims, chosen.tracked, &picked)?);
                 }
             }
+            cp949_substitutions.append(&mut session.cp949_substitutions);
+            let (EditOperation::Text {
+                paragraph_id: id, ..
+            }
+            | EditOperation::InsertPicture {
+                insert_picture_after: id,
+                ..
+            }
+            | EditOperation::Cell { cell_id: id, .. }) = operation
+            else {
+                continue;
+            };
+            if let Some(index) = paragraph_index(id) {
+                *grown.entry(index).or_insert(0) +=
+                    session.document.paragraphs.len().saturating_sub(paragraphs);
+            }
+            let lost = pictures.saturating_sub(session.document.images.len());
+            if lost > 0 {
+                warnings.push(format!(
+                    "{id}: 새 글에 그림 자리(`_`)가 모자라 그림 {lost}개가 빠졌습니다. 그림을 남기려면 글에 `_` 를 그대로 두세요."
+                ));
+            }
         }
-        session.save_as(Path::new(output))?;
         let (mut amendment_items, mut claim_issues, mut marks, mut basis) =
             (None, None, None, None);
+        // 보정서를 먼저 만든다 — 거절되면 고친 HLT 도 쓰지 않는다.
+        let mut amended_fin = None;
         if let Some((fin, dta, date)) = amendment {
             claim_issues = Some(session.claim_citation_issues());
             basis = session.amendment_basis();
@@ -1789,9 +1862,10 @@ fn run_edit_as_new(args: &[String], stdout: &mut impl Write) -> u8 {
                 marks.paragraphs.clear();
                 marks
             });
+            let after = session.materialize()?;
             let export = hlt_core::export_amendment_from_fin(
                 Path::new(input),
-                Path::new(output),
+                &after,
                 dta,
                 date,
                 &hlt_core::KipoExportOptions {
@@ -1803,14 +1877,20 @@ fn run_edit_as_new(args: &[String], stdout: &mut impl Write) -> u8 {
                     ..Default::default()
                 },
             )?;
-            std::fs::write(fin, &export.fin)
-                .map_err(|_| CoreError::new(ErrorCode::IoError, COMMAND, false))?;
             amendment_items = Some(export.amended + export.deleted);
+            warnings.extend(not_included_warnings(&export.not_included));
+            amended_fin = Some((fin, export.fin));
+        }
+        session.save_as(Path::new(output))?;
+        if let Some((fin, bytes)) = amended_fin {
+            std::fs::write(fin, &bytes)
+                .map_err(|_| CoreError::new(ErrorCode::IoError, COMMAND, false))?;
         }
         Ok(EditResult {
             input_source: file_name(input),
             output_source: file_name(output),
-            operation_count: request.operations.len(),
+            operation_count: operations.len(),
+            cp949_substitutions,
             amendment_items,
             review: review_outcome,
             claim_issues,
@@ -1820,7 +1900,11 @@ fn run_edit_as_new(args: &[String], stdout: &mut impl Write) -> u8 {
     })();
     let failed = result.is_err();
     let envelope = match result {
-        Ok(result) => success_envelope(COMMAND, result),
+        Ok(result) => {
+            let mut envelope = success_envelope(COMMAND, result);
+            envelope.warnings = warnings;
+            envelope
+        }
         Err(error) => error_envelope(COMMAND, error),
     };
     if write_envelope(stdout, &envelope).is_err() || failed {
@@ -1882,11 +1966,8 @@ fn run_generate_hlt(args: &[String], stdout: &mut impl Write) -> u8 {
         _ => return generate_hlt_usage(stdout),
     };
     let input_path = Path::new(input);
-    let loaded = match choices_path {
-        Some(path) => load_generation_with_choices(input_path, Path::new(path)),
-        None => load_generation_document_with_substitutions(input_path),
-    };
-    let (document, payloads, substitutions) = match loaded {
+    let loaded = load_generation_with_notes(input_path, choices_path.map(Path::new));
+    let (document, payloads, substitutions, notes) = match loaded {
         Ok(value) => value,
         Err(error) => {
             let envelope: CommandEnvelope<GenerateHltOutput> =
@@ -1908,7 +1989,8 @@ fn run_generate_hlt(args: &[String], stdout: &mut impl Write) -> u8 {
                 saved,
                 cp949_substitutions: substitutions,
             };
-            let envelope = success_envelope("generate-hlt", output);
+            let mut envelope = success_envelope("generate-hlt", output);
+            envelope.warnings = import_warnings(&notes);
             if write_envelope(stdout, &envelope).is_err() {
                 return EXIT_VERIFY_FAILED;
             }
@@ -1923,8 +2005,7 @@ fn run_generate_hlt(args: &[String], stdout: &mut impl Write) -> u8 {
     }
 }
 
-// 표 구조 편집은 생성 소스(.docx/.hml/.xml)의 의미 모델을 고친 뒤 HLT 를 다시 굽는다.
-// HLT 를 되읽어 의미 모델로 되돌리는 경로는 아직 없다.
+// 표 구조 편집은 원본(.HLT · .docx · .hml · .xml …)의 의미 모델을 고친 뒤 HLT 를 다시 굽는다.
 fn run_table_edit_plan(args: &[String], stdout: &mut impl Write) -> u8 {
     let [command, input, operations_flag, operations_path] = args else {
         return table_edit_plan_usage(stdout);
@@ -2086,35 +2167,43 @@ fn load_table_operations(path: &Path) -> Result<TableEditRequest, Box<CoreError>
 fn load_generation_document(
     input: &Path,
 ) -> Result<(HmlDocument, Vec<GeneratedImagePayload>), Box<CoreError>> {
-    load_generation_document_with_substitutions(input)
+    hlt_core::load_generation_input(input)
         .map(|(document, payloads, _)| (document, payloads))
+        .map_err(Box::new)
 }
 
-fn load_generation_document_with_substitutions(
+/// 원본에서 옮기지 못한 것 → `warnings`(종류마다 한 줄 · 처음 나온 자리).
+fn import_warnings(notes: &[hlt_core::ImportNote]) -> Vec<String> {
+    notes.iter().map(hlt_core::ImportNote::line).collect()
+}
+
+/// 불러오기 + CP949 바꾸기(`choices_path` = 고른 대응 · 없으면 대응표로 자동) + 옮기지 못한 것.
+#[allow(clippy::type_complexity)]
+fn load_generation_with_notes(
     input: &Path,
+    choices_path: Option<&Path>,
 ) -> Result<
     (
         HmlDocument,
         Vec<GeneratedImagePayload>,
         Vec<hlt_core::Cp949Substitution>,
+        Vec<hlt_core::ImportNote>,
     ),
     Box<CoreError>,
 > {
-    hlt_core::load_generation_input(input).map_err(Box::new)
+    let choices = choices_path.map(read_cp949_choices).transpose()?;
+    let (mut document, payloads, notes) =
+        hlt_core::load_generation_source_with_notes(input).map_err(Box::new)?;
+    let substitutions = match choices {
+        Some(choices) => hlt_core::apply_cp949(&mut document, &choices),
+        None => hlt_core::make_cp949_safe(&mut document),
+    }
+    .map_err(Box::new)?;
+    Ok((document, payloads, substitutions, notes))
 }
 
-/// 고른 대응(`{"−": "-"}` · 열쇠는 글자 하나)으로 원본을 바꾼다.
-fn load_generation_with_choices(
-    input: &Path,
-    choices_path: &Path,
-) -> Result<
-    (
-        HmlDocument,
-        Vec<GeneratedImagePayload>,
-        Vec<hlt_core::Cp949Substitution>,
-    ),
-    Box<CoreError>,
-> {
+/// 고른 대응(`{"−": "-"}` · 열쇠는 글자 하나).
+fn read_cp949_choices(choices_path: &Path) -> Result<hlt_core::Cp949Choices, Box<CoreError>> {
     let usage = || {
         Box::new(CoreError::new(
             ErrorCode::VerificationFailed,
@@ -2133,9 +2222,7 @@ fn load_generation_with_choices(
         };
         choices.insert(ch, to);
     }
-    let (mut document, payloads) = hlt_core::load_generation_source(input).map_err(Box::new)?;
-    let substitutions = hlt_core::apply_cp949(&mut document, &choices).map_err(Box::new)?;
-    Ok((document, payloads, substitutions))
+    Ok(choices)
 }
 
 /// `generate-hlt` 결과 = 저장 결과 + CP949 로 바꾼 글자들.
@@ -2329,20 +2416,6 @@ fn repack_usage(writer: &mut impl Write) -> u8 {
 fn generate_hlt_usage(writer: &mut impl Write) -> u8 {
     let error = CoreError::new(ErrorCode::VerificationFailed, "usage", false);
     let envelope: CommandEnvelope<GeneratedHltSaveResult> = error_envelope("generate-hlt", error);
-    let _ = write_envelope(writer, &envelope);
-    EXIT_USAGE
-}
-
-fn edit_plan_usage(writer: &mut impl Write) -> u8 {
-    let error = CoreError::new(ErrorCode::VerificationFailed, "usage", false);
-    let envelope: CommandEnvelope<EditPlan> = error_envelope("edit-plan", error);
-    let _ = write_envelope(writer, &envelope);
-    EXIT_USAGE
-}
-
-fn edit_save_usage(writer: &mut impl Write) -> u8 {
-    let error = CoreError::new(ErrorCode::VerificationFailed, "usage", false);
-    let envelope: CommandEnvelope<EditSaveResult> = error_envelope("save-as-new", error);
     let _ = write_envelope(writer, &envelope);
     EXIT_USAGE
 }
@@ -2583,7 +2656,11 @@ fn run_export_kipo_xml<O: Write, E: Write>(args: &[String], stdout: &mut O, _std
         figure_count: export.figure_count.to_string(),
         image_count: export.images.len().to_string(),
     };
-    let envelope = success_envelope("export-kipo-xml", result);
+    let mut envelope = success_envelope("export-kipo-xml", result);
+    // 경고를 못 얻는 문서(편집 세션으로 안 열리는 것)여도 XML 은 이미 나갔다.
+    envelope.warnings = hlt_core::EditorSession::open(input_path)
+        .map(|mut session| remaining_errors(&mut session))
+        .unwrap_or_default();
     if write_envelope(stdout, &envelope).is_err() {
         return EXIT_VERIFY_FAILED;
     }
@@ -2625,7 +2702,7 @@ fn required_heading_gate(
     input: &Path,
     allow: &[AllowedMissing],
 ) -> Result<(Vec<AllowedMissing>, Vec<String>), CoreError> {
-    let session = hlt_core::EditorSession::open(input)?;
+    let mut session = hlt_core::EditorSession::open(input)?;
     let missing = hlt_core::missing_required_headings(&session.paragraphs());
     let refused: Vec<&str> = missing
         .iter()
@@ -2640,18 +2717,38 @@ fn required_heading_gate(
         error.details.insert("missing".into(), refused.join(","));
         return Err(error);
     }
-    let allowed = allow
+    let allowed: Vec<AllowedMissing> = allow
         .iter()
         .filter(|a| missing.contains(&a.heading.as_str()))
         .cloned()
         .collect();
-    let warnings = session
+    let mut warnings = remaining_errors(&mut session);
+    // 사유를 받고 지나간 표제는 `allowed_missing` 에 있다. 【청구범위】 아래 청구항이 없다는 E-245 는 남긴다.
+    warnings.retain(|warning| {
+        !allowed
+            .iter()
+            .any(|a| *warning == format!("E-245 【{}】이 없습니다", a.heading))
+    });
+    Ok((allowed, warnings))
+}
+
+/// 제출파일은 만들어지지만 남아 있는 점검 오류 — 접수에서 걸리거나 내용이 빠지거나 앞 항목에 섞인다. 점검을 따로 돌리지 않았어도
+/// 알게 한다(문장은 `check-submission` 과 같다). 필수 표제의 빈 내용(E-249) · 빠지는 표제 글자는 경고 등급이지만 함께 알린다.
+fn remaining_errors(session: &mut hlt_core::EditorSession) -> Vec<String> {
+    session.wait_ready().ok();
+    session
         .submission_checks()
         .into_iter()
-        .filter(|issue| issue.code == Some("E-249"))
-        .map(|issue| format!("E-249 {}", issue.detail))
-        .collect();
-    Ok((allowed, warnings))
+        .filter(|issue| {
+            hlt_core::severity(issue) == hlt_core::Severity::Error
+                || issue.kind == hlt_core::SubmitKind::HeadingDropped
+                || issue.code == Some("E-249")
+        })
+        .map(|issue| match issue.code {
+            Some(code) => format!("{code} {}", issue.detail),
+            None => issue.detail,
+        })
+        .collect()
 }
 
 /// 제출 직전 KIPO 스키마 문(P4-1). `schema_dir` 가 없으면 열어 둔다 — KIPO 스키마는 저장소 밖 자산이라 경로로 받는다.
@@ -2988,8 +3085,22 @@ struct AmendmentExportResult {
     output_source: String,
     output_sha256: String,
     output_bytes: String,
+    /// 바뀐 요소 전부(청구항 · 문단 · 도면 · 명칭 · 요약).
     amended_claims: String,
+    /// 지운 청구항.
     deleted_claims: String,
+    /// 청구항이 아닌 지운 요소(문단 · 도면).
+    deleted_items: String,
+    /// 새로 넣은 요소.
+    inserted_items: String,
+}
+
+/// 보정서에 담기지 않은 변경 안내.
+fn not_included_warnings(names: &[String]) -> Vec<String> {
+    names
+        .iter()
+        .map(|name| format!("{name} 변경은 보정서에 담기지 않았습니다 — 통특기에서 보정하세요"))
+        .collect()
 }
 
 fn export_amendment_usage<O: Write>(stdout: &mut O) -> u8 {
@@ -3057,12 +3168,12 @@ fn run_export_amendment<O: Write, E: Write>(
             &kipo,
             &options,
         )
-        .map(|export| (export.fin, export.amended, export.deleted))
+        .map(|export| (export.fin, export.xml, export.not_included))
     } else {
         hlt_core::export_amendment_path(Path::new(before), Path::new(after), &name, &kipo, &options)
-            .map(|export| (export.dta, export.amended, export.deleted))
+            .map(|export| (export.dta, export.xml, export.not_included))
     };
-    let (bytes, amended, deleted) = match exported {
+    let (bytes, xml, not_included) = match exported {
         Ok(value) => value,
         Err(error) => {
             let envelope: CommandEnvelope<AmendmentExportResult> =
@@ -3081,16 +3192,30 @@ fn run_export_amendment<O: Write, E: Write>(
         let _ = write_envelope(stdout, &envelope);
         return EXIT_VERIFY_FAILED;
     }
+    let items = hlt_core::amendment_items(&xml);
+    let count = |method: &str, claim: Option<bool>| {
+        items
+            .iter()
+            .filter(|item| {
+                item.method == method
+                    && claim.is_none_or(|claim| item.target.starts_with("청구항 ") == claim)
+            })
+            .count()
+            .to_string()
+    };
     let result = AmendmentExportResult {
         before_source: file_label(Path::new(before)),
         after_source: file_label(Path::new(after)),
         output_source: name,
         output_sha256: hlt_core::sha256_hex(&bytes),
         output_bytes: bytes.len().to_string(),
-        amended_claims: amended.to_string(),
-        deleted_claims: deleted.to_string(),
+        amended_claims: count("정정", None),
+        deleted_claims: count("삭제", Some(true)),
+        deleted_items: count("삭제", Some(false)),
+        inserted_items: count("추가", None),
     };
-    let envelope = success_envelope("export-amendment", result);
+    let mut envelope = success_envelope("export-amendment", result);
+    envelope.warnings = not_included_warnings(&not_included);
     if write_envelope(stdout, &envelope).is_err() {
         return EXIT_VERIFY_FAILED;
     }

@@ -82,6 +82,8 @@ pub struct KipoExport {
     pub numbered_by_id: bool,
     /// 【서열목록】 첨부 줄의 경로 — hlz 에 `st26sdosl.xml` 로 싣는다(`build_hlz`).
     pub sequence_file: Option<String>,
+    /// 최종본을 고치며 새로 쓴 표제 가운데 제출파일에 제자리가 없어 글자가 빠진 것(【실시예 N】 …). 보정서가 알린다.
+    pub dropped_headings: Vec<String>,
 }
 
 /// 최종본 편집에서 새로 생긴 문단의 식별번호(붙여넣기로 쪼갠 문단).
@@ -116,6 +118,8 @@ struct Section {
     element: &'static str,
     /// 이 절을 감싸는 상위 요소. `【발명의 내용】` 계열이 `summary-of-invention` 을 쓴다.
     parent: Option<&'static str>,
+    /// 표제 글. 오류에서 자리를 댄다.
+    heading: String,
     body: String,
 }
 
@@ -125,6 +129,29 @@ pub fn export_kipo_xml(
     cell_formats: &CellFormatInventory,
     options: &KipoExportOptions,
 ) -> Result<KipoExport, CoreError> {
+    let (export, refusals) = export_with_refusals(document, formats, cell_formats, options)?;
+    match refusals.into_iter().next() {
+        Some(refusal) => Err(refusal.error),
+        None => Ok(export),
+    }
+}
+
+/// 이대로 내면 내용이 사라지거나 깨지는 자리. `dropped` = XML 에 안 실린 내용(보정서가 최종본에 본디 있던 것인지 견준다).
+#[derive(Debug)]
+pub(crate) struct Refusal {
+    pub error: CoreError,
+    pub dropped: String,
+}
+
+/// XML 과 거절할 자리(문서 차례). 보정서 안전망은 거절할 문서도 끝까지 읽어 봐야
+/// 어느 번호가 어긋났는지 안다 — 제출 경로는 모두 [`export_kipo_xml`] 로 거절을 받는다.
+pub(crate) fn export_with_refusals(
+    document: &InspectDocument,
+    formats: &FormatInventory,
+    cell_formats: &CellFormatInventory,
+    options: &KipoExportOptions,
+) -> Result<(KipoExport, Vec<Refusal>), CoreError> {
+    let mut refusals: Vec<Refusal> = Vec::new();
     let cell_spans: BTreeMap<&str, &CellFormatRecord> = cell_formats
         .cells
         .iter()
@@ -210,6 +237,17 @@ pub fn export_kipo_xml(
             .paragraphs
             .iter()
             .any(|paragraph| paragraph.wipo_id.is_some_and(|id| id != NEW_PARAGRAPH_ID));
+    // 최종본에서 온 번호(보정 명세서 111 · 편집 세션이 든 번호)는 최종본의 `<p>` 하나하나다. 「문단번호 넣기」는 줄마다 매기니 아니다.
+    let final_numbers = numbered_by_id
+        && (document.summary.document_type_raw & 0x7fff == 111
+            || !options.paragraph_numbers.is_empty());
+    // 최종본의 문단이 든 번호. 번호 없는 문단이 이 번호를 받으면 `<p>` 가 둘이 되어 하나가 보정서에서 사라진다.
+    let taken: std::collections::BTreeSet<u32> = document
+        .paragraphs
+        .iter()
+        .filter(|paragraph| final_numbers && has_number(paragraph))
+        .filter_map(|paragraph| paragraph.wipo_id)
+        .collect();
     let sync = |counter: &mut u32, paragraph: &ParagraphRecord| {
         if !numbered_by_id {
             return;
@@ -228,6 +266,10 @@ pub fn export_kipo_xml(
     let mut joined_lines: Vec<String> = Vec::new();
     // 지금 줄을 모으는 절의 요소. 빈 문자열이면 모으지 않는다.
     let mut joined_element: &'static str = "";
+    // 모은 줄에 번호 든 줄이 있는가.
+    let mut joined_number = false;
+    // 표제(【표 N】 · 식)나 이 문단이 든 번호를 아직 `<p>` 로 내지 않았는가.
+    let mut owed = false;
     let mut table_title: Option<String> = None;
     let mut table_pending = false;
     let mut claim_open: Option<String> = None;
@@ -236,6 +278,7 @@ pub fn export_kipo_xml(
     let mut table_index = 0_usize;
     // 절 첫머리의 새 문단(앞에 이을 번호 문단이 없다) — 다음 번호 문단 앞에 붙인다.
     let mut pending_new: Vec<String> = Vec::new();
+    let mut dropped_headings: Vec<String> = Vec::new();
     // 【수학식 N】·【화학식 N】 표제 바로 뒤 문단 하나만 식이다(뒤 「여기서, …」 문단은 같은 절이어도 본문).
     let mut formula_pending: Option<&'static str> = None;
     let mut figure_count = 0_u32;
@@ -246,9 +289,14 @@ pub fn export_kipo_xml(
     let mut expanded: Vec<ParagraphRecord> = Vec::with_capacity(document.paragraphs.len() + 4);
     // 꼬리를 표제로 떼어 낸 표 문단 — 꼬리 번호 문단을 따로 내지 않는다.
     let mut split_tables = std::collections::BTreeSet::new();
+    // 최종본이 번호를 매긴 【…】 문단(`<p num="0008">【실시예 1】</p>`)은 표제가 아니라 그 번호의 글이다 — 표제로 읽으면 글자가
+    // 빠져 보정서가 그 번호를 지운다. 제출파일에 제자리가 있는 표제(【표 N】 · 식은 제 번호를 든다)는 그대로 표제다.
+    let literal = |raw: &str| final_numbers && !exports_heading(raw.trim_matches(['【', '】']));
     for paragraph in &document.paragraphs {
         if let Some((head, tail)) = paragraph.text.rsplit_once(ROW_END)
-            && is_marker(tail.trim_matches(PAGE_BREAK).trim())
+            && let tail_line = tail.trim_matches(PAGE_BREAK).trim()
+            && is_marker(tail_line)
+            && !literal(tail_line)
         {
             let mut table_part = paragraph.clone();
             table_part.text = format!("{head}{ROW_END}");
@@ -265,7 +313,8 @@ pub fn export_kipo_xml(
     }
     for paragraph in &expanded {
         let raw = paragraph.text.trim_matches(PAGE_BREAK).trim();
-        if is_marker(raw) {
+        if is_marker(raw) && !(has_number(paragraph) && literal(raw)) {
+            leftover_title(&mut table_title, &marker, &mut refusals);
             flush_claim(
                 &mut claims,
                 &mut claim_list,
@@ -279,12 +328,17 @@ pub fn export_kipo_xml(
                 joined_element,
             );
             sync(&mut counter, paragraph);
+            owed = has_number(paragraph);
+            if paragraph.wipo_id == Some(NEW_PARAGRAPH_ID) && literal(raw) {
+                dropped_headings.push(raw.to_string());
+            }
             // 새 문단만 있는 절(이을 번호 문단이 없다): 통특기는 절 요소 통째 보정을 내는데 번호가 `65535`(0xFFFFFFFF 의 16비트)다
             // (`<AmendBody elementName="technical-field" status="A"><technical-field><p num="65535">…`). 따라 하지 않고 거절한다.
             if !pending_new.is_empty() {
                 return Err(export_error("new_paragraph_alone"));
             }
             marker = raw.to_string();
+            joined_number = false;
             joined_element = container_element(&marker)
                 .map(|(element, _)| element)
                 .filter(|element| joins_lines(element))
@@ -301,6 +355,7 @@ pub fn export_kipo_xml(
                 sections.push(Section {
                     element,
                     parent,
+                    heading: marker.trim().to_string(),
                     body: String::new(),
                 });
             }
@@ -313,7 +368,22 @@ pub fn export_kipo_xml(
             }
             continue;
         }
+        // 최종본이 이 절을 번호 문단 여럿으로 실었으면(제자리가 없는 표제의 글이 【부호의 설명】 에 붙은 것 등) 번호마다
+        // 제 문단으로 낸다 — 한 문단으로 이으면 손대지 않은 문단이 보정서에 지운 것 · 고친 것으로 나간다.
+        // 표제 바로 아래에 새로 쓴 번호 없는 줄은 뒤 번호 문단에 든다(따로 내면 같은 번호가 둘이 되어 새 줄이 사라진다).
+        if final_numbers && has_number(paragraph) {
+            if joined_number {
+                flush_joined_lines(
+                    &mut sections,
+                    &mut counter,
+                    &mut joined_lines,
+                    joined_element,
+                );
+            }
+            joined_number = true;
+        }
         sync(&mut counter, paragraph);
+        owed |= has_number(paragraph);
         if marker == crate::sequence_listing::HEADING {
             // 통특기: 첨부 줄만 번호를 받고(경로는 빼고 「서열목록 전자파일 첨부」) 빈 줄은 안 낸다.
             if let Some(path) = crate::sequence_listing::link_path(raw) {
@@ -322,6 +392,23 @@ pub fn export_kipo_xml(
                 continue;
             }
             if raw.is_empty() {
+                continue;
+            }
+        }
+
+        // 글만 싣는 절의 표: 줄 · 칸이 한 줄로 뭉개지거나 통째로 빠진다. 내지 않더라도 표 차례는 넘겨야
+        // 뒤 표가 앞 표의 칸과 짝지어지지 않는다.
+        if paragraph.text.contains(ROW_END) && text_only(&marker) {
+            table_index += 1;
+            if drops_table(&marker, &paragraph.text) {
+                refusals.push(Refusal {
+                    error: refused(
+                        "table_in_section",
+                        &marker,
+                        "이 항목에는 표를 실을 수 없습니다. 표를 글로 풀어 쓰거나 본문의 【표 N】으로 옮기세요",
+                    ),
+                    dropped: paragraph.text.clone(),
+                });
                 continue;
             }
         }
@@ -359,6 +446,21 @@ pub fn export_kipo_xml(
         }
 
         if marker.starts_with("【발명의 명칭】") {
+            // 명칭은 한 문단이다. 뒤 문단이 앞 것을 덮었다 — 빈 줄은 넘기고, 글이 더 있으면 어느 쪽도 버리지 않고 거절한다.
+            if markup.trim().is_empty() {
+                continue;
+            }
+            if !invention_title.is_empty() {
+                refusals.push(Refusal {
+                    error: refused(
+                        "title_paragraphs",
+                        &marker,
+                        "명칭이 두 문단 이상이라 하나만 실립니다. 한 문단으로 붙이세요",
+                    ),
+                    dropped: markup,
+                });
+                continue;
+            }
             invention_title = markup;
             continue;
         }
@@ -405,6 +507,7 @@ pub fn export_kipo_xml(
             _ => None,
         });
         if let Some((label, element)) = citation
+            && !paragraph.text.contains(ROW_END)
             && let Some(rest) = markup.strip_prefix(&format!("({label} "))
             && let Some((number, text)) = rest.split_once(") ")
         {
@@ -428,11 +531,13 @@ pub fn export_kipo_xml(
             let section = sections
                 .last_mut()
                 .ok_or_else(|| export_error("no_section"))?;
-            let continues = numbered_by_id && paragraph.wipo_id.is_none_or(|id| id == 0);
+            // 새로 쓴 문헌 줄도 앞 문헌과 같은 `<p>` 에 든다 — 새 번호를 매기면 뒤 문단의 번호와 겹친다.
+            let continues = numbered_by_id && !has_number(paragraph);
             match section.body.strip_suffix("</p>\n") {
                 Some(open) if continues => section.body = format!("{open}{cited}</p>\n"),
                 _ => {
                     counter += 1;
+                    owed = false;
                     section
                         .body
                         .push_str(&format!("<p num=\"{counter:04}\">{cited}</p>\n"));
@@ -473,6 +578,7 @@ pub fn export_kipo_xml(
                 .get(table.id.as_str())
                 .ok_or_else(|| export_error("table_cells"))?;
             counter += 1;
+            owed = false;
             // 셀 안 그림: 셀 id 별로 <img/> 를 미리 만들어 문서 순서대로 수출 목록에 올린다
             // (예: 표 안 구조식 16장이 entry 글자 자리에 <img/> 로 들어간다).
             let mut cell_images: BTreeMap<&str, Vec<String>> = BTreeMap::new();
@@ -535,7 +641,15 @@ pub fn export_kipo_xml(
         }
         // 번호를 못 받은 새 문단은 통특기 보정서가 앞 번호 문단에 <br/> 로 잇는다(`p A 0012` = "새 글<br/>옛 글").
         // 절 첫머리라 앞 번호 문단이 없으면 다음 번호 문단 앞에 붙인다(【기술분야】 첫머리 → `p A 0001` = "새 문단<br/>옛 0001").
-        if numbered_by_id && paragraph.wipo_id == Some(NEW_PARAGRAPH_ID) {
+        // 표제 바로 아래에 쓴 줄 · 넣은 그림은 번호 칸이 비어 온다 — 제 차례 번호가 뒤 문단의 것이면 역시 새 문단이다.
+        let unnumbered = formula_pending.is_none()
+            && !has_number(paragraph)
+            && !owed
+            && taken.contains(&(counter + 1));
+        if unnumbered && paragraph.wipo_id != Some(NEW_PARAGRAPH_ID) && markup.trim().is_empty() {
+            continue;
+        }
+        if numbered_by_id && (unnumbered || paragraph.wipo_id == Some(NEW_PARAGRAPH_ID)) {
             let section = sections
                 .last_mut()
                 .ok_or_else(|| export_error("no_section"))?;
@@ -560,7 +674,14 @@ pub fn export_kipo_xml(
                         .is_some_and(|(_, after)| after.trim().is_empty())
                 });
             if numbered_by_id && !only_images {
-                return Err(export_error("formula_not_image"));
+                refusals.push(Refusal {
+                    error: refused(
+                        "formula_not_image",
+                        &marker,
+                        "보정서는 식 자리에 그림만 받습니다. 식을 그림으로 바꾸고 글은 다른 문단으로 옮기세요",
+                    ),
+                    dropped: String::new(),
+                });
             }
             markup = format!(
                 "<{element} num=\"{}\">{markup}</{element}>",
@@ -568,11 +689,13 @@ pub fn export_kipo_xml(
             );
         }
         counter += 1;
+        owed = false;
         push_paragraph(
             &mut sections,
             format!("<p num=\"{counter:04}\">{markup}</p>\n"),
         )?;
     }
+    leftover_title(&mut table_title, &marker, &mut refusals);
     flush_claim(
         &mut claims,
         &mut claim_list,
@@ -598,7 +721,14 @@ pub fn export_kipo_xml(
             // 보정서는 내용 없는 절을 서식 오류로 거절한다(예: 【기술분야】 유일 문단 삭제 →
             // 「E-248 : (기술분야) 해당내용이 없습니다.」 · 보정서 안 나옴).
             if numbered_by_id && !section.element.is_empty() {
-                return Err(export_error("section_empty"));
+                refusals.push(Refusal {
+                    error: refused(
+                        "section_empty",
+                        &section.heading,
+                        "내용이 없으면 통특기가 보정서를 받지 않습니다. 한 문단은 남겨 두세요",
+                    ),
+                    dropped: String::new(),
+                });
             }
             continue;
         }
@@ -677,7 +807,7 @@ pub fn export_kipo_xml(
     }
     xml.push_str(&format!("</{}>\n</KIPO>", document_element(document)));
 
-    Ok(KipoExport {
+    let export = KipoExport {
         claims: claim_list,
         xml_sha256: format!("{:X}", Sha256::digest(xml.as_bytes())),
         xml,
@@ -687,7 +817,61 @@ pub fn export_kipo_xml(
         figure_count,
         numbered_by_id,
         sequence_file: sequence.map(|(_, path)| path),
-    })
+        dropped_headings,
+    };
+    Ok((export, refusals))
+}
+
+/// 이 표제 아래의 표 `text` 는 내용이 빠지는가 — 제출 전 점검도 이것으로 가른다. 【도 N】 에서 그림만 늘어놓은 표는
+/// 그림(글자 자리 `_`)이 모두 도면으로 실려 빠지는 것이 없다.
+pub(crate) fn drops_table(marker: &str, text: &str) -> bool {
+    let pictures_only = || {
+        text.chars()
+            .all(|ch| ch.is_whitespace() || matches!(ch, '_' | CELL_END | ROW_END | PAGE_BREAK))
+    };
+    text_only(marker) && !(marker.starts_with("【도 ") && pictures_only())
+}
+
+/// 【표 N】 · 식 표제가 들어갈 절이 없는 표제인가(청구항 · 요약 · 도면 …) — 그 표제부터의 내용은 발명의 설명 마지막 절로 간다.
+pub(crate) fn holds_no_headings(marker: &str) -> bool {
+    text_only(marker) && container_element(marker).is_none()
+}
+
+/// 표를 담을 자리가 없는 표제인가(글이나 도면만 싣는 절).
+fn text_only(marker: &str) -> bool {
+    [
+        "【발명의 명칭】",
+        "【청구항",
+        "【도 ",
+        "【요약】",
+        "【대표도】",
+    ]
+    .iter()
+    .any(|name| marker.starts_with(name))
+        || container_element(marker).is_some_and(|(element, _)| joins_lines(element))
+}
+
+/// 【표 N】 바로 아래 글은 표의 `<title>` 이 되려고 들고 있다. 표 없이 절이 끝나면 갈 곳이 없어 사라진다 → 거절.
+/// 비워 두지 않으면 다음 【표 N】 의 제목 자리까지 차지한다.
+fn leftover_title(title: &mut Option<String>, marker: &str, refusals: &mut Vec<Refusal>) {
+    if let Some(dropped) = title.take().filter(|markup| !markup.trim().is_empty()) {
+        refusals.push(Refusal {
+            error: refused(
+                "table_without_table",
+                marker,
+                "아래에 표가 없어 내용이 제출파일에서 빠집니다. 표를 넣거나 표제를 지우세요",
+            ),
+            dropped,
+        });
+    }
+}
+
+/// 어디(표제 · 문단)를 고쳐야 하는지 단 거절. 화면은 `details.where` 를, CLI 는 `message` 를 보여 준다.
+fn refused(reason: &str, place: &str, why: &str) -> CoreError {
+    let mut error = export_error(reason);
+    error.message = format!("{place} — {why}");
+    error.details.insert("where".into(), place.into());
+    error
 }
 
 fn document_element(document: &InspectDocument) -> &'static str {
@@ -832,9 +1016,40 @@ fn container_element(marker: &str) -> Option<(&'static str, Option<&'static str>
     })
 }
 
+/// 이 표제의 내용이 제출 XML 에서 제자리(제 요소 · 묶음)로 가는가. 아니면 표제 글자는 빠지고 아래 글 · 그림은
+/// 앞 절의 문단으로 붙는다. 점검 · CLI 경고가 이것으로 알린다 — 표제를 새로 다루면 여기도 늘린다.
+pub(crate) fn exports_heading(name: &str) -> bool {
+    let marker = format!("【{name}】");
+    container_element(&marker).is_some()
+        || text_only(&marker)
+        || marker == crate::sequence_listing::HEADING
+        || ["표", "수학식", "화학식"]
+            .iter()
+            .any(|numbered| name.starts_with(numbered))
+        // 아래 표제를 묶기만 해서 제 글이 없는 표제.
+        || matches!(
+            name,
+            "발명의 설명"
+                | "명세서"
+                | "발명의 상세한 설명"
+                | "청구범위"
+                | "특허청구범위"
+                | "청구의 범위"
+                | "요약서"
+                | "도면"
+        )
+}
+
 /// 절 안의 문단을 한 번호 문단으로 합치고 `<br/>` 로 잇는 절인가. 정본이 그렇게 쓴다.
 fn joins_lines(element: &str) -> bool {
     matches!(element, "description-of-drawings" | "reference-signs-list")
+}
+
+/// 최종본에서 온 제 식별번호가 있는 문단인가(새 문단 · 번호 없는 줄이 아니다).
+fn has_number(paragraph: &ParagraphRecord) -> bool {
+    paragraph
+        .wipo_id
+        .is_some_and(|id| id != 0 && id != NEW_PARAGRAPH_ID)
 }
 
 fn is_marker(text: &str) -> bool {
@@ -880,7 +1095,7 @@ fn flush_joined_lines(
     if let Some(section) = sections
         .iter_mut()
         .rev()
-        .find(|section| section.element == element && section.body.is_empty())
+        .find(|section| section.element == element)
     {
         section
             .body
@@ -1305,6 +1520,45 @@ pub(crate) fn with_computed_page_count(
 }
 
 #[cfg(test)]
+mod table_order_tests {
+    /// 건너뛴 표(【도면의 간단한 설명】 안)도 차례를 넘겨야 뒤 표가 제 칸(3열)과 짝지어진다.
+    #[test]
+    fn a_skipped_table_does_not_shift_the_next_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("명세서.HLT");
+        let options = crate::SpecOptions {
+            drawings: true,
+            ..Default::default()
+        };
+        crate::save_new_specification(&path, crate::SpecKind::Patent, options).unwrap();
+        let mut session = crate::EditorSession::open(&path).unwrap();
+        for (heading, columns) in [
+            ("【발명을 실시하기 위한 구체적인 내용】", 3),
+            ("【도면의 간단한 설명】", 2),
+        ] {
+            let paragraphs = session.paragraphs();
+            let at = paragraphs.iter().position(|p| p.text.trim() == heading);
+            session
+                .insert_table(&paragraphs[at.unwrap() + 1].id, 1, columns)
+                .unwrap();
+        }
+        let path = session.materialize().unwrap();
+        let document = crate::inspect_path(&path, Default::default()).unwrap();
+        let (formats, cell_formats) = crate::inspect_format_inventories(&path).unwrap();
+        let (export, refusals) = super::export_with_refusals(
+            &document,
+            &formats,
+            &cell_formats,
+            &super::KipoExportOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(refusals[0].error.details["reason"], "table_in_section");
+        assert_eq!(export.xml.matches("<tables ").count(), 1);
+        assert!(export.xml.contains("cols=\"3\""), "{}", export.xml);
+    }
+}
+
+#[cfg(test)]
 mod figure_number_tests {
     #[test]
     fn keeps_branch_letters() {
@@ -1312,6 +1566,46 @@ mod figure_number_tests {
         assert_eq!(super::figure_number("【도 12】"), "12");
         assert_eq!(super::figure_number("도 3b"), "3b");
         assert_eq!(super::figure_number("【수학식 7】"), "7");
+    }
+
+    /// 앱이 넣어 주는 표준 표제 가운데 제출 XML 에 제자리가 없는 것은 이 넷뿐이다(점검이 하나씩 알린다).
+    #[test]
+    fn knows_which_headings_reach_the_submission_file() {
+        for name in [
+            "발명의 설명",
+            "발명의 명칭",
+            "기술분야",
+            "배경기술",
+            "선행기술문헌",
+            "발명의 내용",
+            "도면의 간단한 설명",
+            "부호의 설명",
+            "서열목록",
+            "청구범위",
+            "청구항 3",
+            "요약서",
+            "요약",
+            "대표도",
+            "도면",
+            "도 2a",
+            "표 1",
+            "수학식 1",
+            "화학식 1",
+        ] {
+            assert!(super::exports_heading(name), "{name}");
+        }
+        for name in [
+            "산업상 이용가능성",
+            "수탁번호",
+            "색인어",
+            "참고도 1",
+            "기술적 과제",
+            "발명의 실시를 위한 형태",
+            "실시예 1",
+            "반응식 1",
+        ] {
+            assert!(!super::exports_heading(name), "{name}");
+        }
     }
 
     #[test]

@@ -11,7 +11,12 @@ permissions:
   contents: write
 
 jobs:
+  # 테스트가 떨어지면 설치 파일을 만들지 않는다(업데이트로 바로 퍼지기 때문).
+  test:
+    uses: ./.github/workflows/test.yml
+
   build:
+    needs: test
     strategy:
       fail-fast: false
       matrix:

@@ -9,6 +9,9 @@ import {
   previewInsert,
   selectionBoxes,
   vertical,
+  wordEdge,
+  carry,
+  changeEnd,
 } from './page-caret';
 
 // 문단 p 두 줄: 「가나 」(공백이 줄 끝에 매달림) · 「다A」. 글 = 「가나 다A」.
@@ -149,4 +152,46 @@ describe('표 칸 커서', () => {
     expect(page.lines[2].glyphs.map((glyph) => glyph.ch)).toEqual(['새']);
     expect(page.lines[0].glyphs.map((glyph) => glyph.ch)).toEqual(['가']);
   });
+});
+
+describe('wordEdge', () => {
+  const chars = Array.from('제1 몸체(10)는  A-b');
+  const stops = (step: -1 | 1, toNext = false) => {
+    const out = [];
+    let at = step > 0 ? 0 : chars.length;
+    while (step > 0 ? at < chars.length : at > 0) out.push((at = wordEdge(chars, at, step, toNext)));
+    return out;
+  };
+  it('부호의 괄호 앞뒤에서 끊긴다 · 공백은 한 번에 넘는다', () => {
+    expect(stops(-1)).toEqual([14, 13, 12, 9, 8, 6, 5, 3, 0]);
+    expect(stops(1), '맥 = 낱말 끝').toEqual([2, 5, 6, 8, 9, 10, 13, 14, 15]);
+    expect(stops(1, true), '윈도 = 다음 낱말 처음').toEqual([3, 5, 6, 8, 9, 12, 13, 14, 15]);
+  });
+});
+
+const doc = (...texts: string[]) => texts.map((text, i) => ({ id: `paragraph:${i}`, text }));
+const at = (index: number, offset: number) => ({ paragraph: `paragraph:${index}`, offset });
+
+it('carry: 앞에서 문단이 늘거나 줄어도 같은 글을 따라간다', () => {
+  expect(carry(doc('가', '나', '다'), doc('가', '새', '나', '다'), at(2, 1))).toEqual(at(3, 1));
+  expect(carry(doc('가', '나', '다'), doc('나', '다'), at(1, 0))).toEqual(at(0, 0));
+  expect(carry(doc('가', '나', '다'), doc('가', '나', '다', '라'), at(1, 1))).toEqual(at(1, 1));
+  // 바뀐 곳 안: 같은 글이 있으면 그 문단 · 없으면 가까운 문단의 글 길이 안.
+  expect(carry(doc('가', '나나', '다'), doc('가', 'x', '나나', 'y', '다'), at(1, 2))).toEqual(at(2, 2));
+  expect(carry(doc('가', '나나나', '다'), doc('가', '나', '다'), at(1, 3))).toEqual(at(1, 1));
+  // 위 · 아래가 함께 바뀌어도: 문단 수가 같으면 그 차례 · 다르면 같은 글 가운데 있던 자리에 가장 가까운 것.
+  expect(carry(doc('가a', '', '나', '', '가b'), doc('하a', '', '나', '', '하b'), at(3, 0))).toEqual(at(3, 0));
+  expect(carry(doc('가a', '', '나', '', '가b'), doc('하a', '새', '', '나', '', '하b'), at(3, 0))).toEqual(at(4, 0));
+  expect(carry(doc('가'), doc('나', '가'), { paragraph: 'cell:0:0:0', offset: 1 })).toEqual({ paragraph: 'cell:0:0:0', offset: 1 });
+});
+
+it('changeEnd: 바뀐 글의 끝 — 나누기 · 붙이기 · 지우기를 되돌린 자리', () => {
+  expect(changeEnd(doc('가나', '다라', '마'), doc('가나다라', '마'))).toEqual(at(0, 2)); // 나누기를 되돌림
+  expect(changeEnd(doc('가나다라', '마'), doc('가나', '다라', '마'))).toEqual(at(1, 0)); // 붙이기를 되돌림
+  expect(changeEnd(doc('가', '마'), doc('가', '나', '다', '마'))).toEqual(at(2, 1)); // 지운 문단들이 돌아옴
+  expect(changeEnd(doc('가', '나', '마'), doc('가', '마'))).toEqual(at(0, 1)); // 넣은 문단이 사라짐
+  expect(changeEnd(doc('나', '마'), doc('마'))).toEqual(at(0, 0));
+  expect(changeEnd(doc('가나다'), doc('가x나다'))).toEqual(at(0, 2));
+  expect(changeEnd(doc('가', '나'), doc('가', '나'))).toBeNull(); // 서식만
+  expect(changeEnd(doc('칸\x13\x12'), doc('칸칸\x13\x12'))).toBeNull(); // 표
 });

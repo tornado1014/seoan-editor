@@ -406,6 +406,20 @@ pub fn load_generation_input(
 pub fn load_generation_source(
     input: &std::path::Path,
 ) -> Result<(HmlDocument, Vec<GeneratedImagePayload>), CoreError> {
+    load_generation_source_with_notes(input).map(|(document, payloads, _)| (document, payloads))
+}
+
+/// [`load_generation_source`] + 옮기지 못한 것의 목록(워드 · 한글).
+pub fn load_generation_source_with_notes(
+    input: &std::path::Path,
+) -> Result<
+    (
+        HmlDocument,
+        Vec<GeneratedImagePayload>,
+        Vec<crate::ImportNote>,
+    ),
+    CoreError,
+> {
     let extension = input
         .extension()
         .and_then(|value| value.to_str())
@@ -421,26 +435,27 @@ pub fn load_generation_source(
             let mut document = crate::inspect_hml_path(input)?;
             crate::apply_kipo_body_layout(&mut document);
             let payloads = crate::load_hml_image_payloads_from_directory(&document, root)?;
-            Ok((document, payloads))
+            Ok((document, payloads, Vec::new()))
         }
         "xml" => {
             let parsed = crate::inspect_kipo_xml_path(input)?;
             let payloads = crate::load_hml_image_payloads_from_directory(&parsed.document, root)?;
-            Ok((parsed.document, payloads))
+            Ok((parsed.document, payloads, parsed.notes))
         }
         "docx" => {
             let mut parsed = crate::inspect_docx_path(input)?;
             let payloads = crate::load_docx_image_payloads(input, &parsed)?;
             crate::apply_kipo_body_layout(&mut parsed.document);
-            Ok((parsed.document, payloads))
+            Ok((parsed.document, payloads, parsed.notes))
         }
         // 이미 받은 HLT 안의 표를 고치는 길. 역변환기가 의미 모델과 그림 원본을 함께 낸다.
-        "hlt" | "hbk" => crate::hml_document_from_hlt(input),
+        "hlt" | "hbk" => crate::hml_document_from_hlt(input)
+            .map(|(document, payloads)| (document, payloads, Vec::new())),
         // 한글 원본은 rhwp 로 읽어 최소 워드 패키지로 옮긴 뒤 워드 길을 그대로 탄다.
         "hwp" | "hwpx" => {
-            let (mut document, payloads) = load_hwp_source(input)?;
+            let (mut document, payloads, notes) = load_hwp_source(input)?;
             crate::apply_kipo_body_layout(&mut document);
-            Ok((document, payloads))
+            Ok((document, payloads, notes))
         }
         _ => {
             let mut error = CoreError::new(ErrorCode::UnsupportedFormat, "generate_input", false);
@@ -456,7 +471,14 @@ pub fn load_generation_source(
 /// `.hwp` · `.hwpx` → 의미 모델 + 그림 원본. 바꾼 워드 패키지는 임시 폴더에만 두고, 출처 이름 · 해시는 원본 한글 파일로 고친다.
 fn load_hwp_source(
     input: &std::path::Path,
-) -> Result<(HmlDocument, Vec<GeneratedImagePayload>), CoreError> {
+) -> Result<
+    (
+        HmlDocument,
+        Vec<GeneratedImagePayload>,
+        Vec<crate::ImportNote>,
+    ),
+    CoreError,
+> {
     use sha2::{Digest, Sha256};
     let converted = crate::hwp_path_to_docx(input)?;
     let temp_error = |error: std::io::Error| crate::error::io_error(&error, "hwp_convert", "");
@@ -477,7 +499,7 @@ fn load_hwp_source(
         .unwrap_or_default()
         .to_string();
     parsed.document.source_sha256 = format!("{:X}", Sha256::digest(&original));
-    Ok((parsed.document, payloads))
+    Ok((parsed.document, payloads, converted.notes))
 }
 
 /// 보정 명세서의 줄마다 식별번호(통특기 「최종본 불러오기」 HLT 와 줄마다 같다 · 실측 328/328):
@@ -488,19 +510,25 @@ fn amendment_wipo_ids(document: &HmlDocument, body: &crate::HltBodyPlan) -> Vec<
         "+" => Some(u32::MAX),
         number => number.parse().ok(),
     };
+    let carries = |paragraph: &crate::HmlParagraph| {
+        let text = paragraph.text.trim_matches('\u{c}').trim();
+        ["【표 ", "【수학식 ", "【화학식 "]
+            .iter()
+            .any(|head| text.starts_with(head))
+    };
     let mut numbers: BTreeMap<&str, Option<u32>> = BTreeMap::new();
     let paragraphs = &document.paragraphs;
     let mut moved: Option<usize> = None;
     for (index, paragraph) in paragraphs.iter().enumerate() {
-        let text = paragraph.text.trim_matches('\u{c}').trim();
-        let carrier = ["【표 ", "【수학식 ", "【화학식 "]
-            .iter()
-            .any(|head| text.starts_with(head));
-        let number = if carrier && paragraph.number.is_none() {
+        let number = if carries(paragraph) && paragraph.number.is_none() {
+            // 제 아래(이어진 표 · 식 표제는 건너뛴 첫 문단)의 번호만 옮긴다 — 보정하면서 새로 넣은 표제가 뒤 절 문단의
+            // 번호를 가져가면 그 문단이 번호를 잃는다. 바로 이어진 표의 앞 표 문단은 뒤 표의 표제(【표 2】)를 꼬리로 들 뿐
+            // 제 번호가 있는 표다 — 건너뛰지 않는다.
             let next = paragraphs[index + 1..]
                 .iter()
-                .position(|next| next.number.is_some())
-                .map(|offset| index + 1 + offset);
+                .position(|next| next.table_id.is_some() || !carries(next))
+                .map(|offset| index + 1 + offset)
+                .filter(|next| paragraphs[*next].number.is_some());
             moved = next;
             next.and_then(|next| parse(paragraphs[next].number.as_deref()))
         } else if moved == Some(index) {

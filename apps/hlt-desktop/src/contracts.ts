@@ -1,81 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 
-export type U64 = string;
-
-export interface SelectedFileDto {
-  file_handle: string;
-  display_name: string;
-}
-
-export interface VerifyRequestDto {
-  request_id: string;
-  file_handle: string;
-}
-
-export interface ProgressEventDto {
-  request_id: string;
-  phase: string;
-  compressed_bytes: U64;
-  inflated_bytes: U64;
-  items: U64;
-  fraction: number;
-}
-
-export interface FirstBlockDto {
-  final_block: boolean;
-  kind: 'stored' | 'fixed' | 'dynamic';
-  hlit: number | null;
-  hdist: number | null;
-  hclen: number | null;
-  window_ok: boolean;
-}
-
-export interface VerifyResultDto {
-  source: string;
-  file_size: U64;
-  input_sha256: string;
-  header_ok: boolean;
-  magic_ok: boolean;
-  header_len: U64;
-  stream_start: U64;
-  stream_end: U64;
-  footer_offset: U64;
-  footer_crc: U64;
-  computed_crc: U64;
-  footer_size: U64;
-  computed_size: U64;
-  footer_crc_ok: boolean;
-  footer_size_ok: boolean;
-  inflate_ok: boolean;
-  inflated: U64;
-  compressed_bytes: U64;
-  window_ok: boolean;
-  first_block: FirstBlockDto;
-}
-
-export interface CoreErrorDto {
-  code: string;
-  message: string;
-  phase: string;
-  source: string | null;
-  offset: U64 | null;
-  expected: string | null;
-  actual: string | null;
-  retryable: boolean;
-  details: Record<string, string>;
-}
-
-export function selectHlt(): Promise<SelectedFileDto | null> {
-  return invoke<SelectedFileDto | null>('select_hlt');
-}
-
-export function verifyFile(request: VerifyRequestDto): Promise<VerifyResultDto> {
-  return invoke<VerifyResultDto>('verify_file', { request });
-}
-
-export function cancelVerify(requestId: string): Promise<void> {
-  return invoke<void>('cancel_verify', { requestId });
-}
+import { withoutDocumentText } from './describe-error';
 
 // ── 편집 화면(P5) ─────────────────────────────────────────────
 
@@ -170,12 +95,28 @@ export interface Cp949FindingDto {
   count: number;
   context: string;
 }
+/** 원고에서 옮기지 못했거나 글만 옮긴 것 한 종류. `message` = 보여 줄 말 · `place` = 처음 나온 자리(없으면 빈 글). */
+export interface ImportNoteDto {
+  kind:
+    | 'footnote' | 'comment' | 'text_box' | 'shape' | 'chart' | 'picture' | 'equation' | 'caption' | 'numbering'
+    | 'nested_table' | 'header_footer' | 'char_overlap' | 'form' | 'table_of_contents' | 'placeholder' | 'unread_paragraph'
+    | 'sequence_list' | 'other_object';
+  count: number;
+  place: string;
+  message: string;
+}
+/** 이 탭의 문서가 방금 불러와 만든 것이면 원고에서, 연 제출파일이면 거기서 옮기지 못한 것(한 번만 온다 · 새 탭에서 열렸으면 그 탭에서). */
+export const editorImportNotes = () => invoke<ImportNoteDto[]>('editor_import_notes');
+/** 불러오기 결과(취소면 다 비어 있다). */
+export interface ImportResultDto {
+  view: EditorViewDto | null;
+  review: Cp949FindingDto[];
+}
 /** 불러오기: 연 화면, 또는 CP949 밖 글자 확인 표(`review` — 고른 뒤 `editorImportFinish`). */
-export const editorImport = () =>
-  invoke<{ view: EditorViewDto | null; review: Cp949FindingDto[] }>('editor_import');
+export const editorImport = () => invoke<ImportResultDto>('editor_import');
 /** 놓은 파일 불러오기(고르기 창만 건너뛴다 · `editorImport` 와 같은 몸통). */
 export const editorImportDropped = (path: string) =>
-  invoke<{ view: EditorViewDto | null; review: Cp949FindingDto[] }>('editor_import_dropped', { path });
+  invoke<ImportResultDto>('editor_import_dropped', { path });
 /** 확인 표 뒤: 고른 대응(글자 → 바꿀 글 · 빈 글 = 지움)으로 굽고 연다. `null` = 취소. */
 export const editorImportFinish = (choices: Record<string, string> | null) =>
   invoke<EditorViewDto | null>('editor_import_finish', { choices });
@@ -193,6 +134,8 @@ export const editorNewOpinion = (body?: string) =>
 export const editorNewTab = () => invoke<void>('editor_new_tab');
 /** 닫기: 고친 것이 있으면 저장을 묻고 창을 닫는다. `false` = 취소. */
 export const editorClose = () => invoke<boolean>('editor_close');
+/** 닫으려다 화면이 멈췄다(친 글이 거절됨) — 앱 끝내기도 멈춘다. */
+export const editorKeepOpen = () => invoke<void>('editor_keep_open');
 /** Finder 가 넘긴 파일(더블클릭)을 연다 — 없으면 null. */
 export const editorOpenPending = () => invoke<EditorViewDto | null>('editor_open_pending');
 export const editorPage = (index: number) => invoke<PlannedPageDto>('editor_page', { index });
@@ -204,19 +147,18 @@ export const editorReplaceText = (paragraphId: string, text: string) =>
 export const editorReplaceTextPageBreak = (paragraphId: string, text: string) =>
   invoke<EditorViewDto>('editor_replace_text_page_break', { paragraphId, text });
 export type Alignment = 'justified' | 'center' | 'right' | 'left';
-export const editorSetAlignment = (paragraphId: string, align: Alignment) =>
-  invoke<EditorViewDto>('editor_set_alignment', { paragraphId, align });
+export const editorSetAlignment = (paragraphIds: string[], align: Alignment) =>
+  invoke<EditorViewDto>('editor_set_alignment', { paragraphIds, align });
 /** 본문 첫 줄 들여쓰기 값(실물 본문 문단 = 800 · 통특기 단추는 799 를 쓴다 — 화면 차이 없음). */
 export const BODY_INDENT = 800;
-export const editorShiftIndent = (paragraphId: string, step: number) =>
-  invoke<EditorViewDto>('editor_shift_indent', { paragraphId, step });
+export const editorShiftIndent = (paragraphIds: string[], step: number) =>
+  invoke<EditorViewDto>('editor_shift_indent', { paragraphIds, step });
 /** 편집기 기록 파일(앱 기록 폴더의 editor.log)에 한 줄. */
-export const editorLog = (line: string) => invoke<void>('editor_log', { line });
+export const editorLog = (line: string) => invoke<void>('editor_log', { line: withoutDocumentText(line) });
 export const editorMergeParagraph = (paragraphId: string) =>
   invoke<EditorViewDto>('editor_merge_paragraph', { paragraphId });
 export const editorUndo = () => invoke<EditorViewDto>('editor_undo');
 export const editorRedo = () => invoke<EditorViewDto>('editor_redo');
-export const editorNumberParagraphs = () => invoke<EditorViewDto>('editor_number_paragraphs');
 export const editorSaveAs = () => invoke<string | null>('editor_save_as');
 /** 저장: 연 HLT 에 덮어쓴다(제출파일 · 새 문서면 다른 이름으로 묻는다) — 저장한 경로 또는 취소면 null. */
 export const editorSave = () => invoke<string | null>('editor_save');
@@ -298,6 +240,8 @@ export interface AmendmentDoneDto {
   fin: string;
   order: number;
   items: AmendItemDto[];
+  /** 바뀌었지만 보정서에 담기지 않은 항목(「대표도」 · 「서열목록」 · 없으면 빈 배열) — 통특기에서 따로 보정한다. */
+  not_included: string[];
   /** 보정서 보기(.HLT · dta 옆 · 읽기 전용 새 탭으로 열렸다 · 못 만들었으면 `null`). */
   view: string | null;
 }
@@ -422,7 +366,11 @@ export const editorSourceRemembered = () => invoke<string | null>('editor_source
 export const editorParagraphKeys = () => invoke<(string | null)[]>('editor_paragraph_keys');
 /** 번호 다시 매기기: 바꿀 문단(전 · 후 글). */
 export type RenumberEditDto = { id: string; before: string; after: string };
-export const editorRenumberPlan = (figures: boolean) => invoke<RenumberEditDto[]>('editor_renumber_plan', { figures });
+/** 사람이 봐야 하는 번호 하나 — `collides` = 매긴 뒤 그 번호가 다른 항 · 도면의 것이 된다. */
+export type RenumberCitationDto = { id: string; number: number; context: string; collides: boolean };
+/** 번호 다시 매기기 계획: `dangling` = 지운(없는) 항 · 도면을 가리키는 인용, `skipped` = 개수 · 치수로 보아 고치지 않은 번호. */
+export type RenumberPlanDto = { edits: RenumberEditDto[]; dangling: RenumberCitationDto[]; skipped: RenumberCitationDto[] };
+export const editorRenumberPreview = (figures: boolean) => invoke<RenumberPlanDto>('editor_renumber_preview', { figures });
 /** 여러 문단 글을 한 번에(되돌리기 한 번). */
 export const editorFixDoubleSpaces = () => invoke<EditorViewDto>('editor_fix_double_spaces');
 export const editorReplaceTexts = (edits: [string, string][]) => invoke<EditorViewDto>('editor_replace_texts', { edits });
@@ -430,7 +378,7 @@ export const editorReplaceTexts = (edits: [string, string][]) => invoke<EditorVi
 export type SignRowDto = { sign: string; names: [string, number][]; listed: string | null; count: number; first: string | null };
 export const editorSignTable = () => invoke<SignRowDto[]>('editor_sign_table');
 export const editorSaveCsv = (name: string, text: string) => invoke<string | null>('editor_save_csv', { name, text });
-/** 청구항 인용 문제. 앞 넷은 특허로 점검 페이지와 같은 판정 · 뒤 셋은 앱만 보는 규칙. */
+/** 청구항 인용 문제. 앞 넷은 특허로 점검 페이지와 같은 판정 · 뒤 넷은 앱만 보는 규칙. */
 export type CitationKindDto =
   | 'mis_reference'
   | 'removed'
@@ -438,7 +386,8 @@ export type CitationKindDto =
   | 'no_alternative'
   | 'range_mis_reference'
   | 'and_citation'
-  | 'range_no_alternative';
+  | 'range_no_alternative'
+  | 'range_duplicate_multiple';
 export type CitationIssueDto = { claim: number; kind: CitationKindDto; cited: number[] };
 export const editorClaimIssues = () => invoke<CitationIssueDto[]>('editor_claim_issues');
 /** 청구항 나무: 항 번호 → 인용하는 앞 항(빈 = 독립항). */
@@ -447,10 +396,13 @@ export type SubmitKindDto =
   | 'unnumbered'
   | 'figure_missing'
   | 'figure_unmentioned'
+  | 'figure_unlisted'
   | 'sign_unused'
+  | 'signs_unread'
   | 'sign_names'
   | 'sign_shared'
   | 'citation'
+  | 'multiple_citation'
   | 'abstract_long'
   | 'representative'
   | 'representative_missing'
@@ -465,6 +417,11 @@ export type SubmitKindDto =
   | 'image'
   | 'claim_body'
   | 'table'
+  | 'table_without_table'
+  | 'table_in_section'
+  | 'opinion_object'
+  | 'heading_folded'
+  | 'heading_dropped'
   | 'format';
 /** 제출 전 점검 한 줄(가 볼 문단 · 없으면 문서 전체의 일 · 통특기 매뉴얼 오류코드가 있으면 `code`). */
 export type SubmitIssueDto = { kind: SubmitKindDto; code?: string; paragraph_id: string | null; detail: string };
@@ -483,8 +440,6 @@ export type BasisHitDto = { number: string; score: number; exact: boolean; quote
 export type ClaimBasisDto = { claim: number; added: boolean; phrases: { text: string; hits: BasisHitDto[] }[] };
 export const editorAmendmentBasis = (original = false) =>
   invoke<ClaimBasisDto[] | null>('editor_amendment_basis', { original });
-export const editorSetSize = (paragraphId: string, start: number, end: number, size: number) =>
-  invoke<EditorViewDto>('editor_set_size', { paragraphId, start, end, size });
 
 export type FindFormatDto = 'bold' | 'italic' | 'underline' | 'superscript' | 'subscript' | 'plain';
 export type ReplaceFormatDto =

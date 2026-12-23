@@ -245,17 +245,6 @@ fn build_variable_transaction(
             ));
             continue;
         }
-        if section_anchors.contains(operation.paragraph_id.as_str()) {
-            decisions.push(skipped(
-                operation,
-                EditSkipReason::SectionAnchorUnsupported,
-                Some(source_text_sha256),
-                replacement_sha256,
-                None,
-                None,
-            ));
-            continue;
-        }
         let paragraph_lines: Vec<&LineRecord> = paragraph
             .line_ids
             .iter()
@@ -361,6 +350,20 @@ fn build_variable_transaction(
         }
         let replacement = replacement.into_owned();
         let replacement_bytes = Some(replacement.len() as u64);
+        // 표제 문단은 구조(왼쪽 구조 창)의 닻이라 자리가 밀리면 안 된다. 바이트 수가 같을 때만 바꾼다.
+        if section_anchors.contains(operation.paragraph_id.as_str())
+            && replacement.len() != raw_with_breaks.len()
+        {
+            decisions.push(skipped(
+                operation,
+                EditSkipReason::SectionAnchorUnsupported,
+                Some(source_text_sha256),
+                replacement_sha256,
+                source_bytes,
+                replacement_bytes,
+            ));
+            continue;
+        }
         if marker_count(&raw_with_breaks) != marker_count(&replacement) {
             decisions.push(skipped(
                 operation,

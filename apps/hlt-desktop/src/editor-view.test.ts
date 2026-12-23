@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 
-import { htmlRuns, landingOf, outlineTree, renderPage, richParagraph, selectOffsets, selectionOffsets, repeatedSentences, documentStats } from './editor-view';
+import { htmlRuns, landingOf, outlineTree, renderPage, richParagraph, repeatedSentences, documentStats, paragraphAt, sectionOf } from './editor-view';
 import type { OutlineNode } from './editor-view';
 
 describe('renderPage', () => {
@@ -21,14 +21,13 @@ describe('renderPage', () => {
       images: [{ object_code: 7, image: 'image:0', x: 89.76, top: 182.04, width: 399.24, height: 475.32 }],
     };
     const host = document.createElement('div');
-    host.append(renderPage(page, 2, (code) => (code === 7 ? 'blob:x' : null), 'paragraph:4'));
+    host.append(renderPage(page, 2, (code) => (code === 7 ? 'blob:x' : null)));
     const glyphs = host.querySelectorAll<HTMLElement>('.nk-glyph');
     expect(glyphs[0].style.left).toBe('179.52px');
     expect(glyphs[0].style.fontWeight).toBe('bold');
     expect(glyphs[0].style.getPropertyValue('font-synthesis'), '바탕체엔 굵은 꼴이 없다 — 합성 굵게').toBe('weight');
     expect(glyphs[0].style.getPropertyValue('-webkit-text-stroke'), '윤곽선 흉내는 번진다').toBe('');
     expect(glyphs[1].style.top).toBe(`${(115.58 + 3.91) * 2}px`);
-    expect(host.querySelector('.nk-line')?.classList.contains('selected')).toBe(true);
     expect(glyphs[0].style.textDecoration, '밑줄은 글자마다 그리지 않는다').toBe('');
     const image = host.querySelector<HTMLImageElement>('img')!;
     expect(image.src).toBe('blob:x');
@@ -45,7 +44,7 @@ describe('underline', () => {
       lines: [{ top: 100, paragraph: 'p', glyphs: [{ ch: '가', x: 50, size: 12, style: 1, drop: 0 }, { ch: '나', x: 80, size: 12, style: 1, drop: 0 }], underlines: [[50, 92] as [number, number]] }],
     };
     const host = document.createElement('div');
-    host.append(renderPage(page, 2, () => null, null));
+    host.append(renderPage(page, 2, () => null));
     const bars = host.querySelectorAll<HTMLElement>('.nk-underline');
     expect(bars).toHaveLength(1);
     expect(bars[0].style.left).toBe('100px');
@@ -91,8 +90,33 @@ describe('outline', () => {
   });
 });
 
-describe('rich edit panel', () => {
-  it('shows formats and maps selections to character offsets', () => {
+describe('실용신안(【고안의 …】) 표제', () => {
+  const texts = ['【고안의 설명】', '【고안의 명칭】', '장치', '【고안의 내용】', '【해결하고자 하는 과제】', '과제', '【고안의 효과】', '효과', '【실용신안등록청구범위】', '【청구항 1】', '장치.', '【요약서】', '【요약】', '요약'];
+  const paragraphs = texts.map((text, i) => ({ id: `p${i}`, text }));
+
+  it('sectionOf: 상세설명 · 청구항 절을 특허와 같이 나눈다', () => {
+    expect([...sectionOf(paragraphs).values()]).toEqual([
+      ...Array(8).fill('description'),
+      ...Array(3).fill('claims'),
+      ...Array(3).fill('other'),
+    ]);
+  });
+
+  it('outlineTree: 큰 절 · 아래 절을 그대로 세우고 이름은 원래 표제대로 보인다', () => {
+    const shape = (node: OutlineNode): unknown =>
+      node.children.length ? { [node.label]: node.children.map(shape) } : node.label;
+    expect(shape(outlineTree('실용신안', paragraphs))).toEqual({
+      실용신안: [
+        { '고안의 설명': ['고안의 명칭', { '고안의 내용': ['해결하고자 하는 과제', '고안의 효과'] }] },
+        { 실용신안등록청구범위: ['청구항 1'] },
+        { 요약서: ['요약'] },
+      ],
+    });
+  });
+});
+
+describe('richParagraph', () => {
+  it('shows formats as sub, sup and span', () => {
     const host = document.createElement('div');
     document.body.append(host);
     host.append(
@@ -104,12 +128,6 @@ describe('rich edit panel', () => {
     expect(host.querySelector('sub')?.textContent).toBe('6');
     expect(host.querySelector('span')?.textContent).toBe('굵게');
     expect(host.textContent).toBe('R6는 굵게 끝');
-    selectOffsets(host, 4, 6);
-    expect(selectionOffsets(host)).toEqual([4, 6]);
-    selectOffsets(host, 0, 8);
-    expect(selectionOffsets(host)).toEqual([0, 8]);
-    selectOffsets(host, 2, 99);
-    expect(selectionOffsets(host)).toEqual([2, 8]);
   });
 });
 
@@ -225,6 +243,27 @@ describe('htmlRuns', () => {
   it('returns null when nothing is formatted (plain paste path)', () => {
     expect(htmlRuns('<p>그냥 글</p><p>둘째 줄</p>')).toBeNull();
     expect(htmlRuns('<p><b> </b></p>')).toBeNull();
+  });
+});
+
+describe('paragraphAt — 불러오기 알림의 자리 글', () => {
+  const long = '본 발명은 접이식 받침대에 관한 것으로, 더 상세하게는 다리에 관한 것이다.';
+  const doc = [
+    { id: 'p0', text: '【기술분야】' },
+    { id: 'p1', text: long },
+    { id: 'p2', text: '「몸체」를 포함한다.' },
+  ];
+
+  it('앞머리 · 전체 글 · 다음 문단으로 찾는다', () => {
+    expect(paragraphAt(doc, `「${long.slice(0, 24)}…」 문단`)).toEqual({ id: 'p1', same: 1 });
+    expect(paragraphAt(doc, '「【기술분야】」 문단')).toEqual({ id: 'p0', same: 1 });
+    expect(paragraphAt(doc, '「【기술분야】」 다음 문단')).toEqual({ id: 'p1', same: 1 });
+    expect(paragraphAt(doc, '「「몸체」를 포함한다.」 다음 문단')).toEqual({ id: 'p2', same: 1 });
+  });
+
+  it('자리가 없거나 그 글이 없으면 null', () => {
+    expect(paragraphAt(doc, '')).toBeNull();
+    expect(paragraphAt(doc, '「본 발명은」 문단')).toBeNull();
   });
 });
 

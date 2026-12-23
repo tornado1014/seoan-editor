@@ -198,9 +198,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); box-sha
 .nk-glyph { position: absolute; font-family: BatangChe, "바탕체", AppleMyungjo, serif; line-height: 1; white-space: pre; color: #000; }
 .nk-image { position: absolute; }
 .nk-cell { position: absolute; box-sizing: border-box; border: 1px solid #000; margin: 0 -1px -1px 0; cursor: text; }
-.nk-cell.selected { background: rgba(166, 61, 45, .08); }
 .nk-line { cursor: text; }
-.nk-line.selected .nk-glyph { background: rgba(166, 61, 45, .16); }
 
 /* 빈 책상에서는 비어 있는 구조 창을 접는다(책상 한 장 전체). */
 .editor-body:has(> .desk-empty:not([hidden])) { grid-template-columns: 0 1fr auto auto; }
@@ -236,12 +234,6 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); box-sha
   100% { opacity: 0; scale: 1; rotate: -3deg; }
 }
 
-.editor-panel { width: 24rem; border-left: 1px solid var(--line); padding: .8rem; display: flex; flex-direction: column; gap: .5rem; overflow: auto; background: var(--chrome); }
-.editor-panel[hidden] { display: none; }
-.panel-title { margin: 0; font-weight: 600; }
-.panel-text { width: 100%; min-height: 16rem; max-height: 60vh; overflow: auto; border: 1px solid var(--line); border-radius: var(--r-control); background: #fff; color: #000; padding: .5rem; white-space: pre-wrap; font-family: BatangChe, "바탕체", serif; font-size: 15px; line-height: 1.7; outline: none; }
-.panel-text:focus { border-color: var(--accent); }
-.panel-hint { margin: 0; color: var(--muted); font-size: 12px; }
 .panel-actions { display: flex; gap: .4rem; }
 .figure-dialog { position: fixed; inset: 0; background: var(--shade); display: flex; align-items: center; justify-content: center; }
 .figure-dialog[hidden] { display: none; }
@@ -423,6 +415,11 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); box-sha
 .batch-body th, .batch-body td { border: 1px solid var(--line-soft); padding: .3rem .55rem; text-align: left; vertical-align: top; }
 .batch-body th { background: var(--sunken); position: sticky; top: 0; font-weight: 600; }
 .renumber-warn { margin: .5rem 1rem 0; padding: .5rem .75rem; background: var(--warn-soft); border: 1px solid var(--warn-line); border-radius: var(--r-control); color: var(--warn-ink); }
+.renumber-left { margin-bottom: .75rem; }
+.renumber-left ul { list-style: none; margin: .3rem 0 0; padding: 0; }
+.renumber-left li { display: flex; gap: .5rem; align-items: center; padding: .25rem 0; border-bottom: 1px solid var(--line-soft); }
+.renumber-left li span { flex: 1; }
+.renumber-left em { font-style: normal; color: var(--warn-ink); }
 
 /* 명령 찾기(⌘K) */
 .palette-shade { align-items: flex-start; padding-top: 12vh; }
@@ -489,7 +486,8 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); box-sha
 .editor-source.drop-source { background: var(--accent-soft); }
 
 /* 상시 점검: 쪽 왼쪽 여백 동그라미(배치에 끼지 않는 절대 위치) + 상태 띠(가운데 열 안쪽 왼쪽 아래 — 배율 상자는 같은 열 오른쪽 아래, 원문 창은 다른 열이라 서로 안 덮는다) */
-.live-strip { position: absolute; left: 1rem; bottom: 14px; z-index: 6; padding: .3rem .75rem; border: 1px solid var(--line, currentColor); border-radius: 999px; background: color-mix(in srgb, var(--surface) 90%, transparent); box-shadow: var(--lift-1); font-size: 12px; cursor: pointer; color: var(--muted); }
+/* 왼쪽 아래 상태 줄(.editor-status) 바로 위 — 같은 자리에 두면 상태 글 앞머리를 가린다. */
+.live-strip { position: absolute; left: 1rem; bottom: calc(14px + 2.2rem); z-index: 6; padding: .3rem .75rem; border: 1px solid var(--line, currentColor); border-radius: 999px; background: color-mix(in srgb, var(--surface) 90%, transparent); box-shadow: var(--lift-1); font-size: 12px; cursor: pointer; color: var(--muted); }
 .live-strip.has-error { color: var(--error); }
 .live-strip.has-warning { color: var(--warn-ink); }
 .live-strip[hidden] { display: none; }

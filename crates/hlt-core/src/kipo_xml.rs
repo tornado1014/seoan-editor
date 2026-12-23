@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     CharacterFormat, HmlCell, HmlDocument, HmlImage, HmlInline, HmlParagraph, HmlSection,
-    HmlSummary, HmlTable,
+    HmlSummary, HmlTable, ImportNote, ImportNoteKind,
     error::{CoreError, ErrorCode, io_error, safe_source},
 };
 
@@ -29,6 +29,9 @@ pub struct KipoXmlDocument {
     pub dialect: KipoXmlDialect,
     pub invention_title: String,
     pub document: HmlDocument,
+    /// 모델에 싣지 못한 것(못 읽은 번호 문단 · 서열목록).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<ImportNote>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,6 +143,7 @@ pub fn inspect_kipo_xml_path(path: &Path) -> Result<KipoXmlDocument, CoreError> 
         source_sha256.clone(),
         input_encoding.clone(),
     )?;
+    let notes = unread(patent, &document);
 
     Ok(KipoXmlDocument {
         source,
@@ -149,7 +153,79 @@ pub fn inspect_kipo_xml_path(path: &Path) -> Result<KipoXmlDocument, CoreError> 
         dialect,
         invention_title,
         document,
+        notes,
     })
+}
+
+/// 모델에 싣지 못한 것: 번호도 글도 모델에 없는 번호 문단 · 서열목록. 말없이 빠지면 이 문서로 다시 만든 파일에서 사라진다.
+fn unread(patent: &XmlNode, document: &HmlDocument) -> Vec<ImportNote> {
+    let bare = |text: &str| -> String { text.chars().filter(|ch| !ch.is_whitespace()).collect() };
+    let mut notes = Vec::new();
+    let Some(description) = patent.first_descendant("description") else {
+        return notes;
+    };
+    let read: std::collections::BTreeSet<&str> = document
+        .paragraphs
+        .iter()
+        .filter_map(|paragraph| paragraph.number.as_deref())
+        .collect();
+    let mut paragraphs = Vec::new();
+    for section in description
+        .child_elements()
+        .filter(|child| !child.name.eq_ignore_ascii_case("sequence-list-doc"))
+    {
+        section.descendants_named("p", &mut paragraphs);
+    }
+    // 표 뒤 꼬리로 들어간 문단처럼 번호만 옮기지 않은 것은 글로 찾는다. 글 전체는 못 찾은 번호가 있을 때만 잇는다.
+    let mut whole = None;
+    let missing: Vec<String> = paragraphs
+        .into_iter()
+        .filter(|node| !is_blank_node(node))
+        .filter_map(|node| Some((node.attributes.get("num")?, node)))
+        .filter(|(number, _)| !read.contains(number.as_str()))
+        .filter(|(_, node)| {
+            let whole = whole.get_or_insert_with(|| {
+                let lines = document.paragraphs.iter().map(|p| p.text.as_str());
+                let cells = document.cells.iter().map(|cell| cell.text.as_str());
+                bare(&lines.chain(cells).collect::<String>())
+            });
+            let text = bare(&node.text());
+            text.is_empty() || !whole.contains(&text)
+        })
+        .map(|(number, _)| format!("【{number}】"))
+        .collect();
+    let mut note = |kind, count: usize, message: String| {
+        notes.push(ImportNote {
+            kind,
+            count: count as u32,
+            place: String::new(),
+            message,
+        });
+    };
+    if !missing.is_empty() {
+        const SHOWN: usize = 20;
+        let more = match missing.len().saturating_sub(SHOWN) {
+            0 => String::new(),
+            more => format!(" 외 {more}곳"),
+        };
+        note(
+            ImportNoteKind::UnreadParagraph,
+            missing.len(),
+            format!(
+                "번호 문단 {}곳을 읽지 못했습니다: {}{more}",
+                missing.len(),
+                missing[..missing.len().min(SHOWN)].join(", ")
+            ),
+        );
+    }
+    if description.first_child("sequence-list-doc").is_some() {
+        note(
+            ImportNoteKind::SequenceList,
+            1,
+            "【서열목록】은 옮기지 않았습니다 — 새 제출파일을 만들려면 서열목록 파일을 다시 넣으세요".into(),
+        );
+    }
+    notes
 }
 
 #[derive(Debug, Clone)]
@@ -169,6 +245,10 @@ struct SemanticBuilder {
     document: HmlDocument,
     current_section: Option<String>,
     dialect: KipoXmlDialect,
+    /// 마지막 표가 뒤 `<p>`(빈 것도)를 꼬리로 받았는가.
+    table_tail: bool,
+    /// 그림으로 넣은 표(`<tables><img/></tables>`) 수 — 【표 N】 번호를 진짜 표와 함께 센다.
+    picture_tables: u32,
 }
 
 impl SemanticBuilder {
@@ -198,6 +278,8 @@ impl SemanticBuilder {
             },
             current_section: None,
             dialect,
+            table_tail: false,
+            picture_tables: 0,
         }
     }
 
@@ -335,13 +417,18 @@ impl SemanticBuilder {
             .child_elements()
             .filter(|child| child.name.eq_ignore_ascii_case("p"))
             .collect();
+        self.emit_paragraphs(&paragraphs)
+    }
+
+    fn emit_paragraphs(&mut self, paragraphs: &[&XmlNode]) -> Result<(), CoreError> {
         let mut paragraph_index = 0_usize;
         while paragraph_index < paragraphs.len() {
             let paragraph = paragraphs[paragraph_index];
             // 식별번호 `<p num="0001">` 은 이 `<p>` 가 만든 첫 본문 문단에 싣는다(표 · 글 · 식 모두 — 표제는 번호가 없다).
             let first_new = self.document.paragraphs.len();
             let number = paragraph.attributes.get("num").cloned();
-            if let Some(tables) = paragraph.first_descendant("tables") {
+            let tables = paragraph.first_descendant("tables");
+            if let Some(tables) = tables.filter(|tables| tables.first_child("table").is_some()) {
                 let mut tail = None;
                 if let Some(candidate) = paragraphs.get(paragraph_index + 1)
                     && !contains_any(candidate, &["tables", "img", "br"])
@@ -364,6 +451,12 @@ impl SemanticBuilder {
                 self.number_first(first_new, number);
                 continue;
             }
+            // 그림으로 넣은 표: 【표 N】 표제 아래 그림 문단으로 둔다(`collect_inline` 이 그림을 읽는다).
+            if tables.is_some() {
+                let title = self.table_title();
+                self.picture_tables += 1;
+                self.emit_section(&title);
+            }
             // 식 문단: 제출 XML 은 표제 없이 `<p><maths num="1"><img/></maths></p>` 만 싣는다 —
             // 통특기 본문처럼 【수학식 1】 · 【화학식 1】 표제 문단을 앞에 되살린다(제출파일을 열 때 표제가 사라지지 않게).
             for (element, label) in [("maths", "수학식"), ("chemistry", "화학식")] {
@@ -374,10 +467,12 @@ impl SemanticBuilder {
                     self.emit_section(&format!("【{label} {number}】"));
                 }
             }
-            for seeds in inline_segments(paragraph) {
-                // 번호 문단 안 빈 줄(`…다.<br/> </p>`)은 둔다 — 번호 없는 줄은 보정서에서 앞 줄에 `<br/>` 로 이어진다.
+            let segments = inline_segments(paragraph);
+            let starts_blank = segments.len() > 1 && !is_blank_node(paragraph);
+            for seeds in segments {
+                // 번호 문단 안 빈 줄(`…다.<br/> </p>` · 첫 줄 `<br/>글`)은 둔다 — 번호 없는 줄은 보정서에서 앞 줄에 `<br/>` 로 이어진다.
                 if number.is_some()
-                    && self.document.paragraphs.len() > first_new
+                    && (self.document.paragraphs.len() > first_new || starts_blank)
                     && seed_text(&seeds).trim().is_empty()
                     && seeds
                         .iter()
@@ -429,18 +524,26 @@ impl SemanticBuilder {
         }
     }
 
+    /// 다음 표의 표제.
+    fn table_title(&self) -> String {
+        let number = self.document.tables.len() as u32 + self.picture_tables + 1;
+        format!("【표 {number}】")
+    }
+
     fn emit_table(&mut self, table: &XmlNode, tail: Option<&XmlNode>) -> Result<(), CoreError> {
         let occurrence = self.document.tables.len() as u32 + 1;
         let table_id = format!("table:{occurrence}");
-        let title_text = format!("【표 {occurrence}】");
+        let title_text = self.table_title();
         // 통특기 실물(pct_a.HLT, KIPO XML 들여오기, 2026-09-07): 표 문단 바로 뒤에 표가 오면 뒤 표의
         // 【표 N】 표제는 제 문단이 아니라 **앞 표 문단의 꼬리 줄**이다(표 1 청크 꼬리 = 「【표 2】」).
         // 절 레지스터 레코드는 그대로 둔다(정본 레지스터에도 【표 1】【표 2】 둘 다 있다).
-        // 앞이 글 문단이면(noop_v15 【표 1】) 표제는 제 청크다.
-        let hang_on_previous =
-            self.document.paragraphs.last().is_some_and(|previous| {
+        // 앞이 글 문단이면(noop_v15 【표 1】) 표제는 제 청크다. 두 표 사이에 빈 `<p num>` 이 있으면 그것이 앞 표의 꼬리다 —
+        // 거기에 표제를 앉히면 번호 하나가 없어져 뒤 번호가 밀린다.
+        let hang_on_previous = !self.table_tail
+            && self.document.paragraphs.last().is_some_and(|previous| {
                 previous.table_id.is_some() && previous.tail_text.is_empty()
             });
+        self.table_tail = tail.is_some();
         if hang_on_previous {
             let previous = self
                 .document
@@ -826,68 +929,74 @@ fn normalize_patent(
                 continue;
             };
             builder.emit_section(title);
-            for paragraph in section
+            let paragraphs: Vec<_> = section
                 .child_elements()
                 .filter(|child| child.name.eq_ignore_ascii_case("p"))
-            {
-                let first_new = builder.document.paragraphs.len();
-                for citation in paragraph
-                    .child_elements()
-                    .filter(|child| child.name.eq_ignore_ascii_case(element))
-                {
-                    let number = citation
-                        .attributes
-                        .get("num")
-                        .map_or("", |number| number.trim_start_matches('0'));
-                    let field = |name: &str| {
-                        citation
-                            .first_descendant(name)
-                            .map(|node| node.text().replace(['\r', '\n'], ""))
-                            .unwrap_or_default()
-                    };
-                    // 서지 꼴(`<document-id><country>KR</country><doc-number>…</doc-number><kind>A</kind>`)은
-                    // 통특기가 괄호 뒤 공백 둘로 싣는다: 「(특허문헌 1)  KR10-2099-0000001 A」.
-                    // 글 꼴은 글 앞 공백을 지운다(`<text> 홍길동…` → 「(비특허문헌 1) 홍길동…」).
-                    let text = if citation.first_descendant("document-id").is_some() {
-                        format!(
-                            " {}{} {}",
-                            field("country"),
-                            field("doc-number"),
-                            field("kind")
-                        )
-                    } else {
-                        field("text").trim_start().to_string()
-                    };
-                    builder.push_seeds(
-                        vec![InlineSeed::Text {
-                            text: format!("({label} {number}) {text}"),
-                            formats: Vec::new(),
-                        }],
-                        "justified",
-                        1000,
-                        280,
-                    );
+                .collect();
+            // 문헌 요소가 없는 문단(「(특허문헌 1)」 없이 쓴 문헌 · 표)은 여느 본문처럼 읽는다 — 빼면 말없이 사라진다.
+            let cited = |paragraph: &&XmlNode| paragraph.first_descendant(element).is_some();
+            for run in paragraphs.chunk_by(|before, after| cited(before) == cited(after)) {
+                if !cited(&run[0]) {
+                    builder.emit_paragraphs(run)?;
+                    continue;
                 }
-                builder.number_first(first_new, paragraph.attributes.get("num").cloned());
+                for paragraph in run {
+                    let first_new = builder.document.paragraphs.len();
+                    for citation in paragraph
+                        .child_elements()
+                        .filter(|child| child.name.eq_ignore_ascii_case(element))
+                    {
+                        let number = citation
+                            .attributes
+                            .get("num")
+                            .map_or("", |number| number.trim_start_matches('0'));
+                        let field = |name: &str| {
+                            citation
+                                .first_descendant(name)
+                                .map(|node| node.text().replace(['\r', '\n'], ""))
+                                .unwrap_or_default()
+                        };
+                        // 서지 꼴(`<document-id><country>KR</country><doc-number>…</doc-number><kind>A</kind>`)은
+                        // 통특기가 괄호 뒤 공백 둘로 싣는다: 「(특허문헌 1)  KR10-2099-0000001 A」.
+                        // 글 꼴은 글 앞 공백을 지운다(`<text> 홍길동…` → 「(비특허문헌 1) 홍길동…」).
+                        let text = if citation.first_descendant("document-id").is_some() {
+                            format!(
+                                " {}{} {}",
+                                field("country"),
+                                field("doc-number"),
+                                field("kind")
+                            )
+                        } else {
+                            field("text").trim_start().to_string()
+                        };
+                        builder.push_seeds(
+                            vec![InlineSeed::Text {
+                                text: format!("({label} {number}) {text}"),
+                                formats: Vec::new(),
+                            }],
+                            "justified",
+                            1000,
+                            280,
+                        );
+                    }
+                    builder.number_first(first_new, paragraph.attributes.get("num").cloned());
+                }
             }
         }
     }
     if let Some(summary) = description.first_child("summary-of-invention") {
         builder.emit_section("【발명의 내용】");
-        let mut emitted_subsection = false;
+        // 소제목 앞에 바로 쓴 문단(`<p>` 바로 아래 자식만 읽는다) — 빼면 다음 보정서가 그 번호를 지운다.
+        builder.emit_node_paragraphs(summary)?;
         for (tag, title) in [
             ("tech-problem", "【해결하려는 과제】"),
             ("tech-solution", "【과제의 해결 수단】"),
             ("advantageous-effects", "【발명의 효과】"),
         ] {
             if let Some(section) = summary.first_descendant(tag) {
-                emitted_subsection = true;
                 builder.emit_section(title);
                 builder.emit_node_paragraphs(section)?;
             }
-        }
-        if !emitted_subsection {
-            builder.emit_node_paragraphs(summary)?;
         }
     }
     for (tag, title) in [
@@ -977,6 +1086,11 @@ fn normalize_patent(
     Ok(builder.finish())
 }
 
+/// 글도 그림도 없는가.
+fn is_blank_node(node: &XmlNode) -> bool {
+    node.text().trim().is_empty() && !contains_any(node, &["img"])
+}
+
 fn inline_segments(node: &XmlNode) -> Vec<Vec<InlineSeed>> {
     let mut segments = vec![Vec::new()];
     collect_inline(node, &[], &mut segments);
@@ -1010,7 +1124,9 @@ fn collect_inline(
                         height_mm: attribute_u32(child, "he"),
                     });
             }
-            XmlContent::Element(child) if child.name.eq_ignore_ascii_case("tables") => {}
+            XmlContent::Element(child)
+                if child.name.eq_ignore_ascii_case("tables")
+                    && child.first_child("table").is_some() => {}
             XmlContent::Element(child) => {
                 let mut child_formats = formats.to_vec();
                 if let Some(format) = inline_format(&child.name) {

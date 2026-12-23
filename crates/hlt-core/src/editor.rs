@@ -21,10 +21,16 @@ fn next_revision_base() -> u64 {
     REVISION_BASE.fetch_add(1 << 32, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// 되돌리기 깊이(판 수). 판마다 문서 모델을 통째로 들고 있다(잰 값: 문단 623개 문서 판당 1.6MB · 1,523개 3.8MB) —
+/// 종일 고치면 수 GB 가 되던 것을 큰 명세서도 1GB 남짓에서 멈춘다.
+const UNDO_LIMIT: usize = 300;
+
 pub struct EditorSession {
     dir: tempfile::TempDir,
     versions: Vec<Version>,
     current: usize,
+    /// 되돌리기 깊이(`UNDO_LIMIT` · 테스트는 줄여 쓴다).
+    undo_limit: usize,
     /// 판이 바뀔 때마다(`reload`) 느는 번호.
     revision: u64,
     /// 연 판 · 마지막으로 저장한 판(그 판이 되돌리기 뒤 새 고침으로 버려지면 `None`). 지금 판과 다르면 「고친 것이 있다」.
@@ -48,6 +54,8 @@ pub struct EditorSession {
     from_final: bool,
     /// 연 제출파일에 서열목록 파일(st26sdosl.xml)이 들어 있었다 — 판독기는 【서열목록】을 되살리지 않으니 제출 전 점검이 알린다.
     package_sequence: bool,
+    /// 연 제출파일에서 HLT 로 옮기지 못한 것(한 번 보이면 비운다).
+    opened_notes: Vec<crate::ImportNote>,
     baseline: Option<Vec<EditorParagraph>>,
     /// 첫 판의 그림 서명(도면 교체를 보정 표시에 — 화면 판은 그림을 1×1 로 구워 정체를 모른다).
     baseline_figures: crate::FigureSignatures,
@@ -226,11 +234,13 @@ impl EditorSession {
                 value.eq_ignore_ascii_case("fin") || value.eq_ignore_ascii_case("hlz")
             });
         let mut opened_numbers = Vec::new();
+        let mut opened_notes = Vec::new();
         let mut package_sequence = false;
         if package {
             let work = dir.path().join("package");
             std::fs::create_dir(&work).map_err(|_| editor_error("workdir"))?;
-            opened_numbers = crate::hlt_from_package(source, &work, &first)?;
+            (opened_numbers, opened_notes) =
+                crate::hlt_from_package_with_notes(source, &work, &first)?;
             package_sequence = work.join(crate::sequence_listing::HLZ_NAME).exists();
         } else {
             std::fs::copy(source, &first).map_err(|_| editor_error("copy"))?;
@@ -272,6 +282,7 @@ impl EditorSession {
                 generated: false,
             }],
             current: 0,
+            undo_limit: UNDO_LIMIT,
             revision: next_revision_base(),
             saved: Some(0),
             dialect,
@@ -296,6 +307,7 @@ impl EditorSession {
             cp949_substitutions: Vec::new(),
             from_final: package,
             package_sequence,
+            opened_notes,
             baseline: None,
             baseline_figures: Default::default(),
             source: package.then(|| source.to_path_buf()),
@@ -356,6 +368,16 @@ impl EditorSession {
         }
     }
 
+    /// 모델이 다 될 때까지 기다린다 — 표 칸 글 · 글자 서식을 보는 점검 앞에 부른다. 고칠 수 있는 문서인데 모델을 못 만들었으면 오류
+    /// (그대로 점검하면 그 항목이 말없이 빠진다).
+    pub fn wait_ready(&mut self) -> Result<(), CoreError> {
+        self.settle();
+        if self.editable() && self.versions[self.current].model.is_none() {
+            return Err(editor_error("model_unavailable"));
+        }
+        Ok(())
+    }
+
     /// 모델이 아직 없는가(화면이 「준비 중」을 보인다).
     pub fn preparing(&self) -> bool {
         self.background.is_some()
@@ -405,6 +427,11 @@ impl EditorSession {
     /// 다시 굽기로 고칠 수 있는 문서인가(명세서 PCT 113 · 국내 140 · 실용신안 142 · 의견서 7 · 보정 명세서).
     pub fn editable(&self) -> bool {
         self.dialect.is_some()
+    }
+
+    /// 연 제출파일(.fin · .hlz)에서 HLT 로 옮기지 못한 것. 한 번만 준다.
+    pub fn take_opened_notes(&mut self) -> Vec<crate::ImportNote> {
+        std::mem::take(&mut self.opened_notes)
     }
 
     pub fn paragraphs(&self) -> Vec<EditorParagraph> {
@@ -603,10 +630,9 @@ impl EditorSession {
         &mut self,
         shapes: &[(String, String, i32)],
     ) -> Result<(), CoreError> {
-        if shapes
-            .iter()
-            .any(|(_, align, _)| !matches!(align.as_str(), "center" | "right" | "left" | "justified"))
-        {
+        if shapes.iter().any(|(_, align, _)| {
+            !matches!(align.as_str(), "center" | "right" | "left" | "justified")
+        }) {
             return Err(editor_error("align"));
         }
         self.edit_model(|model| {
@@ -629,22 +655,14 @@ impl EditorSession {
         })
     }
 
-    /// 문단 정렬 하나만 바꾼다(편집기 정렬 단추). 가운데는 들여쓰기 0 — 통특기 가운데 정렬은 들여쓰기 뒤 남는
-    /// 폭의 반을 밀어 정가운데에서 벗어난다. 왼쪽 · 오른쪽 · 양쪽은 들여쓰기를 그대로 둔다(통특기 오른쪽 맞춤도 그렇다).
+    /// 문단 정렬만 바꾼다(편집기 정렬 단추 · 여러 문단이면 고침 한 번). 가운데는 들여쓰기 0 — 통특기 가운데 정렬은
+    /// 들여쓰기 뒤 남는 폭의 반을 밀어 정가운데에서 벗어난다. 왼쪽 · 오른쪽 · 양쪽은 들여쓰기를 그대로 둔다(통특기 오른쪽 맞춤도 그렇다).
     /// ponytail: 가운데 → 양쪽으로 돌아와도 들여쓰기는 0 으로 남는다(원래 값을 기억하지 않는다).
-    pub fn set_alignment(&mut self, paragraph_id: &str, align: &str) -> Result<(), CoreError> {
+    pub fn set_alignment(&mut self, paragraph_ids: &[&str], align: &str) -> Result<(), CoreError> {
         if !matches!(align, "center" | "right" | "left" | "justified") {
             return Err(editor_error("align"));
         }
-        self.edit_model(|model| {
-            let paragraph = model
-                .paragraphs
-                .iter_mut()
-                .find(|paragraph| paragraph.id == paragraph_id)
-                .ok_or_else(|| editor_error("paragraph"))?;
-            if paragraph.table_id.is_some() {
-                return Err(editor_error("table_paragraph"));
-            }
+        self.change_paragraphs(paragraph_ids, |paragraph, _| {
             if align == "center" && paragraph.indent_raw != 0 {
                 paragraph.indent_raw = 0;
                 paragraph.source_line_bytes.clear();
@@ -659,14 +677,14 @@ impl EditorSession {
         if !(0..=4000).contains(&indent_raw) {
             return Err(editor_error("indent"));
         }
-        self.change_indent(paragraph_id, |p| &mut p.indent_raw, |_| indent_raw)
+        self.change_indent(&[paragraph_id], |p| &mut p.indent_raw, |_| indent_raw)
     }
 
     /// 편집기 「들여쓰기」 · 「들여쓰기 취소」 단추 = 워드 「들여쓰기 늘리기 · 줄이기」: 문단 **전체**의 왼쪽 여백을
     /// 한 단(`step` = ±800)씩 더하고 던다(0..=4000 · 800 의 배수로 맞춘다). 첫 줄 들여쓰기는 그대로(여백에서 다시 잰다).
-    pub fn shift_indent(&mut self, paragraph_id: &str, step: i32) -> Result<(), CoreError> {
+    pub fn shift_indent(&mut self, paragraph_ids: &[&str], step: i32) -> Result<(), CoreError> {
         self.change_indent(
-            paragraph_id,
+            paragraph_ids,
             |p| &mut p.lmargin_raw,
             |current| ((current + step + 400).div_euclid(800) * 800).clamp(0, 4000),
         )
@@ -674,22 +692,11 @@ impl EditorSession {
 
     fn change_indent(
         &mut self,
-        paragraph_id: &str,
+        paragraph_ids: &[&str],
         field: fn(&mut crate::HmlParagraph) -> &mut i32,
         to: impl Fn(i32) -> i32,
     ) -> Result<(), CoreError> {
-        self.edit_model(|model| {
-            let anchor = model.sections.iter().any(|section| {
-                section.paragraph_ids.first().map(String::as_str) == Some(paragraph_id)
-            });
-            let paragraph = model
-                .paragraphs
-                .iter_mut()
-                .find(|paragraph| paragraph.id == paragraph_id)
-                .ok_or_else(|| editor_error("paragraph"))?;
-            if paragraph.table_id.is_some() {
-                return Err(editor_error("table_paragraph"));
-            }
+        self.change_paragraphs(paragraph_ids, |paragraph, anchor| {
             let value = to(*field(paragraph));
             // 생성기가 고친 식별항목 표제(절 닻)를 들여쓰기 0 으로 굽는다(`generate_body.rs` is_anchor) — 켜면 저장 때 조용히 사라진다.
             // ponytail: 표제 들여쓰기가 필요해지면 「모양을 아는 표제」를 모델에 실어 생성기 규칙에서 빼라.
@@ -701,6 +708,49 @@ impl EditorSession {
                 paragraph.source_line_bytes.clear();
             }
             Ok(())
+        })
+    }
+
+    /// 고른 문단마다 `change`(둘째 값 = 절 표제인가)를 한 고침으로. 걸 수 없는 문단(표 · 거절한 표제)은 건너뛰고, 건 문단이
+    /// 하나도 없으면 첫 까닭을 돌려준다.
+    fn change_paragraphs(
+        &mut self,
+        paragraph_ids: &[&str],
+        change: impl Fn(&mut crate::HmlParagraph, bool) -> Result<(), CoreError>,
+    ) -> Result<(), CoreError> {
+        let wanted: std::collections::HashSet<&str> = paragraph_ids.iter().copied().collect();
+        self.edit_model(|model| {
+            let anchors: std::collections::HashSet<&str> = model
+                .sections
+                .iter()
+                .filter_map(|section| section.paragraph_ids.first().map(String::as_str))
+                .collect();
+            let (mut found, mut changed, mut refused) = (0, 0, None);
+            for paragraph in &mut model.paragraphs {
+                if !wanted.contains(paragraph.id.as_str()) {
+                    continue;
+                }
+                found += 1;
+                let anchor = anchors.contains(paragraph.id.as_str());
+                let result = if paragraph.table_id.is_some() {
+                    Err(editor_error("table_paragraph"))
+                } else {
+                    change(paragraph, anchor)
+                };
+                match result {
+                    Ok(()) => changed += 1,
+                    Err(error) => {
+                        refused.get_or_insert(error);
+                    }
+                }
+            }
+            if found != wanted.len() || found == 0 {
+                return Err(editor_error("paragraph"));
+            }
+            match refused {
+                Some(error) if changed == 0 => Err(error),
+                _ => Ok(()),
+            }
         })
     }
 
@@ -980,7 +1030,16 @@ impl EditorSession {
                 .find(|cell| cell.id == cell_id)
                 .ok_or_else(|| editor_error("cell"))?;
             let edited = splice(&cells(&cell.inlines), &text.chars().collect::<Vec<_>>());
+            let before = std::mem::take(&mut cell.image_ids);
             set_cell(cell, &edited);
+            // 표를 단 문단도 칸 그림을 센다 — 지운 그림이 거기 남으면 굽기가 닻 수가 다르다고 거절한다.
+            let removed: Vec<String> = before
+                .into_iter()
+                .filter(|id| !cell.image_ids.contains(id))
+                .collect();
+            for paragraph in &mut model.paragraphs {
+                paragraph.image_ids.retain(|id| !removed.contains(id));
+            }
             Ok(())
         })
     }
@@ -1733,9 +1792,16 @@ impl EditorSession {
                     });
                     index + 1 + usize::from(blank_after)
                 };
-                if model.paragraphs[index..end]
-                    .iter()
-                    .any(|paragraph| paragraph.table_id.is_some())
+                // 다음 표제가 표 꼬리에 붙었으면 그 표는 이 항의 것이다 — 항만 지우면 표가 앞 항에 붙는다.
+                let own_table = with_content
+                    && model
+                        .paragraphs
+                        .get(end)
+                        .is_some_and(|paragraph| paragraph.table_id.is_some());
+                if own_table
+                    || model.paragraphs[index..end]
+                        .iter()
+                        .any(|paragraph| paragraph.table_id.is_some())
                 {
                     return Err(editor_error("table_paragraph"));
                 }
@@ -1817,11 +1883,26 @@ impl EditorSession {
         let mut outcome = ReviewOutcome::default();
         let compact =
             |text: &str| -> String { text.chars().filter(|ch| !ch.is_whitespace()).collect() };
+        // 표 꼬리에 붙은 【청구항 N】은 앞 항의 표와 한 문단이다 — 앞 항을 고치면 표가 빠지고 뒤 항을 지우면 앞 항의 표까지 지워진다.
+        if !claims.is_empty() {
+            let paragraphs = self.paragraphs();
+            crate::kipo_rules::refuse_table_tail(
+                paragraphs.iter().map(|p| p.text.as_str()),
+                "청구항",
+            )?;
+        }
         self.edit_model(|model| {
             let heading_of = |number: &str| format!("【청구항 {number}】");
             let blocks = |model: &HmlDocument| {
                 let texts: Vec<&str> = model.paragraphs.iter().map(|p| p.text.as_str()).collect();
                 claim_blocks(&texts)
+            };
+            // 다음 표제가 표 꼬리에 붙은 자리(표 문단) — 그 표는 앞 항의 것이다.
+            let table_at = |model: &HmlDocument, at: usize| {
+                model
+                    .paragraphs
+                    .get(at)
+                    .is_some_and(|p| p.table_id.is_some())
             };
             for claim in claims {
                 let wanted = claim.number.parse::<u32>().unwrap_or(u32::MAX);
@@ -1838,6 +1919,13 @@ impl EditorSession {
                             .push((claim.number.clone(), "청구항 자리 없음".into()));
                         continue;
                     };
+                    // 앞 항이 표로 끝나고 다음 절 표제가 그 표 꼬리에 붙었으면 항과 표 사이에 끼어들게 된다.
+                    if table_at(model, at) {
+                        outcome
+                            .claims_failed
+                            .push((claim.number.clone(), "앞 항이 표로 끝납니다".into()));
+                        continue;
+                    }
                     let mut heading = model.paragraphs[previous].clone();
                     let text = heading_of(&claim.number);
                     heading.id = format!("{}:claim{}", heading.id, claim.number);
@@ -1860,9 +1948,10 @@ impl EditorSession {
                     continue;
                 };
                 let body = &model.paragraphs[heading + 1..end];
-                if body
-                    .iter()
-                    .any(|p| p.table_id.is_some() || !p.image_ids.is_empty())
+                if table_at(model, end)
+                    || body
+                        .iter()
+                        .any(|p| p.table_id.is_some() || !p.image_ids.is_empty())
                 {
                     outcome
                         .claims_failed
@@ -2098,9 +2187,10 @@ impl EditorSession {
         out
     }
 
-    /// 청구항 목록(번호, 본문 — 줄은 구분자 없이 이어 특허로 점검 목록과 같은 꼴로).
+    /// 청구항 목록(번호, 본문 — 줄은 구분자 없이 이어 특허로 점검 목록과 같은 꼴로). 보기만 하는 목록이라 표 꼬리에 붙은
+    /// 【청구항 N】도 나눠 센다.
     fn claims(&self) -> Vec<(u32, String)> {
-        let paragraphs = self.paragraphs();
+        let paragraphs = crate::kipo_rules::split_table_tails(&self.paragraphs());
         let texts: Vec<&str> = paragraphs.iter().map(|p| p.text.as_str()).collect();
         claim_blocks(&texts)
             .into_iter()
@@ -2131,8 +2221,11 @@ impl EditorSession {
         self.revision
     }
 
-    /// 제출 전 점검(빈 식별번호 · 도면 대응 · 안 쓰인 부호 · 청구항 인용).
+    /// 제출 전 점검(빈 식별번호 · 도면 대응 · 안 쓰인 부호 · 청구항 인용). 의견서는 제출파일에 못 싣는 표 · 그림만 본다.
     pub fn submission_checks(&self) -> Vec<crate::SubmitIssue> {
+        if crate::export_opinion::is_opinion(&self.document) {
+            return self.opinion_checks();
+        }
         let paragraphs = self.paragraphs();
         let mut issues = crate::submission_checks(&paragraphs, &self.claim_citation_issues());
         let images = self
@@ -2164,9 +2257,11 @@ impl EditorSession {
         };
         issues.extend(crate::format_checks(&paragraphs, &objects));
         if self.package_sequence
-            && !paragraphs.iter().any(|p| {
-                p.text.trim().trim_start_matches('\u{c}') == crate::sequence_listing::HEADING
-            })
+            && !crate::kipo_rules::split_table_tails(&paragraphs)
+                .iter()
+                .any(|p| {
+                    p.text.trim().trim_start_matches('\u{c}') == crate::sequence_listing::HEADING
+                })
         {
             issues.push(crate::SubmitIssue {
  code: None,
@@ -2176,6 +2271,23 @@ impl EditorSession {
             });
         }
         issues
+    }
+
+    fn opinion_checks(&self) -> Vec<crate::SubmitIssue> {
+        crate::export_opinion::unsupported_objects(&self.document)
+            .into_iter()
+            .map(|(reason, at)| {
+                let what = if reason == "opinion_table" { "표" } else { "그림" };
+                crate::SubmitIssue {
+                    code: None,
+                    kind: crate::SubmitKind::OpinionObject,
+                    paragraph_id: Some(self.document.paragraphs[at].id.clone()),
+                    detail: format!(
+                        "의견서의 {what} — 제출파일에 실을 수 없으니 빼거나 통특기에서 제출파일을 만드세요"
+                    ),
+                }
+            })
+            .collect()
     }
 
     /// 공백 두 칸 → 한 칸(제출 전 점검 「한 칸으로 모두 고치기」 · 되돌리기 한 번). 표 칸 글은 건드리지 않는다. 고친 문단 수.
@@ -2728,14 +2840,11 @@ impl EditorSession {
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        let staged = (0..)
-            .map(|n| parent.join(format!(".seoan-save-{}-{n}.HLT", std::process::id())))
-            .find(|path| !path.exists())
-            .expect("unbounded");
+        let staged = staged_path(parent);
         let before = self.saved;
         let written = self.save_as(&staged).and_then(|()| {
             let expected = file_digest(&staged)?;
-            std::fs::rename(&staged, target).map_err(|_| editor_error("save_replace"))?;
+            crate::replace_file(&staged, target).map_err(|_| editor_error("save_replace"))?;
             self.check_saved(target, &expected)
         });
         if written.is_err() {
@@ -2897,6 +3006,7 @@ impl EditorSession {
         // 그림 본문은 고칠 때(수식 넣기)만 복사한다 — 글·서식 고침은 빈 목록에 덧붙인 것이 없으면 그대로 나눠 쓴다.
         let mut payloads_for_edit: Vec<GeneratedImagePayload> = Vec::new();
         self.cp949_substitutions.clear();
+        let headings = registered_headings(&document);
         edit(&mut document, &mut payloads_for_edit)?;
         // 모든 모델 고침이 지나는 관문 — 붙여넣은 글의 CP949 밖 글자를 여기서 바꾼다(대응 없는 글자는 고침 거부).
         let substitutions = crate::make_cp949_safe(&mut document)?;
@@ -2904,6 +3014,7 @@ impl EditorSession {
             std::sync::Arc::make_mut(&mut payloads).extend(payloads_for_edit);
         }
         renumber(&mut document);
+        rename_sections(&mut document, &headings);
         let used: std::collections::BTreeSet<&str> = document
             .images
             .iter()
@@ -2932,6 +3043,7 @@ impl EditorSession {
             generated: true,
         });
         self.current = self.versions.len() - 1;
+        self.trim_undo();
         self.reload()?;
         if let Some(model) = self.versions[self.current].model.as_mut() {
             align_cell_ids(&mut model.document, &self.document);
@@ -2946,6 +3058,41 @@ impl EditorSession {
             self.saved = None;
         }
         self.versions.truncate(self.current + 1);
+    }
+
+    /// 되돌리기 깊이를 넘으면 가장 오래된 다시 구운 판부터 버린다. 연 판(0) · 지금 판 · 저장한 판은 남긴다
+    /// (버린 자리 앞으로 되돌리면 저장한 판이나 연 판으로 간다).
+    /// ⛔ 모델만 버렸다가 배치본을 다시 해석하지 않는다 — 배치본의 그림은 1×1 이라 그림을 잃은 채 저장된다.
+    fn trim_undo(&mut self) {
+        while self.versions.len() > self.undo_limit + 1 {
+            let Some(at) = (1..self.versions.len()).find(|&at| {
+                let version = &self.versions[at];
+                // 남는 판의 모델이 이 파일에서 해석된 것이면(검증 저장이 대조한다) 두고 다음 것을 본다.
+                let is_origin = || {
+                    self.versions.iter().enumerate().any(|(other, each)| {
+                        other != at
+                            && each
+                                .model
+                                .as_ref()
+                                .is_some_and(|model| model.origin == version.path)
+                    })
+                };
+                at != self.current && self.saved != Some(at) && version.generated && !is_origin()
+            }) else {
+                return;
+            };
+            let dropped = self.versions.remove(at);
+            for path in std::iter::once(dropped.path).chain(dropped.real) {
+                std::fs::remove_file(path).ok();
+            }
+            // 뒤 판들이 한 칸씩 당겨진다 — 어긋나면 고친 문서가 「저장됨」으로 보인다.
+            if self.current > at {
+                self.current -= 1;
+            }
+            self.saved = self
+                .saved
+                .map(|saved| if saved > at { saved - 1 } else { saved });
+        }
     }
 
     /// 연(또는 마지막으로 저장한) 뒤 고친 것이 있는가(닫을 때 저장을 묻는다). 되돌려 그 판으로 오면 없다.
@@ -2988,6 +3135,7 @@ impl EditorSession {
             generated: false,
         });
         self.current = self.versions.len() - 1;
+        self.trim_undo();
         self.reload()
     }
 
@@ -3002,6 +3150,18 @@ impl EditorSession {
         self.refresh_spans();
         Ok(())
     }
+}
+
+/// `save_over` 가 `parent` 에 먼저 써 두는 임시 파일 이름. 부를 때마다 다른 이름이다 — 큰 문서는 굽는 데 오래 걸려 파일이 늦게
+/// 생기므로, 「아직 없는 이름」만 보면 같은 폴더에 함께 저장하는 두 탭이 한 이름을 골라 서로의 문서를 바꿔 끼울 수 있다.
+fn staged_path(parent: &Path) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    std::iter::repeat_with(|| {
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        parent.join(format!(".seoan-save-{}-{n}.HLT", std::process::id()))
+    })
+    .find(|path| !path.exists())
+    .expect("unbounded")
 }
 
 /// 다시 굽는 법: 본문 규칙(방언) + 틀(내장 프로필 또는 원본 파일에서 뽑은 프로필).
@@ -3208,7 +3368,7 @@ fn renumber(model: &mut HmlDocument) {
         }
     }
     old.sort_by_key(|image| image.occurrence);
-    // 자리 = (닻 문단 차례, 표 칸 그림이면 (표 안 칸 차례, 칸 안 그림 차례)) — 문단 자기 그림이 표 칸 그림보다 앞.
+    // 자리 = (닻 문단 차례, 표 칸 그림이면 (표 안 칸 차례, 칸 안 그림 차례), 문단 안 그림 차례) — 문단 자기 그림이 표 칸 그림보다 앞.
     let place = |image: &crate::HmlImage| {
         let cell = image.cell_id.as_deref().and_then(|cell_id| {
             let cell = model.cells.iter().find(|cell| cell.id == cell_id)?;
@@ -3220,10 +3380,15 @@ fn renumber(model: &mut HmlDocument) {
             let within = cell.image_ids.iter().position(|id| *id == image.id)?;
             Some((rank, within))
         });
-        (
-            paragraph_at(image.paragraph_id.as_deref()).unwrap_or(usize::MAX),
-            cell,
-        )
+        let paragraph = paragraph_at(image.paragraph_id.as_deref());
+        let within = match (cell, paragraph) {
+            (None, Some(at)) => model.paragraphs[at]
+                .image_ids
+                .iter()
+                .position(|id| *id == image.id),
+            _ => None,
+        };
+        (paragraph.unwrap_or(usize::MAX), cell, within)
     };
     for image in fresh {
         let at = place(&image);
@@ -3248,6 +3413,61 @@ fn renumber(model: &mut HmlDocument) {
     }
     model.summary.image_count = model.images.len() as u64;
     model.summary.content_paragraph_count = model.paragraphs.len() as u64;
+}
+
+/// 구조 창에 적힌 이름(절 기록)이 표제 글과 같은 절 → 그 표제 문단(그 절의 첫 표제)의 id.
+fn registered_headings(model: &HmlDocument) -> std::collections::BTreeMap<String, String> {
+    let mut first = std::collections::BTreeMap::new();
+    for paragraph in &model.paragraphs {
+        if let (Some(section), Some(_)) = (&paragraph.section_id, &paragraph.marker) {
+            first.entry(section.as_str()).or_insert(paragraph);
+        }
+    }
+    model
+        .sections
+        .iter()
+        .filter_map(|section| {
+            let heading = first.get(section.id.as_str())?;
+            (heading.text.trim() == section.title).then(|| (section.id.clone(), heading.id.clone()))
+        })
+        .collect()
+}
+
+/// 표제 글을 고쳤으면(번호 다시 매기기 등) 통특기 왼쪽 구조 창의 이름도 새 글로 — 안 그러면 구조 창만 옛 번호로 남는다.
+/// 연 파일에서 이름과 글이 이미 달랐던 절(`registered` 에 없다)은 건드리지 않는다. 표제 앞에 끼운 문단(【표 1】 넣기)이나 표제를
+/// 나눈 앞 조각은 이름을 바꾸지 않는다 — 옛 표제가 그 절에 그대로 있는데 구조 창에서만 사라진다.
+fn rename_sections(
+    model: &mut HmlDocument,
+    registered: &std::collections::BTreeMap<String, String>,
+) {
+    /// 절 기록의 이름 칸(바이트).
+    const NAME_BYTES: usize = 51;
+    for section in &mut model.sections {
+        let Some(heading) = registered.get(&section.id) else {
+            continue;
+        };
+        let mut own = model
+            .paragraphs
+            .iter()
+            .filter(|paragraph| paragraph.section_id.as_ref() == Some(&section.id));
+        if own.clone().any(|other| other.text.trim() == section.title) {
+            continue;
+        }
+        let Some(text) = own
+            .find(|paragraph| paragraph.id == *heading)
+            .map(|paragraph| paragraph.text.trim())
+            .filter(|text| {
+                text.starts_with('【')
+                    && text.ends_with('】')
+                    && encoding_rs::EUC_KR.encode(text).0.len() <= NAME_BYTES
+            })
+        else {
+            continue;
+        };
+        section.title = text.to_string();
+        section.kind = crate::hml::section_kind(text).to_string();
+        section.level = crate::hml::section_level(text, &[]);
+    }
 }
 
 /// 고친 뒤 모델 칸 id 를 다시 읽은 판(쪽 계획 · 화면)의 칸 id(`cell:표:행:차례`)로 맞춘다.
@@ -3384,8 +3604,6 @@ fn cells(inlines: &[HmlInline]) -> Vec<Cell> {
     out
 }
 
-/// 글자열 바꾸기 — 앞뒤 같은 칸은 그대로(서식·그림 유지) · 가운데만 새 글자로. 새 글자는 바로 앞 칸 서식.
-/// 그림은 글자에서 `_` 로 보인다 — 새 글에 `_` 가 남은 만큼 앞뒤 그림이 산다.
 /// 칸 글자 · 그림 차례로 칸의 `inlines` · `text`(그림 뺌) · `image_ids` 를 다시 만든다.
 fn set_cell(cell: &mut crate::HmlCell, edited: &[Cell]) {
     cell.inlines = inlines(edited);
@@ -3484,6 +3702,13 @@ fn split_cells(model: &mut HmlDocument, index: usize, edited: Vec<Cell>, page_br
             })
             .collect();
         paragraph.source_line_bytes.clear();
+        // 새 문단으로 간 그림의 닻도 옮긴다 — 앞 문단을 가리킨 채면 다음에 넣는 그림이 그 앞에 끼어, 화면과 저장 파일의 그림
+        // 차례가 갈리고 「그림 바꾸기」가 다른 그림을 덮는다.
+        for image in &mut model.images {
+            if image.cell_id.is_none() && paragraph.image_ids.contains(&image.id) {
+                image.paragraph_id = Some(paragraph.id.clone());
+            }
+        }
         replacements.push(paragraph);
     }
     model.paragraphs.splice(index..=index, replacements);
@@ -3499,21 +3724,20 @@ fn format_tag(format: CharacterFormat) -> &'static str {
     }
 }
 
+/// 글자열 바꾸기 — 앞뒤 같은 칸은 그대로(서식·그림 유지) · 가운데만 새 글자로. 새 글자는 바로 앞 칸 서식.
+/// 그림은 글자에서 `_` 로 보인다 — 새 글에 `_` 가 남은 만큼 앞뒤 그림이 산다.
+/// 바뀐 가운데에 그림이 있으면 새 글의 `_` 에 옛 그림을 차례대로 잇는다(`kept_marks`).
 fn splice(old: &[Cell], new: &[char]) -> Vec<Cell> {
-    let visible = |cell: &Cell| match cell {
-        Cell::Char(ch, ..) => *ch,
-        Cell::Image(_) => '_',
-    };
     let prefix = old
         .iter()
         .zip(new)
-        .take_while(|(cell, ch)| visible(cell) == **ch)
+        .take_while(|(cell, ch)| shown(cell) == **ch)
         .count();
     let suffix = old[prefix..]
         .iter()
         .rev()
         .zip(new[prefix..].iter().rev())
-        .take_while(|(cell, ch)| visible(cell) == **ch)
+        .take_while(|(cell, ch)| shown(cell) == **ch)
         .count();
     let mut out: Vec<Cell> = old[..prefix].to_vec();
     let (formats, size) = old[..prefix]
@@ -3525,11 +3749,84 @@ fn splice(old: &[Cell], new: &[char]) -> Vec<Cell> {
             Cell::Image(_) => None,
         })
         .unwrap_or_default();
-    for ch in &new[prefix..new.len() - suffix] {
-        out.push(Cell::Char(*ch, formats.clone(), size));
+    let kept = kept_marks(old, new, prefix, suffix);
+    for (at, ch) in new.iter().enumerate().take(new.len() - suffix).skip(prefix) {
+        out.push(match kept.get(&at) {
+            Some(&mark) => old[mark].clone(),
+            None => Cell::Char(*ch, formats.clone(), size),
+        });
     }
     out.extend_from_slice(&old[old.len() - suffix..]);
     out
+}
+
+/// 화면 · 요청에서 보이는 글자(그림 = `_`).
+fn shown(cell: &Cell) -> char {
+    match cell {
+        Cell::Char(ch, ..) => *ch,
+        Cell::Image(_) => '_',
+    }
+}
+
+/// 앞 `prefix` · 뒤 `suffix` 를 뺀 바뀐 가운데에서, 새 글의 `_` 자리 → 이어 쓸 옛 `_` 칸 자리. 한 문단의 두 곳을 함께 고치면 그 사이
+/// 그림이 바뀐 가운데에 든다 — 글자로만 옮기면 그림이 말없이 `_` 글자가 된다. 수가 다르면(그림 하나를 지웠다 · `_` 를 새로 쳤다)
+/// 앞뒤 글이 가장 많이 같은 것끼리 차례를 지켜 짝짓는다.
+fn kept_marks(
+    old: &[Cell],
+    new: &[char],
+    prefix: usize,
+    suffix: usize,
+) -> std::collections::BTreeMap<usize, usize> {
+    let (old_end, new_end) = (old.len() - suffix, new.len() - suffix);
+    if !old[prefix..old_end]
+        .iter()
+        .any(|cell| matches!(cell, Cell::Image(_)))
+    {
+        return Default::default();
+    }
+    let ours: Vec<usize> = (prefix..old_end)
+        .filter(|&at| shown(&old[at]) == '_')
+        .collect();
+    let theirs: Vec<usize> = (prefix..new_end).filter(|&at| new[at] == '_').collect();
+    if ours.len() == theirs.len() {
+        return theirs.into_iter().zip(ours).collect();
+    }
+    // 짝 수가 먼저, 그다음 이어진 앞뒤 글자 수.
+    let score = |a: usize, b: usize| {
+        let before = old[..a]
+            .iter()
+            .rev()
+            .zip(new[..b].iter().rev())
+            .take_while(|(cell, ch)| shown(cell) == **ch)
+            .count();
+        let after = old[a + 1..]
+            .iter()
+            .zip(&new[b + 1..])
+            .take_while(|(cell, ch)| shown(cell) == **ch)
+            .count();
+        1_000 + before.min(400) + after.min(400)
+    };
+    let mut best = vec![vec![0; theirs.len() + 1]; ours.len() + 1];
+    for i in (0..ours.len()).rev() {
+        for j in (0..theirs.len()).rev() {
+            best[i][j] = best[i + 1][j]
+                .max(best[i][j + 1])
+                .max(score(ours[i], theirs[j]) + best[i + 1][j + 1]);
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    let mut kept = std::collections::BTreeMap::new();
+    while i < ours.len() && j < theirs.len() {
+        if best[i][j] == score(ours[i], theirs[j]) + best[i + 1][j + 1] {
+            kept.insert(theirs[j], ours[i]);
+            (i, j) = (i + 1, j + 1);
+        } else if best[i][j] == best[i + 1][j] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    kept
 }
 
 fn inlines(cells: &[Cell]) -> Vec<HmlInline> {
@@ -3813,6 +4110,133 @@ mod tests {
             2,
             "임시 파일이 남지 않는다"
         );
+    }
+
+    /// 새 의견서를 열고 되돌리기 깊이를 줄인 세션 · 본문 문단 글 읽기/바꾸기.
+    fn short_undo(temp: &tempfile::TempDir, limit: usize) -> EditorSession {
+        let path = temp.path().join("의견서.HLT");
+        crate::save_new_opinion_as_new(&path, crate::WriteOptions::default()).unwrap();
+        let mut session = EditorSession::open(&path).unwrap();
+        session.undo_limit = limit;
+        session
+    }
+    fn body(session: &EditorSession) -> String {
+        session.paragraphs()[1].text.clone()
+    }
+    fn edit(session: &mut EditorSession, text: &str) {
+        let id = session.paragraphs()[1].id.clone();
+        session.replace_text(&id, text).unwrap();
+    }
+
+    /// 같은 폴더에 함께 저장하는 두 문서가 임시 파일을 나눠 쓰지 않는다(파일이 생기기 전에 골라도 이름이 다르다).
+    #[test]
+    fn two_saves_in_one_folder_never_share_a_staged_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let (one, other) = (staged_path(temp.path()), staged_path(temp.path()));
+        assert_ne!(one, other);
+        assert_eq!(one.parent(), Some(temp.path()));
+    }
+
+    /// 되돌리기 깊이: 가장 오래된 판부터 버리고 최근 판들은 차례대로 되돌리고 다시 한다. 그 앞은 연 상태로 간다.
+    #[test]
+    fn undo_and_redo_walk_across_the_depth_limit() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut session = short_undo(&temp, 3);
+        let opened = body(&session);
+        for n in 1..=8 {
+            edit(&mut session, &format!("고침 {n}"));
+            assert!(session.versions.len() <= 4);
+        }
+        for text in ["고침 7", "고침 6", opened.as_str()] {
+            assert!(session.undo().unwrap());
+            assert_eq!(body(&session), text);
+        }
+        assert!(!session.undo().unwrap());
+        for text in ["고침 6", "고침 7", "고침 8"] {
+            assert!(session.redo().unwrap());
+            assert_eq!(body(&session), text);
+        }
+        assert!(!session.redo().unwrap());
+        // 되돌린 뒤 고쳐도(뒤 판을 버린다) 깊이와 차례가 맞는다.
+        session.undo().unwrap();
+        for n in 9..=12 {
+            edit(&mut session, &format!("고침 {n}"));
+        }
+        assert_eq!(session.versions.len(), 4);
+        session.undo().unwrap();
+        assert_eq!(body(&session), "고침 11");
+        // 버린 판의 파일이 작업 폴더에 쌓이지 않는다(연 판 · 지금 판).
+        assert_eq!(std::fs::read_dir(session.dir.path()).unwrap().count(), 2);
+    }
+
+    /// 깊이를 넘겨 고쳐도 「저장한 판」은 남고, 되돌려 그 판에 오면 고친 것이 없다 — 다른 판을 저장한 판으로 착각하지 않는다.
+    #[test]
+    fn the_saved_version_survives_the_depth_limit() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut session = short_undo(&temp, 3);
+        let target = temp.path().join("저장.HLT");
+        for n in 1..=5 {
+            edit(&mut session, &format!("고침 {n}"));
+        }
+        session.save_over(&target).unwrap();
+        assert!(!session.is_dirty());
+        for n in 6..=12 {
+            edit(&mut session, &format!("고침 {n}"));
+            assert!(session.is_dirty(), "고침 {n}");
+            assert!(session.versions.len() <= 4);
+        }
+        session.undo().unwrap();
+        assert_eq!(body(&session), "고침 11");
+        assert!(session.is_dirty());
+        session.undo().unwrap();
+        assert_eq!(body(&session), "고침 5");
+        assert!(!session.is_dirty());
+        session.undo().unwrap();
+        assert!(session.is_dirty(), "연 판은 저장한 판이 아니다");
+        session.redo().unwrap();
+        assert!(!session.is_dirty());
+        // 저장한 판이 되돌리기 뒤 새 고침으로 버려지면 어느 판도 「저장됨」이 아니다.
+        session.undo().unwrap();
+        edit(&mut session, "다른 길");
+        assert!(session.is_dirty());
+        session.undo().unwrap();
+        assert!(session.is_dirty());
+    }
+
+    /// 깊이를 넘겨 고치고 되돌려 저장해도 그림은 원본 바이트 그대로다(배치본의 1×1 그림이 섞이지 않는다).
+    #[test]
+    fn pictures_survive_undo_past_the_depth_limit() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut session = short_undo(&temp, 3);
+        let mut png = Vec::new();
+        image::RgbImage::from_fn(40, 20, |x, y| {
+            image::Rgb([(x * 6) as u8, (y * 12) as u8, 90])
+        })
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+        let after = session.paragraphs()[1].id.clone();
+        session.insert_picture(&after, &png).unwrap();
+        let pictures = |session: &mut EditorSession, name: &str| {
+            let path = temp.path().join(name);
+            session.save_over(&path).unwrap();
+            let (_, payloads) = hml_document_from_hlt(&path).unwrap();
+            payloads
+                .into_iter()
+                .map(|payload| payload.bytes)
+                .collect::<Vec<_>>()
+        };
+        let pixels = |bytes: &[u8]| image::load_from_memory(bytes).unwrap().to_rgb8();
+        let before = pictures(&mut session, "넣자마자.HLT");
+        assert_eq!(before.len(), 1);
+        assert_eq!(pixels(&before[0]), pixels(&png));
+        session.mark_unsaved();
+        for n in 1..=8 {
+            edit(&mut session, &format!("고침 {n}"));
+        }
+        session.undo().unwrap();
+        session.undo().unwrap();
+        assert_eq!(body(&session), "고침 6");
+        assert_eq!(pictures(&mut session, "되돌린 뒤.HLT"), before);
     }
 
     /// 크기 바꾸기: 표 칸 안 그림은 칸 폭에서 멈추고, 본문 그림은 쪽 본문 폭(174mm)까지 큰다.

@@ -16,3 +16,30 @@ export function osKeys(text: string, windows = isWindows()): string {
       .join(''),
   );
 }
+
+/** 커서가 한 번에 움직이는(또는 지우는) 단위. */
+export type MoveUnit = 'char' | 'word' | 'line' | 'document';
+
+const MOVES = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown', 'Backspace', 'Delete'];
+
+/** 누른 키 → 커서 움직임 · 지우기(움직임 키가 아니거나 그 조합에 뜻이 없으면 `null`).
+ *  맥: ⌥ = 낱말 · ⌘ 좌우 = 줄 · ⌘ 위아래 = 문서. 윈도: Ctrl 좌우 = 낱말 · Ctrl+Home/End = 문서. */
+export function caretMove(
+  event: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey'>,
+  windows = isWindows(),
+): { name: string; unit: MoveUnit } | null {
+  const { key } = event;
+  if (!MOVES.includes(key)) return null;
+  const across = ['ArrowLeft', 'ArrowRight', 'Backspace', 'Delete'].includes(key);
+  const plain = !event.metaKey && !event.ctrlKey;
+  if (windows) {
+    if (plain) return { name: key, unit: 'char' };
+    if (event.metaKey) return null;
+    if (across) return { name: key, unit: 'word' };
+    return key === 'Home' || key === 'End' ? { name: key, unit: 'document' } : null;
+  }
+  if (plain) return { name: key, unit: event.altKey && across ? 'word' : 'char' };
+  if (event.ctrlKey) return null;
+  if (key === 'ArrowUp' || key === 'ArrowDown') return { name: key, unit: 'document' };
+  return across && key !== 'Delete' ? { name: key, unit: 'line' } : null;
+}
