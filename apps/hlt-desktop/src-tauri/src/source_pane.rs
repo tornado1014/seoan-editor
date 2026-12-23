@@ -15,7 +15,6 @@ use hlt_core::{
 };
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State, Window};
-use tauri_plugin_dialog::DialogExt;
 
 use crate::editor::{EditorState, Slot, same_file};
 use crate::source_memory;
@@ -381,9 +380,7 @@ pub async fn editor_source_pick(
     app: AppHandle,
     state: State<'_, EditorState>,
 ) -> Result<Option<SourceDto>, CoreError> {
-    let Some(path) = app
-        .dialog()
-        .file()
+    let Some(path) = crate::editor::file_dialog(&app, &window)
         .set_title("나란히 볼 원문")
         .add_filter("원문", &["docx", "pdf", "xlf", "xliff", "txlf", "mxliff"])
         .blocking_pick_file()

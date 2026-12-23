@@ -542,15 +542,26 @@ fn still_open(session: &EditorSession, asked: Option<u64>) -> Result<(), CoreErr
     }
 }
 
+/// 파일 고르기 · 저장 창. 이 창에 매어 띄운다 — 매지 않으면 윈도에서 편집 창 뒤로 숨고, 떠 있는 동안에도 문서를 고칠 수 있다.
+pub(crate) fn file_dialog(
+    app: &AppHandle,
+    window: &Window,
+) -> tauri_plugin_dialog::FileDialogBuilder<tauri::Wry> {
+    let dialog = app.dialog().file();
+    #[cfg(any(windows, target_os = "macos"))]
+    let dialog = dialog.set_parent(window);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let _ = window;
+    dialog
+}
+
 #[tauri::command]
 pub async fn editor_open(
     window: Window,
     app: AppHandle,
     state: State<'_, EditorState>,
 ) -> Result<Option<EditorViewDto>, CoreError> {
-    let Some(picked) = app
-        .dialog()
-        .file()
+    let Some(picked) = file_dialog(&app, &window)
         .add_filter("명세서 · 제출파일", &["HLT", "hlt", "fin", "hlz"])
         .blocking_pick_file()
     else {
@@ -593,9 +604,7 @@ pub async fn editor_open_read_only(
     app: AppHandle,
     state: State<'_, EditorState>,
 ) -> Result<Option<EditorViewDto>, CoreError> {
-    let Some(path) = app
-        .dialog()
-        .file()
+    let Some(path) = file_dialog(&app, &window)
         .add_filter("명세서 · 제출파일", &["HLT", "hlt", "fin", "hlz"])
         .blocking_pick_file()
         .and_then(|picked| picked.into_path().ok())
@@ -684,9 +693,7 @@ pub async fn editor_import(
     app: AppHandle,
     state: State<'_, EditorState>,
 ) -> Result<ImportDto, CoreError> {
-    let Some(input) = app
-        .dialog()
-        .file()
+    let Some(input) = file_dialog(&app, &window)
         .add_filter(
             "워드 · 한글 · KIPO XML · HML",
             &["docx", "hwp", "hwpx", "xml", "hml"],
@@ -720,9 +727,7 @@ async fn import_picked(
     let Some(dialect) = ask_dialect(app, window, "불러와 HLT 만들기") else {
         return Ok(ImportDto::cancelled());
     };
-    let mut dialog = app
-        .dialog()
-        .file()
+    let mut dialog = file_dialog(&app, &window)
         .set_file_name(format!("{}.HLT", stem(&input.to_string_lossy())))
         .add_filter("HLT", &["HLT"]);
     if let Some(folder) = input.parent() {
@@ -934,9 +939,7 @@ pub async fn editor_batch_generate(
     app: AppHandle,
     state: State<'_, EditorState>,
 ) -> Result<Option<Vec<hlt_core::BatchRow>>, CoreError> {
-    let Some(folder) = app
-        .dialog()
-        .file()
+    let Some(folder) = file_dialog(&app, &window)
         .set_title("HLT 로 만들 워드 · XML · HML 이 든 폴더")
         .blocking_pick_folder()
         .and_then(|picked| picked.into_path().ok())
@@ -963,9 +966,7 @@ pub async fn editor_batch_check(
     app: AppHandle,
     state: State<'_, EditorState>,
 ) -> Result<Option<Vec<hlt_core::BatchCheckRow>>, CoreError> {
-    let Some(folder) = app
-        .dialog()
-        .file()
+    let Some(folder) = file_dialog(&app, &window)
         .set_title("점검할 HLT · 최종본(.fin)이 든 폴더")
         .blocking_pick_folder()
         .and_then(|picked| picked.into_path().ok())
@@ -989,11 +990,12 @@ pub fn editor_batch_stop(state: State<'_, EditorState>) {
 /// 표를 CSV 로 저장(엑셀이 한글을 읽게 BOM 을 붙인다). 저장한 경로(취소 = `null`).
 #[tauri::command]
 pub async fn editor_save_csv(
+    window: Window,
     app: AppHandle,
     name: String,
     text: String,
 ) -> Result<Option<String>, CoreError> {
-    let Some(path) = pick_save(&app, &name, "csv") else {
+    let Some(path) = pick_save(&app, &window, &name, "csv") else {
         return Ok(None);
     };
     write_replacing(&path, format!("\u{feff}{text}").as_bytes())
@@ -1107,7 +1109,7 @@ pub async fn editor_new_opinion(
     state: State<'_, EditorState>,
     body: Option<String>,
 ) -> Result<Option<EditorViewDto>, CoreError> {
-    let Some(output) = pick_save(&app, "의견서.HLT", "HLT") else {
+    let Some(output) = pick_save(&app, &window, "의견서.HLT", "HLT") else {
         return Ok(None);
     };
     refuse_if_open_elsewhere(&state, &window, &output)?;
@@ -1134,7 +1136,7 @@ pub async fn editor_new_specification(
     kind: hlt_core::SpecKind,
     options: hlt_core::SpecOptions,
 ) -> Result<Option<EditorViewDto>, CoreError> {
-    let Some(output) = pick_save(&app, "명세서.HLT", "HLT") else {
+    let Some(output) = pick_save(&app, &window, "명세서.HLT", "HLT") else {
         return Ok(None);
     };
     refuse_if_open_elsewhere(&state, &window, &output)?;
@@ -1255,7 +1257,15 @@ fn save_current(
             .is_some_and(|value| value.eq_ignore_ascii_case("hlt"))
     });
     let name = stem(&window.title().unwrap_or_default());
-    let ask_name = || pick_save_beside(app, opened.as_deref(), &format!("{name}.HLT"), "HLT");
+    let ask_name = || {
+        pick_save_beside(
+            app,
+            window,
+            opened.as_deref(),
+            &format!("{name}.HLT"),
+            "HLT",
+        )
+    };
     let path = match source {
         // 연 뒤 다른 곳(통특기 · 다른 앱 · 동기화)에서 바뀐 파일이면 덮기 전에 묻는다 — 말없이 덮으면 그쪽 고침이 사라진다.
         Some(path) if changed_since(stamp, &path) => {
@@ -1738,9 +1748,7 @@ pub async fn editor_insert_sequence_listing(
         .lock()
         .ok()
         .and_then(|slot| slot.source.clone());
-    let mut dialog = app
-        .dialog()
-        .file()
+    let mut dialog = file_dialog(&app, &window)
         .set_title("서열목록 파일 고르기(ST.26 XML)")
         .add_filter("서열목록 ST.26(XML)", &["xml", "XML"]);
     if let Some(folder) = source.as_deref().and_then(|path| path.parent()) {
@@ -1820,9 +1828,7 @@ pub async fn editor_read_review(
         .lock()
         .ok()
         .and_then(|slot| slot.source.clone());
-    let mut dialog = app
-        .dialog()
-        .file()
+    let mut dialog = file_dialog(&app, &window)
         .set_title("OA 검토보고서 고르기")
         .add_filter("Word(docx)", &["docx"]);
     if let Some(folder) = source.as_deref().and_then(|path| path.parent()) {
@@ -1894,9 +1900,7 @@ pub async fn editor_compare_pick(
     app: AppHandle,
     state: State<'_, EditorState>,
 ) -> Result<Option<String>, CoreError> {
-    let Some(path) = app
-        .dialog()
-        .file()
+    let Some(path) = file_dialog(&app, &window)
         .add_filter("HLT · 최종본 · 워드", &["HLT", "hlt", "fin", "hlz", "docx"])
         .blocking_pick_file()
         .and_then(|picked| picked.into_path().ok())
@@ -2046,10 +2050,8 @@ fn pick_picture(
         .lock()
         .ok()
         .and_then(|slot| slot.source.clone());
-    let mut dialog = app
-        .dialog()
-        .file()
-        .add_filter("그림(JPG · TIFF)", &["jpg", "jpeg", "tif", "tiff"]);
+    let mut dialog =
+        file_dialog(app, window).add_filter("그림(JPG · TIFF)", &["jpg", "jpeg", "tif", "tiff"]);
     if let Some(folder) = source.as_deref().and_then(|path| path.parent()) {
         dialog = dialog.set_directory(folder);
     }
@@ -2283,20 +2285,19 @@ pub fn append_log(app: &AppHandle, line: &str) -> Result<(), CoreError> {
         .map_err(|_| CoreError::new(ErrorCode::IoError, "editor_log", false))
 }
 
-fn pick_save(app: &AppHandle, name: &str, extension: &str) -> Option<PathBuf> {
-    pick_save_beside(app, None, name, extension)
+fn pick_save(app: &AppHandle, window: &Window, name: &str, extension: &str) -> Option<PathBuf> {
+    pick_save_beside(app, window, None, name, extension)
 }
 
 /// 저장 자리를 묻는다 — 처음 보이는 폴더 = `beside`(이 탭의 파일)가 있는 폴더.
 fn pick_save_beside(
     app: &AppHandle,
+    window: &Window,
     beside: Option<&std::path::Path>,
     name: &str,
     extension: &str,
 ) -> Option<PathBuf> {
-    let mut dialog = app
-        .dialog()
-        .file()
+    let mut dialog = file_dialog(app, window)
         .set_file_name(file_name_from_title(name))
         .add_filter(extension, &[extension]);
     if let Some(folder) = beside
@@ -2353,7 +2354,7 @@ pub async fn editor_save_as(
         .as_deref()
         .is_some_and(|path| path.with_extension("HLT").exists());
     let name = default_name(source.as_deref(), "편집본", read_only || taken, "HLT");
-    let Some(path) = pick_save_beside(&app, source.as_deref(), &name, "HLT") else {
+    let Some(path) = pick_save_beside(&app, &window, source.as_deref(), &name, "HLT") else {
         return Ok(None);
     };
     refuse_if_open_elsewhere(&state, &window, &path)?;
@@ -2376,6 +2377,7 @@ pub async fn editor_print_pdf(
     app: AppHandle,
     state: State<'_, EditorState>,
 ) -> Result<Option<String>, CoreError> {
+    let asked = document_id(&state, &window);
     let font = system_batang().ok_or_else(|| {
         let mut error = CoreError::new(ErrorCode::IoError, "font_batang_missing", false);
         error
@@ -2389,11 +2391,14 @@ pub async fn editor_print_pdf(
         .ok()
         .and_then(|slot| slot.source.clone());
     let name = default_name(source.as_deref(), "인쇄", false, "pdf");
-    let Some(path) = pick_save_beside(&app, source.as_deref(), &name, "pdf") else {
+    let Some(path) = pick_save_beside(&app, &window, source.as_deref(), &name, "pdf") else {
         return Ok(None);
     };
     // 덮어쓰기는 저장 대화상자가 이미 물었다.
-    let pdf = with_session(&state, &window, |session| session.print_pdf(font, 1))?;
+    let pdf = with_session(&state, &window, |session| {
+        still_open(session, asked)?;
+        session.print_pdf(font, 1)
+    })?;
     write_replacing(&path, &pdf)
         .map_err(|_| CoreError::new(ErrorCode::IoError, "print_pdf", false))?;
     Ok(Some(path.display().to_string()))
@@ -2406,6 +2411,7 @@ pub async fn editor_export_docx(
     app: AppHandle,
     state: State<'_, EditorState>,
 ) -> Result<Option<String>, CoreError> {
+    let asked = document_id(&state, &window);
     // 기본 이름 · 자리 = 연 HLT 와 같게(이름.docx).
     let source = state
         .slot(window.label())
@@ -2413,11 +2419,14 @@ pub async fn editor_export_docx(
         .ok()
         .and_then(|slot| slot.source.clone());
     let name = default_name(source.as_deref(), "편집본", false, "docx");
-    let Some(path) = pick_save_beside(&app, source.as_deref(), &name, "docx") else {
+    let Some(path) = pick_save_beside(&app, &window, source.as_deref(), &name, "docx") else {
         return Ok(None);
     };
     // 덮어쓰기는 저장 대화상자가 이미 물었다.
-    let docx = with_session(&state, &window, |session| session.docx())?;
+    let docx = with_session(&state, &window, |session| {
+        still_open(session, asked)?;
+        session.docx()
+    })?;
     write_replacing(&path, &docx)
         .map_err(|_| CoreError::new(ErrorCode::IoError, "export_docx", false))?;
     Ok(Some(path.display().to_string()))
@@ -2444,9 +2453,7 @@ pub async fn editor_export_fin(
         .and_then(|stem| stem.to_str())
         .unwrap_or("제출")
         .to_string();
-    let mut dialog = app
-        .dialog()
-        .file()
+    let mut dialog = file_dialog(&app, &window)
         .set_file_name(format!("{default_name}.hlz"))
         .add_filter("hlz", &["hlz"]);
     if let Some(folder) = source.as_deref().and_then(|path| path.parent()) {
@@ -2573,9 +2580,7 @@ pub async fn editor_export_amendment(
                     .insert("reason".into(), "amendment_needs_final".into());
                 return Err(error);
             }
-            let mut picker = app
-                .dialog()
-                .file()
+            let mut picker = file_dialog(&app, &window)
                 .set_title("보정대상 최종본 선택")
                 .add_filter("최종본", &["fin"]);
             if let Some(folder) = source.as_deref().and_then(std::path::Path::parent) {
@@ -2609,9 +2614,7 @@ pub async fn editor_export_amendment(
     {
         return Ok(None);
     }
-    let mut dialog = app
-        .dialog()
-        .file()
+    let mut dialog = file_dialog(&app, &window)
         .set_title("보정서 파일이름 입력")
         .set_file_name(format!("{}.dta", stem(&window.title().unwrap_or_default())))
         .add_filter("DTA", &["dta"]);
@@ -2770,7 +2773,7 @@ pub async fn editor_export_comparison_table(
         return Err(refused("amendment_table_empty"));
     }
     let name = stem(&window.title().unwrap_or_default());
-    let Some(path) = pick_save(&app, &format!("{name}_대비표.docx"), "docx") else {
+    let Some(path) = pick_save(&app, &window, &format!("{name}_대비표.docx"), "docx") else {
         return Ok(None);
     };
     let bytes = hlt_core::comparison_table_docx(
