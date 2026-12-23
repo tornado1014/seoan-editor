@@ -1301,3 +1301,50 @@ fn block_level_changes_are_refused_and_read_only_uses_never_start_failing() {
     let objects: Vec<bool> = baseline.iter().map(|p| p.has_objects).collect();
     assert_eq!(objects, [false, true, true]);
 }
+
+/// 묶은 그림은 같은 그림이 두 벌(Choice · Fallback) 들어 있다 — 한 번만 가져온다. Choice 에 그림이 없으면 Fallback 을 쓴다.
+#[test]
+fn grouped_pictures_are_imported_once() {
+    let drawing = |inside: &str| {
+        format!(
+            r#"<w:drawing><wp:inline><wp:extent cx="1800000" cy="3600000"/><a:graphic><a:graphicData>{inside}</a:graphicData></a:graphic></wp:inline></w:drawing>"#
+        )
+    };
+    let blip = r#"<pic:pic><pic:blipFill><a:blip r:embed="rId4"/></pic:blipFill></pic:pic>"#;
+    let vml =
+        r#"<w:pict><v:group><v:shape><v:imagedata r:id="rId4"/></v:shape></v:group></w:pict>"#;
+    let alternate = |choice: &str, fallback: &str| {
+        format!(
+            r#"<mc:AlternateContent><mc:Choice Requires="wpg">{choice}</mc:Choice><mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent>"#
+        )
+    };
+    let group = alternate(&drawing(&format!("<wpg:wgp>{blip}</wpg:wgp>")), vml);
+    let ink = alternate(&drawing("<w14:contentPart xmlns:w14=\"x\"/>"), vml);
+    let inside = drawing(&alternate(blip, blip));
+    for (name, body, width) in [
+        ("런 안", format!("<w:p><w:r>{group}</w:r></w:p>"), 177),
+        (
+            "런 밖",
+            format!(
+                "<w:p>{}</w:p>",
+                alternate(
+                    &format!("<w:r>{}</w:r>", drawing(blip)),
+                    &format!("<w:r>{vml}</w:r>")
+                )
+            ),
+            177,
+        ),
+        (
+            "그림 개체 안",
+            format!("<w:p><w:r>{inside}</w:r></w:p>"),
+            177,
+        ),
+        // 잉크: Choice 에는 그림이 없다(크기는 Fallback 의 화소 비율로).
+        ("잉크", format!("<w:p><w:r>{ink}</w:r></w:p>"), 539),
+    ] {
+        let document = inspect_docx_path(body_docx(&body).path()).unwrap().document;
+        assert_eq!(document.paragraphs[0].image_ids, ["image:0"], "{name}");
+        assert_eq!(document.images.len(), 1, "{name}");
+        assert_eq!(document.images[0].width, Some(width), "{name}");
+    }
+}

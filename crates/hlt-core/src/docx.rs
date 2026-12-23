@@ -1022,6 +1022,9 @@ fn collect_paragraph_runs(
                 }
                 push_docx_text(inlines, "[수식]".to_string(), Vec::new(), None);
             }
+            "alternatecontent" => {
+                collect_alternate(child, inlines, reader, collect_paragraph_runs)?;
+            }
             _ => collect_paragraph_runs(child, inlines, reader)?,
         }
     }
@@ -1072,8 +1075,8 @@ fn collect_word_run_content(
                     Some((emu("cx")? / 36_000.0, emu("cy")? / 36_000.0))
                 });
                 let mut image_nodes = Vec::new();
-                child.descendants_named("imagedata", &mut image_nodes);
-                child.descendants_named("blip", &mut image_nodes);
+                collect_pictures(child, &mut image_nodes);
+                image_nodes.sort_by_key(|image| image.name.eq_ignore_ascii_case("blip"));
                 for image in image_nodes {
                     let relationship_id = image
                         .attribute("id")
@@ -1086,10 +1089,54 @@ fn collect_word_run_content(
                     });
                 }
             }
+            "alternatecontent" => {
+                collect_alternate(child, inlines, reader, |branch, found, reader| {
+                    collect_word_run_content(branch, formats, size, found, reader)
+                })?;
+            }
             _ => collect_word_run_content(child, formats, size, inlines, reader)?,
         }
     }
     Ok(())
+}
+
+/// `mc:AlternateContent` 는 같은 것을 두 벌(Choice · 옛 워드용 Fallback) 담는다 — 다 읽으면 그림이 두 번 들어온다.
+/// 앞에서부터 보아 글이나 그림이 나온 첫 벌만 쓴다.
+fn collect_alternate(
+    node: &WordNode,
+    inlines: &mut Vec<DocxInlineSeed>,
+    reader: &mut WordReader<'_>,
+    collect: impl Fn(&WordNode, &mut Vec<DocxInlineSeed>, &mut WordReader<'_>) -> Result<(), CoreError>,
+) -> Result<(), CoreError> {
+    for branch in node.child_elements() {
+        let mut found = Vec::new();
+        collect(branch, &mut found, reader)?;
+        if !found.is_empty() {
+            inlines.append(&mut found);
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// 그림 개체 안의 그림(VML `imagedata` · DrawingML `blip`). 두 벌 담긴 자리는 그림이 있는 첫 벌만.
+fn collect_pictures<'n>(node: &'n WordNode, pictures: &mut Vec<&'n WordNode>) {
+    for child in node.child_elements() {
+        if child.name.eq_ignore_ascii_case("AlternateContent") {
+            let before = pictures.len();
+            for branch in child.child_elements() {
+                collect_pictures(branch, pictures);
+                if pictures.len() > before {
+                    break;
+                }
+            }
+            continue;
+        }
+        if child.name.eq_ignore_ascii_case("imagedata") || child.name.eq_ignore_ascii_case("blip") {
+            pictures.push(child);
+        }
+        collect_pictures(child, pictures);
+    }
 }
 
 /// Symbol 글꼴의 0x20 부터 0x7E 까지(Adobe Symbol 부호 · `\0` = 대응 없는 자리).
