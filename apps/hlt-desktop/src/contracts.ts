@@ -131,6 +131,8 @@ export const editorNewOpinion = (body?: string) =>
 export const editorNewTab = () => invoke<void>('editor_new_tab');
 /** 닫기: 고친 것이 있으면 저장을 묻고 창을 닫는다. `false` = 취소. */
 export const editorClose = () => invoke<boolean>('editor_close');
+/** 닫으려다 화면이 멈췄다(친 글이 거절됨) — 앱 끝내기도 멈춘다. */
+export const editorKeepOpen = () => invoke<void>('editor_keep_open');
 /** Finder 가 넘긴 파일(더블클릭)을 연다 — 없으면 null. */
 export const editorOpenPending = () => invoke<EditorViewDto | null>('editor_open_pending');
 export const editorPage = (index: number) => invoke<PlannedPageDto>('editor_page', { index });

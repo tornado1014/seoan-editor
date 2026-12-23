@@ -50,11 +50,11 @@ export function openTable(
 export function openImportNotes(
   root: HTMLElement,
   notes: ImportNoteDto[],
-  find: (place: string) => string | null,
-  jump: (id: string) => void,
+  find: (place: string) => { id: string; same: number } | null,
+  jump: (found: { id: string; same: number }) => void,
   closed: () => void,
-): { close: () => void } {
-  const { shade, close } = openWindow(
+) {
+  const { shade } = openWindow(
     root,
     'import-notes-shade',
     `<div class="basis-ask batch-ask"><header><strong>원고에서 옮기지 못한 것</strong><button type="button" class="batch-close">닫기</button></header><div class="batch-body"><p>원고와 견줘, 필요한 내용은 직접 넣으세요.</p><table><thead><tr>${cells('th', ['무엇', '처음 나온 곳', ''])}</tr></thead><tbody>${notes
@@ -71,13 +71,12 @@ export function openImportNotes(
   const strip = foldable(root, shade, '옮기지 못한 것 다시 보기');
   for (const button of shade.querySelectorAll<HTMLButtonElement>('.table-go')) {
     button.addEventListener('click', () => {
-      const id = find(notes[Number(button.dataset.index)].place);
-      if (!id) return button.replaceWith('그 문단이 없습니다');
+      const found = find(notes[Number(button.dataset.index)].place);
+      if (!found) return button.replaceWith('그 문단이 없습니다');
       strip.fold();
-      jump(id);
+      jump(found);
     });
   }
-  return { close };
 }
 
 /** 설정 창: 숫자 칸 · 켬/끔 → 저장(모든 탭에 바로). */

@@ -1198,6 +1198,12 @@ pub async fn editor_close(
     Ok(close)
 }
 
+/// 닫으려다 화면이 멈췄다(방금 친 글이 거절돼 까닭을 보여야 한다) — 창을 두고 앱 끝내기도 멈춘다.
+#[tauri::command]
+pub fn editor_keep_open(state: State<'_, EditorState>) {
+    let _ = settle_close(&state, Ok(false));
+}
+
 /// 닫기 물음의 답. 창을 두게 됐으면(취소 · 저장 실패) 앱 끝내기도 멈춘다 — 안 멈추면 나중에 탭 하나를 닫을 때
 /// 나머지 탭까지 줄줄이 닫힌다.
 fn settle_close(state: &EditorState, answer: Result<bool, CoreError>) -> Result<bool, CoreError> {

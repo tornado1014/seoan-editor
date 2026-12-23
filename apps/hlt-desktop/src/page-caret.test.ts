@@ -179,6 +179,9 @@ it('carry: 앞에서 문단이 늘거나 줄어도 같은 글을 따라간다', 
   // 바뀐 곳 안: 같은 글이 있으면 그 문단 · 없으면 가까운 문단의 글 길이 안.
   expect(carry(doc('가', '나나', '다'), doc('가', 'x', '나나', 'y', '다'), at(1, 2))).toEqual(at(2, 2));
   expect(carry(doc('가', '나나나', '다'), doc('가', '나', '다'), at(1, 3))).toEqual(at(1, 1));
+  // 위 · 아래가 함께 바뀌어도: 문단 수가 같으면 그 차례 · 다르면 같은 글 가운데 있던 자리에 가장 가까운 것.
+  expect(carry(doc('가a', '', '나', '', '가b'), doc('하a', '', '나', '', '하b'), at(3, 0))).toEqual(at(3, 0));
+  expect(carry(doc('가a', '', '나', '', '가b'), doc('하a', '새', '', '나', '', '하b'), at(3, 0))).toEqual(at(4, 0));
   expect(carry(doc('가'), doc('나', '가'), { paragraph: 'cell:0:0:0', offset: 1 })).toEqual({ paragraph: 'cell:0:0:0', offset: 1 });
 });
 

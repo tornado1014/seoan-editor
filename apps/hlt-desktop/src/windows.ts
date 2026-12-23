@@ -103,8 +103,17 @@ export function hint(box: HTMLElement, text: string) {
   box.querySelector('.item-hint')!.textContent = text;
 }
 
+/** 접을 수 있는 창 = 문서를 보며 답하는 창(점검 · 보정안 · 보정 근거 · 옮기지 못한 것) — 그 문서에 매인다. */
+const folding = new WeakSet<HTMLElement>();
+
+/** 접을 수 있는 창을 접은 것까지 모두 닫는다(취소한 셈). 다른 문서를 보이기 앞에 부른다 — 남겨 두면 앞 문서의 답을 새 문서에 건다. */
+export function closeFoldable() {
+  for (const layer of [...layers]) if (folding.has(layer.element)) layer.close();
+}
+
 /** 창을 접고 「다시 열기」 띠를 단다 — 띠를 누르면 고른 것 · 고쳐 쓴 글 그대로 다시 보인다. `drop` = 띠를 치운다. */
 export function foldable(root: HTMLElement, element: HTMLElement, label: string): { fold: () => void; drop: () => void } {
+  folding.add(element);
   const strip = document.createElement('button');
   strip.type = 'button';
   strip.className = 'review-reopen';

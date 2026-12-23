@@ -43,7 +43,7 @@ function view(texts: string[]): EditorViewDto {
       text,
       wipo_id: null,
       number: numbers[i] ?? null,
-      has_objects: false,
+      has_objects: text.includes('_'),
       spans: [],
     })),
     cells: Object.fromEntries(cellLines.map((line) => [line.cell, line.text])),
@@ -388,6 +388,8 @@ beforeEach(() => {
         texts.splice(at, 0, `【${args!.name}】`, '');
         return { view: view(texts), body: `paragraph:${at + 1}` };
       }
+      case 'editor_keep_open':
+        return undefined;
       case 'editor_close':
       case 'editor_open_pending':
         return command === 'editor_close' ? true : null;
@@ -3780,5 +3782,366 @@ describe('처리 중에 친 글', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+// 한 줄 = 문단 하나, ASCII 한 글자 = 6pt 인 가짜 쪽에서 「몇째 문단 몇째 글자」로 누른다.
+describe('처리 중에 이어 한 일은 누른 차례와 그 자리에 걸린다', () => {
+  beforeEach(() => {
+    URL.createObjectURL = vi.fn(() => 'blob:x');
+    URL.revokeObjectURL = vi.fn();
+  });
+  const stroke = (root: HTMLElement, key: string, held: KeyboardEventInit = {}) =>
+    root.querySelector('.caret-input')!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...held }));
+  const mouse = (root: HTMLElement, kind: string, line: number, at: number, extra: MouseEventInit = {}) =>
+    root.querySelector('.nk-page')!.dispatchEvent(
+      new MouseEvent(kind, { bubbles: true, button: 0, buttons: kind === 'mouseup' ? 0 : 1, clientX: (51 + 6 * at) * SCALE, clientY: (105 + 20 * line) * SCALE, ...extra }),
+    );
+  const tap = (root: HTMLElement, line: number, at: number) => (mouse(root, 'mousedown', line, at), mouse(root, 'mouseup', line, at));
+  const drag = (root: HTMLElement, from: [number, number], to: [number, number]) =>
+    (mouse(root, 'mousedown', ...from), mouse(root, 'mousemove', ...to), mouse(root, 'mouseup', ...to));
+  const sent = (name: string) => calls.filter(([command]) => command === name);
+  const errorText = (root: HTMLElement) => root.querySelector('.editor-error')!.textContent;
+  /** 가짜 바탕에 없는 명령을 덧댄다. */
+  const answer = (extra: (command: string, args: never) => unknown) => {
+    const base = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation((async (command: string, args: never) => {
+      const own = extra(command, args);
+      return own === undefined ? base(command, args) : (calls.push([command, args]), await own);
+    }) as never);
+  };
+
+  test.each([
+    ['이어 친 글', (root: HTMLElement) => (stroke(root, 'ArrowRight'), type(root, 'XYZ')), 'ABC', ['abcXYZABCdefgh', 'ijkl']],
+    ['누른 자리', (root: HTMLElement) => tap(root, 1, 2), 'Q', ['abcdefgh', 'ijQkl']],
+    ['고른 곳에 덮어 친 글', (root: HTMLElement) => type(root, 'X'), 'Y', ['XYdefgh', 'ijkl']],
+  ])('서식을 거는 동안: %s', async (_, meanwhile, later, expected) => {
+    texts = ['abcdefgh', 'ijkl'];
+    const root = await open();
+    tap(root, 0, 0);
+    for (let i = 0; i < 3; i += 1) stroke(root, 'ArrowRight', { shiftKey: true });
+    const release = hold('editor_toggle_format');
+    stroke(root, 'b', { metaKey: true });
+    await settle(10);
+    meanwhile(root);
+    release();
+    await settle(30);
+    type(root, later);
+    await settle(450);
+    expect(texts).toEqual(expected);
+  });
+
+  test('모두 바꾸기 뒤 커서는 있던 빈 줄에 남는다(위 · 아래가 함께 바뀌고 빈 줄이 여럿이어도)', async () => {
+    texts = ['가a', '', '나', '', '가b'];
+    const root = await open();
+    tap(root, 3, 0);
+    q(root, '[data-action="find"]').click();
+    await settle();
+    root.querySelector<HTMLInputElement>('.find-text')!.value = '가';
+    root.querySelector<HTMLInputElement>('.replace-text')!.value = '하';
+    q(root, '[data-action="replace-all"]').click();
+    await settle(30);
+    type(root, 'Q');
+    await settle(450);
+    expect(texts).toEqual(['하a', '', '나', 'Q', '하b']);
+  });
+
+  test('「고른 곳」 바꾸기는 그 앞뒤를 고친 뒤에도 고른 문단만 바꾼다', async () => {
+    texts = ['가나', '', '가 x', '', '가 y', '끝'];
+    const root = await open();
+    drag(root, [3, 0], [4, 9]);
+    q(root, '[data-action="find"]').click();
+    await settle();
+    const range = root.querySelector<HTMLSelectElement>('.find-range')!;
+    range.value = 'span';
+    range.dispatchEvent(new Event('change'));
+    tap(root, 0, 9);
+    press(root, 'Enter'); // 앞에서 문단이 는다
+    await settle(20);
+    type(root, '새');
+    await settle(450);
+    tap(root, 6, 9);
+    type(root, '!');
+    await settle(450);
+    expect(texts).toEqual(['가나', '새', '', '가 x', '', '가 y', '끝!']);
+    root.querySelector<HTMLInputElement>('.find-text')!.value = '가';
+    root.querySelector<HTMLInputElement>('.replace-text')!.value = '하';
+    q(root, '[data-action="replace-all"]').click();
+    await settle(50);
+    expect(texts).toEqual(['가나', '새', '', '가 x', '', '하 y', '끝!']);
+  });
+
+  test.each([
+    ['fin', 'editor_export_fin'],
+    ['amend', 'editor_export_amendment'],
+    ['pdf', 'editor_print_pdf'],
+    ['docx', 'editor_export_docx'],
+    ['close-document', 'editor_close_document'],
+  ])('친 글이 거절되면 그 글이 빠진 채 %s 를 이어 하지 않는다', async (action, command) => {
+    failures.set('editor_replace_text', { code: 'io_error', phase: 'editor' });
+    const root = await open();
+    tap(root, 0, 0);
+    type(root, 'Z');
+    q(root, `[data-action="${action}"]`).disabled = false;
+    q(root, `[data-action="${action}"]`).click();
+    await settle(60);
+    expect([sent('editor_replace_text').length, sent(command).length]).toEqual([1, 0]);
+    expect(errorText(root)).toContain('고치기 실패');
+  });
+
+  test('창을 닫을 때 친 글이 거절되면 닫지 않고 까닭을 보인다 · 앱 끝내기도 멈춘다', async () => {
+    failures.set('editor_replace_text', { code: 'io_error', phase: 'editor' });
+    const root = await open();
+    tap(root, 0, 0);
+    type(root, 'Z');
+    void handlers.get('close-requested')!({ payload: 'main' });
+    await settle(60);
+    expect([sent('editor_close').length, sent('editor_keep_open').length]).toEqual([0, 1]);
+    expect(errorText(root)).toContain('고치기 실패');
+    void handlers.get('close-requested')!({ payload: 'main' });
+    await settle(20);
+    expect(sent('editor_close')).toHaveLength(1);
+  });
+
+  test('여러 문단을 덮어 치는 첫 글자가 이어 친 글자 뒤로 가지 않는다', async () => {
+    texts = ['abcdefgh', 'ijkl'];
+    const root = await open();
+    tap(root, 0, 0);
+    const release = hold('editor_set_alignment');
+    q(root, '[data-action="align-center"]').click();
+    await settle(10);
+    drag(root, [0, 1], [1, 0]);
+    for (const digit of '123') type(root, digit);
+    release();
+    await settle(500);
+    expect(texts).toEqual(['a123ijkl']);
+  });
+
+  test('문단을 나누는 동안 구조 창에서 누른 절에 친다', async () => {
+    texts = ['【발명의 설명】', 'abcdef', '【청구범위】', 'claim'];
+    const root = await open();
+    tap(root, 1, 3);
+    const release = hold('editor_replace_text');
+    press(root, 'Enter');
+    await settle(10);
+    [...root.querySelectorAll<HTMLElement>('.editor-outline *')].filter((node) => node.textContent?.includes('청구범위')).at(-1)!.click();
+    type(root, 'NEW');
+    release();
+    await settle(500);
+    expect(texts).toEqual(['【발명의 설명】', 'abc', 'def', '【청구범위】', 'NEWclaim']);
+  });
+
+  test('처리 중에 누른 되돌리기 · 서식 · 그림 붙이기는 앞서 친 글과 고른 곳 뒤에 온다', async () => {
+    texts = ['abcdef', 'ghi'];
+    answer((command) => (command === 'editor_undo' ? ((texts = ['abc', 'def', 'ghi']), (viewRevision += 1), view(texts)) : undefined));
+    let root = await open();
+    tap(root, 0, 3);
+    let release = hold('editor_replace_text');
+    press(root, 'Enter');
+    await settle(10);
+    type(root, 'new');
+    stroke(root, 'z', { metaKey: true });
+    release();
+    await settle(450);
+    expect(calls.map(([name]) => name).filter((name) => /undo|replace_text/.test(name))).toEqual(['editor_replace_text', 'editor_replace_text', 'editor_undo']);
+
+    texts = ['abcdef', 'hijkl'];
+    root = await open();
+    drag(root, [0, 0], [0, 3]);
+    release = hold('editor_set_alignment');
+    q(root, '[data-action="align-center"]').click();
+    await settle(10);
+    drag(root, [1, 1], [1, 4]);
+    stroke(root, 'b', { metaKey: true });
+    release();
+    await settle(50);
+    expect(last('editor_toggle_format')![1]).toMatchObject({ paragraphId: 'paragraph:1', start: 1, end: 4 });
+
+    texts = ['abcdef', 'ghi'];
+    root = await open();
+    tap(root, 0, 6);
+    release = hold('editor_replace_text');
+    press(root, 'Enter');
+    await settle(10);
+    const paste = new Event('paste', { cancelable: true, bubbles: true });
+    Object.assign(paste, { clipboardData: { getData: () => '', files: [new File(['x'], 'a.png', { type: 'image/png' })] } });
+    root.querySelector('.caret-input')!.dispatchEvent(paste);
+    release();
+    await settle(100);
+    expect(last('editor_paste_picture')![1]).toMatchObject({ after: 'paragraph:1' });
+  });
+
+  test('앞 문단이 거절돼도 그사이 다른 문단에 친 글은 남고 보내진다', async () => {
+    texts = ['abc', 'def'];
+    const root = await open();
+    let reject = (_: unknown) => {};
+    let first = true;
+    answer((command) => {
+      if (command !== 'editor_replace_text' || !first) return undefined;
+      first = false;
+      return new Promise((_, fail) => (reject = fail));
+    });
+    tap(root, 0, 3);
+    type(root, '1');
+    tap(root, 1, 3);
+    type(root, 'SECOND');
+    await settle(100);
+    reject({ code: 'io_error', phase: 'editor' });
+    await settle(500);
+    expect(texts).toEqual(['abc', 'defSECOND']);
+  });
+
+  test('칸 글을 읽는 동안 친 글은 그 칸에 들어간다 · 못 읽으면 앞 문단에 치지 않는다', async () => {
+    texts = ['abcdef'];
+    cellLines = [{ cell: 'cell:0:0:0', text: 'zz' }];
+    const base = vi.mocked(invoke).getMockImplementation()!;
+    let readable = true;
+    vi.mocked(invoke).mockImplementation((async (command: string, args: never) => {
+      if (command === 'editor_cell_text') {
+        await settle(100);
+        if (!readable) throw { code: 'io_error', phase: 'editor' };
+        return 'zz';
+      }
+      const result = await base(command, args);
+      return result && typeof result === 'object' && 'cells' in result ? { ...result, cells: {} } : result; // 모델 준비 전
+    }) as never);
+    const root = await open();
+    tap(root, 0, 1);
+    tap(root, 1, 1);
+    type(root, 'HELLO');
+    await settle(600);
+    expect(last('editor_replace_cell_text')![1]).toMatchObject({ text: 'zHELLOz' });
+    readable = false;
+    tap(root, 0, 1);
+    tap(root, 1, 1);
+    type(root, 'X');
+    await settle(600);
+    expect(texts).toEqual(['abcdef']);
+    expect(errorText(root)).toContain('칸 읽기');
+  });
+
+  test('보정 전후 대비표도 조합 중이던 글자까지 보낸 뒤 만든다', async () => {
+    const root = await open();
+    tap(root, 0, 0);
+    const input = root.querySelector<HTMLTextAreaElement>('.caret-input')!;
+    input.dispatchEvent(new CompositionEvent('compositionstart'));
+    input.value = '김';
+    input.addEventListener('blur', () => input.dispatchEvent(new CompositionEvent('compositionend')), { once: true });
+    input.focus();
+    handlers.get('menu-action')!({ payload: 'tool:보정 전후 대비표…' });
+    await settle(60);
+    expect(calls.map(([name]) => name).filter((name) => /replace_text|comparison/.test(name))).toEqual(['editor_replace_text', 'editor_export_comparison_table']);
+  });
+
+  const box = (top: number, height: number) => ({ top, bottom: top + height, left: 0, right: 600, width: 600, height, x: 0, y: top, toJSON: () => ({}) });
+  test('맨 아랫줄을 누르며 손이 조금 흔들려도 화면이 흐르거나 다음 줄이 골라지지 않는다', async () => {
+    texts = Array.from({ length: 20 }, (_, i) => `line${String(i).padStart(2, '0')}xx`);
+    const root = await open();
+    const pages = root.querySelector<HTMLElement>('.editor-pages')!;
+    const host = root.querySelector<HTMLElement>('.nk-page')!;
+    pages.getBoundingClientRect = () => box(0, 300);
+    host.getBoundingClientRect = () => box(-pages.scrollTop, 842 * SCALE);
+    document.elementFromPoint = () => host;
+    const point = { clientX: 63 * SCALE, clientY: 294 };
+    host.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, buttons: 1, ...point }));
+    host.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, buttons: 1, ...point, clientX: point.clientX + 1 }));
+    await settle(110);
+    host.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, ...point }));
+    expect([pages.scrollTop, root.querySelectorAll('.nk-sel').length]).toEqual([0, 0]);
+  });
+
+  test('끄는 중에 다른 앱으로 넘어가면 화면이 저절로 흐르지 않는다', async () => {
+    const root = await open();
+    const pages = root.querySelector<HTMLElement>('.editor-pages')!;
+    pages.getBoundingClientRect = () => box(0, 400);
+    document.elementFromPoint = () => null;
+    mouse(root, 'mousedown', 0, 0);
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 60, clientY: 430, buttons: 1 }));
+    await settle(100);
+    expect(pages.scrollTop).toBeGreaterThan(0);
+    window.dispatchEvent(new Event('blur'));
+    const at = pages.scrollTop;
+    await settle(150);
+    expect(pages.scrollTop).toBe(at);
+  });
+
+  test('그림이 든 문단 · 칸에서 그림을 지우면 번호가 밀린 그림을 새로 받는다', async () => {
+    const png = (code: number): PlannedImageDto => ({ object_code: code, image: `image:${code}`, x: 100, top: 300, width: 100, height: 50 });
+    pageImages = [png(1), png(2)];
+    texts = ['_z', 'next'];
+    let root = await open();
+    let fetched = sent('editor_image').length;
+    tap(root, 0, 1);
+    const release = hold('editor_replace_text');
+    stroke(root, 'Backspace');
+    tap(root, 1, 4); // 답이 오기 앞에 다음 문단을 친다
+    await settle(20);
+    type(root, 'w');
+    release();
+    await settle(600);
+    expect(sent('editor_image').length).toBe(fetched + 2);
+
+    texts = ['abc'];
+    cellLines = [{ cell: 'cell:0:0:0', text: '_z' }];
+    answer((command, args) => {
+      if (command !== 'editor_replace_cell_text') return undefined;
+      cellLines = [{ cell: 'cell:0:0:0', text: (args as { text: string }).text }];
+      viewRevision += 1;
+      return view(texts);
+    });
+    root = await open();
+    fetched = sent('editor_image').length;
+    tap(root, 1, 1);
+    stroke(root, 'Backspace');
+    await settle(500);
+    expect(sent('editor_image').length).toBe(fetched + 2);
+  });
+
+  test('번호 다시 매기기가 거절되면 까닭을 알린다', async () => {
+    failures.set('editor_renumber_preview', { code: 'structure_invalid', phase: 'renumber', details: { reason: 'heading_in_table_tail' } });
+    const root = await open();
+    await runTool(root, '청구항 번호 다시 매기기…');
+    expect(root.querySelector('.renumber-shade')).toBeNull();
+    expect(errorText(root)).toContain('청구항 번호 다시 매기기');
+  });
+});
+
+describe('창에서 답을 기다리는 동안 문서를 바꾸면', () => {
+  test('접어 둔 점검 창은 닫히고 새 문서로 제출파일을 만들지 않는다', async () => {
+    submitAnswer = [{ kind: 'spacing', code: null, paragraph_id: 'paragraph:0', detail: '공백' }];
+    const root = await open();
+    q(root, '[data-action="fin"]').click();
+    await settle(10);
+    root.querySelector<HTMLButtonElement>('.submit-ask .submit-go')!.click(); // 접고 그 자리로
+    expect(root.querySelector('.review-reopen')).not.toBeNull();
+    q(root, '[data-action="open"]').click();
+    await settle(30);
+    expect([root.querySelector('.submit-ask'), root.querySelector('.review-reopen')]).toEqual([null, null]);
+    expect(last('editor_export_fin')).toBeUndefined();
+    expect(root.querySelector('.editor-status')!.textContent).not.toContain('멈췄습니다');
+  });
+
+  test('머리말 · 꼬리말을 옮기지 않았다는 알림은 편집 준비 알림이 지우지 않는다', async () => {
+    viewPreparing = true;
+    const root = await open();
+    importNotesAnswer = [{ kind: 'header_footer', count: 1, place: '', message: '머리말 · 꼬리말 1곳은 옮기지 않았습니다' }];
+    q(root, '[data-action="import"]').click();
+    await settle(10);
+    viewPreparing = false;
+    await settle(2050);
+    const status = root.querySelector('.editor-status')!.textContent;
+    expect(status).toContain('편집 준비 끝');
+    expect(status).toContain('머리말 · 꼬리말 1곳은 옮기지 않았습니다');
+  });
+
+  test('「가기」가 앞머리가 같은 문단 여럿 가운데 첫째로 가면 그렇다고 알린다', async () => {
+    const head = '제1항에 있어서, 상기 제어부는 상기 센서로부터 ';
+    texts = [`${head}온도 값을 받는 장치.`, `${head}습도 값을 받는 장치.`];
+    const root = await open();
+    importNotesAnswer = [{ kind: 'footnote', count: 1, place: `「${Array.from(texts[1]).slice(0, 24).join('')}…」 문단`, message: '각주 · 미주 1곳은 옮기지 않았습니다' }];
+    q(root, '[data-action="import"]').click();
+    await settle(10);
+    root.querySelector<HTMLButtonElement>('.import-notes-shade .table-go')!.click();
+    expect(root.querySelector('.editor-status')!.textContent).toContain('앞머리가 같은 문단이 2곳');
   });
 });

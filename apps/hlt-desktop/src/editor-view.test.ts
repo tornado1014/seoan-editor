@@ -255,10 +255,10 @@ describe('paragraphAt — 불러오기 알림의 자리 글', () => {
   ];
 
   it('앞머리 · 전체 글 · 다음 문단으로 찾는다', () => {
-    expect(paragraphAt(doc, `「${long.slice(0, 24)}…」 문단`)).toBe('p1');
-    expect(paragraphAt(doc, '「【기술분야】」 문단')).toBe('p0');
-    expect(paragraphAt(doc, '「【기술분야】」 다음 문단')).toBe('p1');
-    expect(paragraphAt(doc, '「「몸체」를 포함한다.」 다음 문단')).toBe('p2');
+    expect(paragraphAt(doc, `「${long.slice(0, 24)}…」 문단`)).toEqual({ id: 'p1', same: 1 });
+    expect(paragraphAt(doc, '「【기술분야】」 문단')).toEqual({ id: 'p0', same: 1 });
+    expect(paragraphAt(doc, '「【기술분야】」 다음 문단')).toEqual({ id: 'p1', same: 1 });
+    expect(paragraphAt(doc, '「「몸체」를 포함한다.」 다음 문단')).toEqual({ id: 'p2', same: 1 });
   });
 
   it('자리가 없거나 그 글이 없으면 null', () => {

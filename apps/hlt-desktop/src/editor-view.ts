@@ -96,17 +96,18 @@ export interface OutlineNode {
 
 /**
  * 불러오기 알림의 자리 글(「앞머리 24자…」 문단 · 「…」 다음 문단)이 가리키는 문단. 못 찾으면 `null`
- * (표 칸 안이거나, 쓸 수 없는 글자를 바꿨거나, 그 뒤 고친 문단).
+ * (표 칸 안이거나, 쓸 수 없는 글자를 바꿨거나, 그 뒤 고친 문단). `same` = 앞머리가 같은 문단 수 — 청구항처럼 둘 이상이면 첫째를
+ * 돌려주므로 부르는 쪽이 알린다.
  */
-export function paragraphAt(paragraphs: { id: string; text: string }[], place: string): string | null {
+export function paragraphAt(paragraphs: { id: string; text: string }[], place: string): { id: string; same: number } | null {
   const [, quoted, next] = /^「([\s\S]*)」 (다음 )?문단$/.exec(place) ?? [];
   if (!quoted) return null;
   const squeeze = (text: string) => text.replace(/\s+/g, '');
   const cut = quoted.endsWith('…') && Array.from(quoted).length > 24;
   const head = squeeze(cut ? quoted.slice(0, -1) : quoted);
-  const index = paragraphs.findIndex(({ text }) => (cut ? squeeze(text).startsWith(head) : squeeze(text) === head));
-  if (index < 0) return null;
-  return paragraphs[next ? Math.min(index + 1, paragraphs.length - 1) : index].id;
+  const hits = paragraphs.flatMap(({ text }, index) => ((cut ? squeeze(text).startsWith(head) : squeeze(text) === head) ? [index] : []));
+  if (hits.length === 0) return null;
+  return { id: paragraphs[next ? Math.min(hits[0] + 1, paragraphs.length - 1) : hits[0]].id, same: hits.length };
 }
 
 /**

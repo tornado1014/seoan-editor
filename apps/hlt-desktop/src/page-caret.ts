@@ -236,11 +236,16 @@ export function carry(before: Paragraph[], after: Paragraph[], at: Caret): Caret
   if (index < 0 || after.length === 0) return at; // 표 칸
   const { head, tail } = unchangedEnds(before, after);
   let to: Paragraph;
-  if (index < head) to = after[index];
+  if (index < head || before.length === after.length) to = after[index];
   else if (index >= before.length - tail) to = after[index + after.length - before.length];
   else {
-    const changed = after.slice(head, after.length - tail);
-    to = changed.find((paragraph) => paragraph.text === before[index].text) ?? after[Math.min(index, Math.max(head, after.length - tail - 1), after.length - 1)];
+    // 같은 글이 여럿이면(빈 줄 · 그림 문단) 수가 그대로일 땐 같은 차례의 것, 아니면 있던 자리에 가장 가까운 것.
+    const twins = (all: Paragraph[], end: number) => all.slice(head, end).filter(({ text }) => text === before[index].text);
+    const old = twins(before, before.length - tail);
+    const same = twins(after, after.length - tail);
+    const far = (paragraph: Paragraph) => Math.abs(after.indexOf(paragraph) - index);
+    const nearest = [...same].sort((a, b) => far(a) - far(b))[0];
+    to = (old.length === same.length ? same[old.indexOf(before[index])] : nearest) ?? after[Math.min(index, Math.max(head, after.length - tail - 1), after.length - 1)];
   }
   return { paragraph: to.id, offset: Math.min(at.offset, lengthOf(to)) };
 }
