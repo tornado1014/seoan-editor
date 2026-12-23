@@ -2,7 +2,6 @@
 #![allow(clippy::result_large_err)]
 
 mod capabilities;
-mod commands;
 mod editor;
 mod history;
 mod large_prompt;
@@ -14,7 +13,6 @@ mod source_memory;
 mod source_pane;
 mod update;
 
-use commands::{AppState, cancel_verify, select_hlt, verify_file};
 use editor::{
     EditorState, editor_amendment_basis, editor_amendment_marks, editor_apply_review,
     editor_autosave, editor_batch_check, editor_batch_generate, editor_batch_stop,
@@ -26,13 +24,13 @@ use editor::{
     editor_find, editor_formatted_html, editor_history_list, editor_history_open, editor_image,
     editor_import, editor_import_dropped, editor_import_finish, editor_insert_figure, editor_insert_item, editor_insert_standard_heading,
     editor_insert_picture, editor_paste_picture, editor_standardize_format, editor_insert_table, editor_log, editor_merge_paragraph,
-    editor_new_opinion, editor_new_specification, editor_new_tab, editor_number_paragraphs, editor_open, editor_open_dropped, editor_open_pending,
+    editor_new_opinion, editor_new_specification, editor_new_tab, editor_open, editor_open_dropped, editor_open_pending,
     editor_open_read_only, editor_page, editor_paragraph_keys, editor_paste_formatted,
     editor_print_pdf, editor_read_review, editor_redo, editor_remove_items, editor_renumber_plan,
     editor_replace, editor_replace_cell_text, editor_replace_picture, editor_replace_text,
     editor_replace_text_page_break, editor_replace_texts, editor_resize_image, editor_save,
     editor_save_as, editor_save_csv, editor_set_alignment, editor_set_fin_amendments,
-    editor_set_size, editor_shift_indent, editor_sign_table,
+    editor_shift_indent, editor_sign_table,
     editor_live_checks, editor_submission_checks, editor_table_edit, editor_toggle_format, editor_toggle_format_spans,
     editor_undo, editor_view,
 };
@@ -305,7 +303,6 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(update::PendingUpdate::default())
         .manage(update::UpdatedFrom::default())
-        .manage(AppState::default())
         .manage(EditorState::default())
         // 윈도 · 리눅스: 탐색기에서 연 파일(.HLT · .fin · .hlz 더블클릭)은 실행 인자로 온다 — 첫 창이 가져간다.
         // (맥은 Apple Event 로 와서 아래 `RunEvent::Opened` 가 받는다. 전엔 윈도에서 더블클릭하면 빈 창만 떴다.)
@@ -352,9 +349,6 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            select_hlt,
-            verify_file,
-            cancel_verify,
             editor_open,
             editor_open_dropped,
             editor_import,
@@ -421,7 +415,6 @@ fn main() {
             editor_replace_cell_text,
             editor_undo,
             editor_redo,
-            editor_number_paragraphs,
             editor_save_as,
             editor_print_pdf,
             editor_export_docx,
@@ -431,7 +424,6 @@ fn main() {
             editor_fin_amendments,
             editor_set_fin_amendments,
             editor_remove_items,
-            editor_set_size,
             editor_find,
             editor_view,
             editor_replace,

@@ -10,7 +10,6 @@ export function renderPage(
   page: PlannedPageDto,
   scale: number,
   imageUrl: (objectCode: number) => string | null,
-  selected: string | null,
 ): DocumentFragment {
   const fragment = document.createDocumentFragment();
   // 표 칸 테두리 — 글자보다 먼저(아래) 깐다. 빈 칸은 상자만 있으니 상자도 누를 수 있게 칸 id 를 단다.
@@ -42,7 +41,6 @@ export function renderPage(
     row.className = 'nk-line';
     if (line.paragraph) row.dataset.paragraph = line.paragraph;
     if (line.cell) row.dataset.cell = line.cell;
-    if (line.paragraph && line.paragraph === selected) row.classList.add('selected');
     for (const glyph of line.glyphs) {
       const span = document.createElement('span');
       span.className = 'nk-glyph';
@@ -295,7 +293,7 @@ export function documentStats(
 export const SUPERSCRIPT = 16;
 export const SUBSCRIPT = 32;
 
-/** 편집 창: 문단 글을 서식대로 보이는 조각으로(글자 하나하나의 서식을 모아 같은 서식끼리 묶는다). */
+/** 문단 글을 서식대로 보이는 조각으로(글자 하나하나의 서식을 모아 같은 서식끼리 묶는다). */
 export function richParagraph(
   text: string,
   spans: { start: number; end: number; style: number; size?: number }[],
@@ -329,55 +327,6 @@ export function richParagraph(
     at = end;
   }
   return fragment;
-}
-
-/** 편집 창 선택 → 글자 자리 [start, end)(글자 = 유니코드 글자 하나). 창 밖 선택이면 null. */
-export function selectionOffsets(root: HTMLElement): [number, number] | null {
-  const selection = root.ownerDocument.getSelection();
-  if (!selection || selection.rangeCount === 0) return null;
-  const range = selection.getRangeAt(0);
-  if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return null;
-  const length = (container: Node, offset: number) => {
-    const before = root.ownerDocument.createRange();
-    before.setStart(root, 0);
-    before.setEnd(container, offset);
-    return Array.from(before.toString()).length;
-  };
-  return [length(range.startContainer, range.startOffset), length(range.endContainer, range.endOffset)];
-}
-
-/** 편집 창 선택을 글자 자리로 되돌린다(서식을 건 뒤 같은 글자를 다시 고른 상태로). */
-export function selectOffsets(root: HTMLElement, start: number, end: number) {
-  const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  const range = root.ownerDocument.createRange();
-  let seen = 0;
-  let node: Node | null;
-  let startSet = false;
-  let last: Node | null = null;
-  while ((node = walker.nextNode())) {
-    last = node;
-    const chars = Array.from(node.textContent ?? '');
-    const units = (count: number) => chars.slice(0, count).join('').length;
-    if (!startSet && seen + chars.length >= start) {
-      range.setStart(node, units(start - seen));
-      startSet = true;
-    }
-    if (startSet && seen + chars.length >= end) {
-      range.setEnd(node, units(end - seen));
-      const selection = root.ownerDocument.getSelection();
-      selection?.removeAllRanges();
-      selection?.addRange(range);
-      return;
-    }
-    seen += chars.length;
-  }
-  // 끝이 글 밖이면 글 끝까지.
-  if (startSet && last) {
-    range.setEnd(last, (last.textContent ?? '').length);
-    const selection = root.ownerDocument.getSelection();
-    selection?.removeAllRanges();
-    selection?.addRange(range);
-  }
 }
 
 const BLOCK = new Set(['P', 'DIV', 'LI', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'TR', 'TABLE', 'UL', 'OL', 'BLOCKQUOTE']);

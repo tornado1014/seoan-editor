@@ -1,82 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
 
-export type U64 = string;
-
-export interface SelectedFileDto {
-  file_handle: string;
-  display_name: string;
-}
-
-export interface VerifyRequestDto {
-  request_id: string;
-  file_handle: string;
-}
-
-export interface ProgressEventDto {
-  request_id: string;
-  phase: string;
-  compressed_bytes: U64;
-  inflated_bytes: U64;
-  items: U64;
-  fraction: number;
-}
-
-export interface FirstBlockDto {
-  final_block: boolean;
-  kind: 'stored' | 'fixed' | 'dynamic';
-  hlit: number | null;
-  hdist: number | null;
-  hclen: number | null;
-  window_ok: boolean;
-}
-
-export interface VerifyResultDto {
-  source: string;
-  file_size: U64;
-  input_sha256: string;
-  header_ok: boolean;
-  magic_ok: boolean;
-  header_len: U64;
-  stream_start: U64;
-  stream_end: U64;
-  footer_offset: U64;
-  footer_crc: U64;
-  computed_crc: U64;
-  footer_size: U64;
-  computed_size: U64;
-  footer_crc_ok: boolean;
-  footer_size_ok: boolean;
-  inflate_ok: boolean;
-  inflated: U64;
-  compressed_bytes: U64;
-  window_ok: boolean;
-  first_block: FirstBlockDto;
-}
-
-export interface CoreErrorDto {
-  code: string;
-  message: string;
-  phase: string;
-  source: string | null;
-  offset: U64 | null;
-  expected: string | null;
-  actual: string | null;
-  retryable: boolean;
-  details: Record<string, string>;
-}
-
-export function selectHlt(): Promise<SelectedFileDto | null> {
-  return invoke<SelectedFileDto | null>('select_hlt');
-}
-
-export function verifyFile(request: VerifyRequestDto): Promise<VerifyResultDto> {
-  return invoke<VerifyResultDto>('verify_file', { request });
-}
-
-export function cancelVerify(requestId: string): Promise<void> {
-  return invoke<void>('cancel_verify', { requestId });
-}
-
 // ── 편집 화면(P5) ─────────────────────────────────────────────
 
 export interface PlannedGlyphDto {
@@ -216,7 +139,6 @@ export const editorMergeParagraph = (paragraphId: string) =>
   invoke<EditorViewDto>('editor_merge_paragraph', { paragraphId });
 export const editorUndo = () => invoke<EditorViewDto>('editor_undo');
 export const editorRedo = () => invoke<EditorViewDto>('editor_redo');
-export const editorNumberParagraphs = () => invoke<EditorViewDto>('editor_number_paragraphs');
 export const editorSaveAs = () => invoke<string | null>('editor_save_as');
 /** 저장: 연 HLT 에 덮어쓴다(제출파일 · 새 문서면 다른 이름으로 묻는다) — 저장한 경로 또는 취소면 null. */
 export const editorSave = () => invoke<string | null>('editor_save');
@@ -483,8 +405,6 @@ export type BasisHitDto = { number: string; score: number; exact: boolean; quote
 export type ClaimBasisDto = { claim: number; added: boolean; phrases: { text: string; hits: BasisHitDto[] }[] };
 export const editorAmendmentBasis = (original = false) =>
   invoke<ClaimBasisDto[] | null>('editor_amendment_basis', { original });
-export const editorSetSize = (paragraphId: string, start: number, end: number, size: number) =>
-  invoke<EditorViewDto>('editor_set_size', { paragraphId, start, end, size });
 
 export type FindFormatDto = 'bold' | 'italic' | 'underline' | 'superscript' | 'subscript' | 'plain';
 export type ReplaceFormatDto =

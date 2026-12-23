@@ -79,7 +79,6 @@ import {
   editorPasteFormatted,
   editorFormattedHtml,
   editorDeleteRange,
-  editorSetSize,
   type CharacterFormatDto,
   editorOpen,
   editorImport,
@@ -115,7 +114,6 @@ import {
   editorUndo,
   editorView,
   type Alignment,
-  type EditorParagraphDto,
   type EditorViewDto,
   type PlannedPageDto,
   type AmendmentMarksDto,
@@ -130,7 +128,7 @@ import {
   type ReviewOutcomeDto,
   type ReviewReportDto,
 } from './contracts';
-import { documentStats, htmlRuns, landingOf, nestClaims, outlineTree, repeatedSentences, renderPage, richParagraph, sectionOf, selectOffsets, selectionOffsets } from './editor-view';
+import { documentStats, htmlRuns, landingOf, nestClaims, outlineTree, repeatedSentences, renderPage, sectionOf } from './editor-view';
 import type { OutlineNode } from './editor-view';
 import { openHelp as openTourList, runTour, TOURS } from './tour';
 import {
@@ -458,15 +456,6 @@ export function mountEditor(root: HTMLElement): void {
           </div>
         </section>
         <aside class="editor-source" hidden aria-label="원문"><div class="source-head"></div><div class="source-body"></div></aside>
-        <aside class="editor-panel" hidden>
-          <p class="panel-title"></p>
-          <div class="panel-text" contenteditable="plaintext-only" spellcheck="false"></div>
-          <p class="panel-hint">엔터 = 문단 나누기 · 「_」 = 그림 자리(지우면 그림이 빠집니다)</p>
-          <div class="panel-actions">
-            <button type="button" data-action="apply">적용</button>
-            <button type="button" data-action="close">닫기</button>
-          </div>
-        </aside>
       </div>
       <div class="figure-dialog" hidden>
         <div class="figure-box">
@@ -495,13 +484,6 @@ export function mountEditor(root: HTMLElement): void {
   const pagesRoot = q<HTMLDivElement>('.editor-pages');
   const outlineRoot = q<HTMLElement>('.editor-outline');
   const status = q<HTMLSpanElement>('.editor-status');
-  const panel = q<HTMLElement>('.editor-panel');
-  const panelTitle = q<HTMLParagraphElement>('.panel-title');
-  const panelText = q<HTMLDivElement>('.panel-text');
-  /** 편집 창 글(줄바꿈 = 문단 나누기). */
-  const panelValue = () => panelText.innerText.replace(/\n$/, '');
-  const setPanel = (text: string, spans: EditorParagraphDto['spans'] = []) =>
-    panelText.replaceChildren(richParagraph(text, spans));
   const dialog = q<HTMLElement>('.figure-dialog');
   const figureTitle = q<HTMLParagraphElement>('.figure-title');
   const figureInput = q<HTMLTextAreaElement>('.figure-input');
@@ -598,9 +580,6 @@ export function mountEditor(root: HTMLElement): void {
 
   let view: EditorViewDto | null = null;
   let selected: string | null = null;
-  /** 칸을 고치는 중이면 칸 id(서식 단추·엔터는 문단에서만). */
-  let selectedCell: string | null = null;
-  let lastSelection: [number, number] | null = null;
   // 찾기 결과(지금 판 기준) · 지금 보고 있는 결과 차례.
   let found: FindMatchDto[] = [];
   let foundAt = -1;
@@ -673,7 +652,7 @@ export function mountEditor(root: HTMLElement): void {
         images.set(image.object_code, URL.createObjectURL(new Blob([bytes], { type: 'image/png' })));
       }
     }
-    host.replaceChildren(renderPage(page, scale, (code) => images.get(code) ?? null, panel.hidden ? null : selected));
+    host.replaceChildren(renderPage(page, scale, (code) => images.get(code) ?? null));
     drawNumbers(host, page);
     drawMarks(host, page);
     drawAmendMarks(host, page);
@@ -964,8 +943,7 @@ export function mountEditor(root: HTMLElement): void {
     liveStrip.hidden = true;
     images.clear();
     caret = anchor = null;
-    selected = selectedCell = null;
-    panel.hidden = true;
+    selected = null;
     found = [];
     foundAt = -1;
     foundKey = '';
@@ -1310,23 +1288,6 @@ export function mountEditor(root: HTMLElement): void {
     }, 2000);
   }
 
-  function openPanel(paragraphId: string) {
-    const paragraph = view?.paragraphs.find((item) => item.id === paragraphId);
-    if (!paragraph || !view) return;
-    selected = paragraphId;
-    selectedCell = null;
-    panel.hidden = false;
-    panelTitle.textContent = `${paragraph.wipo_id ? `[${String(paragraph.wipo_id).padStart(4, '0')}] ` : ''}${paragraph.id}`;
-    setPanel(paragraph.text, paragraph.spans);
-    panelText.contentEditable = view.editable ? 'plaintext-only' : 'false';
-    for (const line of pagesRoot.querySelectorAll<HTMLElement>('.nk-line')) {
-      line.classList.toggle('selected', line.dataset.paragraph === paragraphId);
-    }
-    panelText.focus();
-  }
-
-
-
   // ── 쪽 위 편집(WYSIWYG) ────────────────────────────────────
   // 쪽 그림이 곧 편집 화면이다. 커서 · 고른 구간은 쪽 계획의 글자 경계(`stops`)로 그리고, 키 입력은 숨은 입력 칸
   // (한글 조합 포함)으로 받는다. 친 글은 그 자리에서 바로 보이게 임시로 끼우고(줄은 안 흘린다), 0.4초 쉬면
@@ -1471,7 +1432,7 @@ export function mountEditor(root: HTMLElement): void {
     const host = pageHost(index);
     const page = pages.get(index);
     if (host && page && host.dataset.drawn === '1') {
-      host.replaceChildren(renderPage(page, scale, (code) => images.get(code) ?? null, null));
+      host.replaceChildren(renderPage(page, scale, (code) => images.get(code) ?? null));
       drawNumbers(host, page);
       drawMarks(host, page);
       drawAmendMarks(host, page);
@@ -2973,7 +2934,6 @@ export function mountEditor(root: HTMLElement): void {
     const has = span() !== null;
     const editable = Boolean(view?.editable);
     const at = cell && editable ? await editorCellPosition(cell).catch(() => null) : null;
-    const onItem = caret !== null && ITEM_HEADING.test(charsOf(caret.paragraph).join(''));
     const format = (text: string, accelerator: string | undefined, value: CharacterFormatDto) => ({
       text,
       accelerator,
@@ -3059,10 +3019,10 @@ export function mountEditor(root: HTMLElement): void {
   });
 
   /** 쪽에서 고른 글자에 서식을 건다(고른 것은 그대로 남는다). */
-  async function pageFormat(format: CharacterFormatDto, size?: number) {
+  async function pageFormat(format: CharacterFormatDto) {
     if (caret && isCell(caret.paragraph)) return say('표 칸 글자모양은 아직 바꿀 수 없습니다.');
     const whole = span();
-    if (whole && !range() && !size) {
+    if (whole && !range()) {
       if (!canEdit()) return;
       const keep = { caret, anchor };
       await structural('글자모양', async () => ({ next: await editorToggleFormatSpans(pieces(whole), format), caret: null }));
@@ -3078,10 +3038,8 @@ export function mountEditor(root: HTMLElement): void {
     if (!canEdit()) return;
     const id = caret.paragraph;
     const keep = { caret, anchor };
-    await structural(size ? '글자 크기' : '글자모양', async () => ({
-      next: await (size
-        ? editorSetSize(id, selection[0], selection[1], size)
-        : editorToggleFormat(id, selection[0], selection[1], format)),
+    await structural('글자모양', async () => ({
+      next: await editorToggleFormat(id, selection[0], selection[1], format),
       caret: null,
     }));
     caret = keep.caret;
@@ -3539,7 +3497,6 @@ export function mountEditor(root: HTMLElement): void {
           const opened = await editorHistoryOpen(Number(button.dataset.index));
           if (opened) {
             images.clear();
-            panel.hidden = true;
             layout(opened, false);
           }
         } catch (error) {
@@ -3661,41 +3618,10 @@ export function mountEditor(root: HTMLElement): void {
     say(`${named ? `${baseName()}에 견줘 바뀐 곳` : '고친 곳'} ${index + 1}/${ids.length}${at < 0 ? (forward ? ' (처음으로 돌아왔습니다)' : ' (끝으로 갔습니다)') : ''}`);
   }
 
-  /** 글자모양은 고치기 창에서 고른 글자에 건다(문단만 · 아직 적용 안 한 글 고침이 있으면 막는다). */
-  function formatTarget(): { id: string; start: number; end: number } | null {
-    if (!selected || selectedCell || panel.hidden) {
-      say('글자모양: 쪽에서 문단을 누르고, 고치기 창에서 글자를 고른 뒤 누르세요.');
-      return null;
-    }
-    const [start, end] = selectionOffsets(panelText) ?? lastSelection ?? [0, 0];
-    if (start === end) {
-      say('글자모양을 걸 글자를 고치기 창에서 먼저 고르세요.');
-      return null;
-    }
-    const id = selected;
-    if (panelValue() !== view?.paragraphs.find((item) => item.id === id)?.text) {
-      say('글을 먼저 「적용」한 뒤 글자모양을 거세요.');
-      return null;
-    }
-    return { id, start, end };
-  }
-
-  root.querySelector('.panel-formats')!.addEventListener('click', async (event) => {
+  root.querySelector('.panel-formats')!.addEventListener('click', (event) => {
     const format = (event.target as HTMLElement).closest<HTMLButtonElement>('button[data-format]')
       ?.dataset.format as CharacterFormatDto | undefined;
-    if (!format) return;
-    if (panel.hidden) return void pageFormat(format);
-    const target = formatTarget();
-    if (!target) return;
-    await run('글자모양', () => editorToggleFormat(target.id, target.start, target.end, format));
-    openPanel(target.id);
-    selectOffsets(panelText, target.start, target.end);
-  });
-
-  // 도구 막대를 누르면 편집 창 선택이 풀린다 — 마지막 선택을 기억해 둔다.
-  document.addEventListener('selectionchange', () => {
-    const offsets = selectionOffsets(panelText);
-    if (offsets) lastSelection = offsets;
+    if (format) void pageFormat(format);
   });
 
   // Finder 에서 연 파일: 실행 직후 쌓인 것 한 번 · 이후엔 알림마다.
@@ -3704,7 +3630,6 @@ export function mountEditor(root: HTMLElement): void {
       const opened = await editorOpenPending();
       if (!opened) return;
       images.clear();
-      panel.hidden = true;
       caret = null;
       layout(opened, false);
     } catch (error) {
@@ -3963,7 +3888,6 @@ export function mountEditor(root: HTMLElement): void {
         const opened = await editorSetFinAmendments(changed.map(([item, state]) => [item.name, state]));
         if (opened) {
           images.clear();
-          panel.hidden = true;
           layout(opened, false);
           say(`보정서 상태를 바꿨습니다(${changed.length}건). 최종본을 새 기준으로 다시 열었습니다.`);
         }
@@ -4103,7 +4027,6 @@ export function mountEditor(root: HTMLElement): void {
       const opened = await pick();
       if (opened) {
         images.clear();
-        panel.hidden = true;
         layout(opened, false);
       } else say('');
     } catch (error) {
@@ -4123,7 +4046,6 @@ export function mountEditor(root: HTMLElement): void {
       }
       if (opened) {
         images.clear();
-        panel.hidden = true;
         layout(opened, false);
       } else say('');
     } catch (error) {
@@ -4218,7 +4140,6 @@ export function mountEditor(root: HTMLElement): void {
             const opened = await editorNewOpinion(action.text);
             if (opened) {
               images.clear();
-              panel.hidden = true;
               layout(opened, false);
             }
           }
@@ -4235,7 +4156,6 @@ export function mountEditor(root: HTMLElement): void {
           const opened = await editorOpenReadOnly();
           if (opened) {
             images.clear();
-            panel.hidden = true;
             layout(opened, false);
           }
         } catch (error) {
@@ -4271,7 +4191,6 @@ export function mountEditor(root: HTMLElement): void {
           const opened = await editorNewSpecification(asked.kind, asked.options);
           if (opened) {
             images.clear();
-            panel.hidden = true;
             layout(opened, false);
           } else say('');
         } catch (error) {
@@ -4285,7 +4204,6 @@ export function mountEditor(root: HTMLElement): void {
           const opened = await editorNewOpinion();
           if (opened) {
             images.clear();
-            panel.hidden = true;
             layout(opened, false);
           } else say('');
         } catch (error) {
@@ -4512,17 +4430,6 @@ export function mountEditor(root: HTMLElement): void {
         }));
         break;
       }
-      case 'apply':
-        if (selectedCell) {
-          const cell = selectedCell;
-          await run('칸 고치기', () => editorReplaceCellText(cell, panelValue()));
-          panel.hidden = true;
-        } else if (selected) {
-          const id = selected;
-          await run('고치기', () => editorReplaceText(id, panelValue()));
-          panel.hidden = true;
-        }
-        break;
       case 'math':
         openFigure('math');
         break;
@@ -4627,10 +4534,6 @@ export function mountEditor(root: HTMLElement): void {
         );
         break;
       }
-      case 'close':
-        panel.hidden = true;
-        selected = null;
-        break;
     }
   });
 }
@@ -4681,7 +4584,6 @@ export function standardName(name: string): string {
     plain
   );
 }
-const ITEM_HEADING = new RegExp(`^【(${ITEM_KINDS.join('|')}) [A-Za-z0-9]+】$`);
 
 /** 「3, 5-7」 → ['3', '5', '6', '7'] · 틀리면 null. 범위는 숫자만(번호 1000 개까지). */
 /** 이어진 번호를 범위로(【0070】~【0076】 · 도 9~13) — 숫자가 아닌 번호(3a)는 따로. */

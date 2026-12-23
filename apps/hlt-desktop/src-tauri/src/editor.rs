@@ -2014,24 +2014,6 @@ pub async fn editor_replace(
 }
 
 #[tauri::command]
-pub async fn editor_set_size(
-    window: Window,
-    state: State<'_, EditorState>,
-    paragraph_id: String,
-    start: usize,
-    end: usize,
-    size: u32,
-) -> Result<EditorViewDto, CoreError> {
-    with_session(&state, &window, |session| {
-        session.set_size(&paragraph_id, start, end, size)?;
-        {
-            let title = title(session);
-            Ok(view(session, title))
-        }
-    })
-}
-
-#[tauri::command]
 pub async fn editor_cell_text(
     window: Window,
     state: State<'_, EditorState>,
@@ -2146,20 +2128,6 @@ pub async fn editor_redo(
 ) -> Result<EditorViewDto, CoreError> {
     with_session(&state, &window, |session| {
         session.redo()?;
-        {
-            let title = title(session);
-            Ok(view(session, title))
-        }
-    })
-}
-
-#[tauri::command]
-pub async fn editor_number_paragraphs(
-    window: Window,
-    state: State<'_, EditorState>,
-) -> Result<EditorViewDto, CoreError> {
-    with_session(&state, &window, |session| {
-        session.number_paragraphs()?;
         {
             let title = title(session);
             Ok(view(session, title))

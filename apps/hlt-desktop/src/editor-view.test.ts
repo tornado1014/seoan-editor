@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 
-import { htmlRuns, landingOf, outlineTree, renderPage, richParagraph, selectOffsets, selectionOffsets, repeatedSentences, documentStats } from './editor-view';
+import { htmlRuns, landingOf, outlineTree, renderPage, richParagraph, repeatedSentences, documentStats } from './editor-view';
 import type { OutlineNode } from './editor-view';
 
 describe('renderPage', () => {
@@ -21,14 +21,13 @@ describe('renderPage', () => {
       images: [{ object_code: 7, image: 'image:0', x: 89.76, top: 182.04, width: 399.24, height: 475.32 }],
     };
     const host = document.createElement('div');
-    host.append(renderPage(page, 2, (code) => (code === 7 ? 'blob:x' : null), 'paragraph:4'));
+    host.append(renderPage(page, 2, (code) => (code === 7 ? 'blob:x' : null)));
     const glyphs = host.querySelectorAll<HTMLElement>('.nk-glyph');
     expect(glyphs[0].style.left).toBe('179.52px');
     expect(glyphs[0].style.fontWeight).toBe('bold');
     expect(glyphs[0].style.getPropertyValue('font-synthesis'), '바탕체엔 굵은 꼴이 없다 — 합성 굵게').toBe('weight');
     expect(glyphs[0].style.getPropertyValue('-webkit-text-stroke'), '윤곽선 흉내는 번진다').toBe('');
     expect(glyphs[1].style.top).toBe(`${(115.58 + 3.91) * 2}px`);
-    expect(host.querySelector('.nk-line')?.classList.contains('selected')).toBe(true);
     expect(glyphs[0].style.textDecoration, '밑줄은 글자마다 그리지 않는다').toBe('');
     const image = host.querySelector<HTMLImageElement>('img')!;
     expect(image.src).toBe('blob:x');
@@ -45,7 +44,7 @@ describe('underline', () => {
       lines: [{ top: 100, paragraph: 'p', glyphs: [{ ch: '가', x: 50, size: 12, style: 1, drop: 0 }, { ch: '나', x: 80, size: 12, style: 1, drop: 0 }], underlines: [[50, 92] as [number, number]] }],
     };
     const host = document.createElement('div');
-    host.append(renderPage(page, 2, () => null, null));
+    host.append(renderPage(page, 2, () => null));
     const bars = host.querySelectorAll<HTMLElement>('.nk-underline');
     expect(bars).toHaveLength(1);
     expect(bars[0].style.left).toBe('100px');
@@ -91,8 +90,8 @@ describe('outline', () => {
   });
 });
 
-describe('rich edit panel', () => {
-  it('shows formats and maps selections to character offsets', () => {
+describe('richParagraph', () => {
+  it('shows formats as sub, sup and span', () => {
     const host = document.createElement('div');
     document.body.append(host);
     host.append(
@@ -104,12 +103,6 @@ describe('rich edit panel', () => {
     expect(host.querySelector('sub')?.textContent).toBe('6');
     expect(host.querySelector('span')?.textContent).toBe('굵게');
     expect(host.textContent).toBe('R6는 굵게 끝');
-    selectOffsets(host, 4, 6);
-    expect(selectionOffsets(host)).toEqual([4, 6]);
-    selectOffsets(host, 0, 8);
-    expect(selectionOffsets(host)).toEqual([0, 8]);
-    selectOffsets(host, 2, 99);
-    expect(selectionOffsets(host)).toEqual([2, 8]);
   });
 });
 
