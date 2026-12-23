@@ -23,6 +23,8 @@ pub enum SubmitKind {
     SignShared,
     /// 청구항 인용 문제(`claim_citation_issues`).
     Citation,
+    /// 다중 인용 항을 다시 다중 인용(점검 페이지가 못 읽는 범위 · 「또는」 · 「선행 청구항들」 꼴) — 앱만 보는 규칙이라 확인용.
+    MultipleCitation,
     /// 【요약】 글이 권장 400자(공백 빼고)를 넘는다 — 실물 국내 최종본 224건 중 48건이 넘고도 접수됐다(확인용).
     AbstractLong,
     /// 【대표도】가 「도 N」이 아니거나 없는 도면을 가리킨다.
@@ -127,7 +129,11 @@ pub fn submission_checks(
             .map(|p| p.id.clone());
         SubmitIssue {
             code: None,
-            kind: SubmitKind::Citation,
+            kind: if issue.kind == CitationKind::RangeDuplicateMultiple {
+                SubmitKind::MultipleCitation
+            } else {
+                SubmitKind::Citation
+            },
             paragraph_id: id,
             detail: citation_detail(issue),
         }
@@ -153,6 +159,10 @@ pub enum Severity {
 
 /// 오류 = 매뉴얼 오류코드가 붙었고 「확인용」 넷이 아닌 것 · 청구항 인용 문제. 나머지는 경고.
 pub fn severity(issue: &SubmitIssue) -> Severity {
+    // 앱만 보는 새 규칙은 실물 최종본으로 다시 재기 전까지 경고다.
+    if matches!(issue.kind, SubmitKind::MultipleCitation) {
+        return Severity::Warning;
+    }
     let coded = issue
         .code
         .is_some_and(|code| !crate::kipo_rules::CONFIRM_ONLY.contains(&code));
@@ -500,6 +510,9 @@ fn citation_detail(issue: &CitationIssue) -> String {
         CitationKind::RangeMisReference => "범위 안에 자기 항 · 뒤 항 · 없는 항",
         CitationKind::AndCitation => "「및 · 과 · 와」로 묶어 인용(택일적이 아닙니다)",
         CitationKind::RangeNoAlternative => "범위 인용 뒤에 「어느」가 없습니다",
+        CitationKind::RangeDuplicateMultiple => {
+            "다중 인용 항을 다시 다중 인용하는지 보세요(중복 다중참조 · 점검 페이지는 못 잡는 꼴)"
+        }
     };
     format!("청구항 {}: {what}({cited})", issue.claim)
 }
@@ -1453,6 +1466,42 @@ mod tests {
             ]
         );
         assert_eq!(sign_table(&paragraphs).len(), 1);
+    }
+
+    /// 앱만 읽는 꼴의 중복 다중참조는 따로 된 종류(경고)로, 나머지 인용 문제는 그대로 오류로 낸다.
+    #[test]
+    fn multiple_on_multiple_the_page_cannot_read_is_a_warning() {
+        let paragraphs = doc(&[
+            ("【청구범위】", None),
+            ("【청구항 4】", None),
+            ("장치.", None),
+        ]);
+        let citation = |kind| CitationIssue {
+            claim: 4,
+            kind,
+            cited: vec![1, 3],
+        };
+        let found: Vec<(SubmitKind, Severity, Option<String>, bool)> = submission_checks(
+            &paragraphs,
+            &[
+                citation(CitationKind::DuplicateMultiple),
+                citation(CitationKind::RangeDuplicateMultiple),
+            ],
+        )
+        .into_iter()
+        .map(|i| {
+            let named = i.detail.starts_with("청구항 4: ") && i.detail.ends_with("(제1항, 제3항)");
+            (i.kind, severity(&i), i.paragraph_id, named)
+        })
+        .collect();
+        let at = Some("p1".to_string());
+        assert_eq!(
+            found,
+            [
+                (SubmitKind::Citation, Severity::Error, at.clone(), true),
+                (SubmitKind::MultipleCitation, Severity::Warning, at, true),
+            ]
+        );
     }
 
     /// 표 바로 뒤에 붙은 【부호의 설명】 · 【청구범위】도 절을 연다(표 문단의 꼬리로 온다).

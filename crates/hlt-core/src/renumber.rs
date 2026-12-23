@@ -349,6 +349,11 @@ fn counts(chars: &[char], end: usize, kind: Kind) -> bool {
     })
 }
 
+/// 인용 검사가 쓴다: `end`(번호 끝) 뒤가 개수 · 치수를 세는 말인가.
+pub(crate) fn counts_things(chars: &[char], end: usize) -> bool {
+    counts(chars, end, Kind::Claim)
+}
+
 /// 「항」 없이 이어진 「제N」이 차례말인가(「제1항과 제3 부재」). 번호로 끝나거나 다른 번호 · 「중」 · 「에」로 이어지면 인용이다.
 fn ordinal(chars: &[char], end: usize) -> bool {
     if link(chars, end).is_some_and(|(_, next)| {

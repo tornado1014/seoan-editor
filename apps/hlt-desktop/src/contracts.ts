@@ -357,7 +357,7 @@ export const editorReplaceTexts = (edits: [string, string][]) => invoke<EditorVi
 export type SignRowDto = { sign: string; names: [string, number][]; listed: string | null; count: number; first: string | null };
 export const editorSignTable = () => invoke<SignRowDto[]>('editor_sign_table');
 export const editorSaveCsv = (name: string, text: string) => invoke<string | null>('editor_save_csv', { name, text });
-/** 청구항 인용 문제. 앞 넷은 특허로 점검 페이지와 같은 판정 · 뒤 셋은 앱만 보는 규칙. */
+/** 청구항 인용 문제. 앞 넷은 특허로 점검 페이지와 같은 판정 · 뒤 넷은 앱만 보는 규칙. */
 export type CitationKindDto =
   | 'mis_reference'
   | 'removed'
@@ -365,7 +365,8 @@ export type CitationKindDto =
   | 'no_alternative'
   | 'range_mis_reference'
   | 'and_citation'
-  | 'range_no_alternative';
+  | 'range_no_alternative'
+  | 'range_duplicate_multiple';
 export type CitationIssueDto = { claim: number; kind: CitationKindDto; cited: number[] };
 export const editorClaimIssues = () => invoke<CitationIssueDto[]>('editor_claim_issues');
 /** 청구항 나무: 항 번호 → 인용하는 앞 항(빈 = 독립항). */
@@ -378,6 +379,7 @@ export type SubmitKindDto =
   | 'sign_names'
   | 'sign_shared'
   | 'citation'
+  | 'multiple_citation'
   | 'abstract_long'
   | 'representative'
   | 'representative_missing'

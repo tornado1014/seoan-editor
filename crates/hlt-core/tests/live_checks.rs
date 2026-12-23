@@ -35,6 +35,10 @@ fn severity_splits_coded_rules_from_confirm_only_ones() {
         severity(&issue(SubmitKind::Citation, None)),
         Severity::Error
     );
+    // 앱만 보는 확인용 규칙.
+    for kind in [SubmitKind::MultipleCitation] {
+        assert_eq!(severity(&issue(kind, None)), Severity::Warning, "{kind:?}");
+    }
 }
 
 /// 빈 식별번호 · 겹친 공백 · 청구항 인용 문제가 있는 세션(고침 둘).
