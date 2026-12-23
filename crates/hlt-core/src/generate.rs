@@ -510,7 +510,8 @@ fn amendment_wipo_ids(document: &HmlDocument, body: &crate::HltBodyPlan) -> Vec<
         "+" => Some(u32::MAX),
         number => number.parse().ok(),
     };
-    let carries = |text: &str| {
+    let carries = |paragraph: &crate::HmlParagraph| {
+        let text = paragraph.text.trim_matches('\u{c}').trim();
         ["【표 ", "【수학식 ", "【화학식 "]
             .iter()
             .any(|head| text.starts_with(head))
@@ -519,13 +520,13 @@ fn amendment_wipo_ids(document: &HmlDocument, body: &crate::HltBodyPlan) -> Vec<
     let paragraphs = &document.paragraphs;
     let mut moved: Option<usize> = None;
     for (index, paragraph) in paragraphs.iter().enumerate() {
-        let text = paragraph.text.trim_matches('\u{c}').trim();
-        let number = if carries(text) && paragraph.number.is_none() {
+        let number = if carries(paragraph) && paragraph.number.is_none() {
             // 제 아래(이어진 표 · 식 표제는 건너뛴 첫 문단)의 번호만 옮긴다 — 보정하면서 새로 넣은 표제가 뒤 절 문단의
-            // 번호를 가져가면 그 문단이 번호를 잃는다.
+            // 번호를 가져가면 그 문단이 번호를 잃는다. 바로 이어진 표의 앞 표 문단은 뒤 표의 표제(【표 2】)를 꼬리로 들 뿐
+            // 제 번호가 있는 표다 — 건너뛰지 않는다.
             let next = paragraphs[index + 1..]
                 .iter()
-                .position(|next| !carries(next.text.trim_matches('\u{c}').trim()))
+                .position(|next| next.table_id.is_some() || !carries(next))
                 .map(|offset| index + 1 + offset)
                 .filter(|next| paragraphs[*next].number.is_some());
             moved = next;

@@ -697,6 +697,8 @@ const FOLDED: [&str; 8] = [
 fn export_losses(paragraphs: &[EditorParagraph]) -> Vec<SubmitIssue> {
     let mut out = Vec::new();
     let mut at = 0;
+    // 지금 든 항목(【표 N】 · 식 표제는 항목을 바꾸지 않는다).
+    let mut item = "";
     while at < paragraphs.len() {
         let p = &paragraphs[at];
         at += 1;
@@ -718,6 +720,21 @@ fn export_losses(paragraphs: &[EditorParagraph]) -> Vec<SubmitIssue> {
         };
         let name = normalize(raw);
         let base = split_number(&name).0;
+        let carrier = matches!(base, "표" | "수학식" | "화학식" | "반응식");
+        if !carrier {
+            item = raw;
+        }
+        if carrier
+            && crate::export_kipo::holds_no_headings(&format!("【{item}】"))
+            && body.clone().any(filled)
+        {
+            push(
+                SubmitKind::HeadingFolded,
+                format!(
+                    "【{raw}】 — 【{item}】 안에 있어, 서안의 제출파일에서는 이 표제부터의 내용이 【{item}】에서 빠지고 발명의 설명 끝에 붙습니다. 표제를 지우고 내용만 두세요"
+                ),
+            );
+        }
         if base == "표" {
             if !table && body.clone().any(filled) {
                 // 바로 아래 문단만 표 제목 자리로 가서 사라진다 — 빈 줄이면 그 뒤 글은 제 문단으로 남는다.
@@ -755,7 +772,9 @@ fn export_losses(paragraphs: &[EditorParagraph]) -> Vec<SubmitIssue> {
                         "【{raw}】 — 서안의 제출파일에는 이 항목이 따로 실리지 않고 내용이 앞 항목 끝에 붙습니다. 이 항목이 있는 제출파일은 통특기에서 만드세요"
                     ),
                 );
-            } else if base == "반응식" {
+            } else if base == "반응식"
+                && !crate::export_kipo::holds_no_headings(&format!("【{item}】"))
+            {
                 push(
                     SubmitKind::HeadingDropped,
                     format!(
