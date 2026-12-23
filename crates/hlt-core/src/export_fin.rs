@@ -303,11 +303,11 @@ pub fn build_amendment_dta_with_images(
     Ok(buffer)
 }
 
-/// 보정 후 HLT 를 낸 것: KIPO XML(번호 = 식별번호) · 그림 묶음(이름 → 그림 레코드 픽셀) · 거절 까닭(있으면 그대로 낼 수 없다).
+/// 보정 후 HLT 를 낸 것: KIPO XML(번호 = 식별번호) · 그림 묶음(이름 → 그림 레코드 픽셀) · 거절할 자리(있으면 그대로 낼 수 없다).
 type AfterExport = (
     KipoExport,
     BTreeMap<String, HltImagePayload>,
-    Option<CoreError>,
+    Vec<crate::export_kipo::Refusal>,
 );
 
 fn export_after(path: &Path, kipo: &KipoExportOptions) -> Result<AfterExport, CoreError> {
@@ -342,8 +342,8 @@ fn export_after(path: &Path, kipo: &KipoExportOptions) -> Result<AfterExport, Co
         number_by_id: true,
         ..kipo.clone()
     };
-    let (export, refusal) =
-        crate::export_kipo::export_with_refusal(&document, &formats, &cell_formats, &kipo)?;
+    let (export, refusals) =
+        crate::export_kipo::export_with_refusals(&document, &formats, &cell_formats, &kipo)?;
     let codes: BTreeMap<&str, u32> = document
         .images
         .iter()
@@ -357,41 +357,35 @@ fn export_after(path: &Path, kipo: &KipoExportOptions) -> Result<AfterExport, Co
             .ok_or_else(|| fin_error("missing_payload"))?;
         payloads.insert(image.file.clone(), payload.clone());
     }
-    Ok((export, payloads, refusal))
+    Ok((export, payloads, refusals))
 }
 
-/// 서안이 이 최종본을 열어 아무것도 고치지 않고 다시 냈을 때의 XML.
+/// 서안이 이 최종본을 열어 아무것도 고치지 않고 다시 냈을 때의 XML 과 거절할 자리.
 fn reread_final(
-    before_xml: &str,
-    before: &BTreeMap<ElementKey, Option<String>>,
+    xml: &str,
     stored: &BTreeMap<String, Vec<u8>>,
-) -> Result<String, CoreError> {
-    let xml = rebuild_xml(before_xml, before)?;
+) -> Result<(String, Vec<crate::export_kipo::Refusal>), CoreError> {
     let work = tempfile::tempdir().map_err(|_| fin_error("work"))?;
     // 큰 문서 확인은 부른 쪽이 이 최종본을 열 때 이미 거쳤다.
     crate::cancel::allow_large_path(work.path());
     let output = work.path().join("reread.HLT");
     let kipo = KipoExportOptions {
-        paragraph_numbers: crate::package::hlt_without_pictures(
-            &xml,
-            stored,
-            work.path(),
-            &output,
-        )?,
+        paragraph_numbers: crate::package::hlt_without_pictures(xml, stored, work.path(), &output)?,
         ..KipoExportOptions::default()
     };
-    Ok(export_after(&output, &kipo)?.0.xml)
+    let (export, _, refusals) = export_after(&output, &kipo)?;
+    Ok((export.xml, refusals))
 }
 
-/// 보정 항목이 사용자가 고친 것인지 가른다. 고치지 않고 다시 낸 것(`reread`)이 최종본과 어긋나는 자리는 서안이 못 읽은
-/// 것이다 — 그대로 두면 손대지 않은 문단을 지우는 보정서가 나가니 그 번호를 대고 거절한다. 내용은 같은데 적는 꼴만
-/// 다른 항목 · 최종본에 없던 번호가 글 없이 생긴 항목(표 뒤에 바로 표제가 오는 빈 꼬리 줄)은 고친 것이 아니니 뺀다.
+/// 보정 항목이 사용자가 고친 것인지 가른다. 고치지 않고 다시 낸 것(`reread`)과 같으면 손대지 않은 것이니 뺀다 — 서안이
+/// 최종본과 다르게 읽은 자리도 그렇다(보정서는 고친 항목만 담으니 그 자리는 최종본 그대로 남는다). 다르게 읽은 자리를
+/// 고쳤으면 무엇을 고쳤는지 최종본에 견줄 수 없다(칸 안의 줄 바꿈처럼 못 읽은 내용까지 지운다) — 그 번호를 대고 거절한다.
 fn drop_or_refuse_unread(
     entries: &mut Vec<AmendmentEntry>,
     before: &BTreeMap<ElementKey, Option<String>>,
     after: &BTreeMap<ElementKey, String>,
     reread: &BTreeMap<ElementKey, String>,
-    same_images: impl Fn(&str, &str) -> bool,
+    kept_images: impl Fn(&str, &str) -> bool,
 ) -> Result<(), CoreError> {
     let mut unread = Vec::new();
     entries.retain(|entry| {
@@ -403,46 +397,71 @@ fn drop_or_refuse_unread(
         let key = (rank, number.len(), number);
         let old = before.get(&key).and_then(Option::as_deref);
         let (new, ours) = (after.get(&key), reread.get(&key));
-        let untouched =
-            matches!((new, ours), (Some(new), Some(ours)) if comparable(new) == comparable(ours));
+        let untouched = match (new, ours) {
+            (Some(new), Some(ours)) => {
+                comparable(new) == comparable(ours) && kept_images(old.unwrap_or_default(), new)
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        if untouched {
+            return false;
+        }
         let read = match (old, ours) {
             (Some(old), Some(ours)) => same_content(old, ours),
             (Some(_), None) => false,
-            (None, Some(ours)) => !untouched || is_blank(ours),
+            // 최종본에 없는 번호: 글이 있으면 다른 자리의 글을 잘못 앉힌 것 · 비었으면 표 뒤의 빈 꼬리 줄에 새로 쓴 것.
+            (None, Some(ours)) => is_blank(ours),
             (None, None) => true,
         };
         if !read {
             unread.push(item_name(&key));
-            return true;
         }
-        !(untouched && new.is_some_and(|new| same_images(old.unwrap_or_default(), new)))
+        true
     });
     if unread.is_empty() {
         return Ok(());
     }
-    let place = unread.join(", ");
+    Err(unread_error(&unread.join(", ")))
+}
+
+/// 고친 자리를 서안이 최종본과 다르게 읽어 보정서에 실을 수 없다.
+fn unread_error(place: &str) -> CoreError {
     let mut error = fin_error("amendment_unread");
     error.message = format!(
-        "{place} — 서안이 이 최종본의 이 자리를 그대로 읽지 못해 보정서를 만들 수 없습니다. 통특기에서 보정서를 만드세요"
+        "{place} — 고친 자리인데 서안이 최종본을 그대로 읽지 못한 곳이라 보정서에 실을 수 없습니다. 이 자리는 통특기에서 보정하세요"
     );
-    error.details.insert("where".into(), place);
-    Err(error)
+    error.details.insert("where".into(), place.into());
+    error
+}
+
+/// 같은 번호의 요소를 모두 이은 것(번호 → 비지 않은 개수 · 이은 마크업).
+fn joined_elements(xml: &str) -> BTreeMap<ElementKey, (usize, String)> {
+    let mut joined: BTreeMap<ElementKey, (usize, String)> = BTreeMap::new();
+    for (key, markup) in element_list(xml) {
+        let (count, all) = joined.entry(key).or_default();
+        *count += usize::from(!is_blank(&markup));
+        all.push_str(&markup);
+    }
+    joined
 }
 
 /// 보정서는 번호로 자리를 찾으니 같은 번호가 둘이면 하나만 실린다 — 보정하면서 넣은 표 · 식(번호가 없어 뒤 문단의
-/// 번호와 겹친다) · 같은 번호로 넣은 청구항 · 도면의 둘째 그림이 말없이 사라진다. 전부터 겹쳐 있던 번호는 그대로 둔다.
-fn refuse_repeated(before_xml: &str, after_xml: &str) -> Result<(), CoreError> {
-    let count = |xml: &str| {
-        let mut counts: BTreeMap<ElementKey, usize> = BTreeMap::new();
-        for (key, markup) in element_list(xml) {
-            *counts.entry(key).or_default() += usize::from(!is_blank(&markup));
-        }
-        counts
-    };
-    let before = count(before_xml);
-    let repeated: Vec<String> = count(after_xml)
+/// 번호와 겹친다) · 같은 번호로 넣은 청구항 · 도면의 둘째 그림이 말없이 사라진다. 전부터 그렇던 번호(`before` 에 이만큼
+/// 있고 `kept` 가 그대로라 하는 것)는 둔다.
+fn refuse_repeated(
+    before: &BTreeMap<ElementKey, (usize, String)>,
+    after: &BTreeMap<ElementKey, (usize, String)>,
+    kept: impl Fn(&ElementKey, &str, &str) -> bool,
+) -> Result<(), CoreError> {
+    let repeated: Vec<String> = after
         .iter()
-        .filter(|(key, count)| **count > before.get(*key).copied().unwrap_or_default().max(1))
+        .filter(|(key, (count, markup))| {
+            *count > 1
+                && !before
+                    .get(*key)
+                    .is_some_and(|(own, before)| own >= count && kept(key, before, markup))
+        })
         .map(|(key, _)| item_name(key))
         .collect();
     if repeated.is_empty() {
@@ -487,6 +506,7 @@ fn not_in_amendment(before_xml: &str, after: &KipoExport) -> Vec<String> {
     if after.sequence_file.is_some() && !before_xml.contains("<sequence-list-doc>") {
         out.push("서열목록".to_string());
     }
+    out.extend(after.dropped_headings.iter().cloned());
     out
 }
 
@@ -1282,11 +1302,15 @@ pub fn export_amendment_path(
         .into_iter()
         .map(|(key, markup)| (key, Some(markup)))
         .collect();
-    let (after_export, payloads, refusal) = export_after(after, kipo)?;
-    if let Some(error) = refusal {
-        return Err(error);
+    let (after_export, payloads, refusals) = export_after(after, kipo)?;
+    if let Some(refusal) = refusals.into_iter().next() {
+        return Err(refusal.error);
     }
-    refuse_repeated(&before_xml, &after_export.xml)?;
+    refuse_repeated(
+        &joined_elements(&before_xml),
+        &joined_elements(&after_export.xml),
+        |_, _, _| true,
+    )?;
     let after = amendable_elements(&after_export.xml);
     let entries = diff_elements(&before, &after);
     let amended = entries.iter().filter(|entry| entry.status == "A").count();
@@ -1613,7 +1637,7 @@ pub fn export_amendment_from_fin(
         return Err(fin_error("before_claims"));
     }
     // 그림을 픽셀째 읽으니 그림마다 jpg/tif 가 갈린다(`export_kipo::image_format` — 풀리면 jpg · 통특기 보정서의 jpg 와 같다).
-    let (after_export, payloads, refusal) = export_after(after, kipo)?;
+    let (after_export, payloads, mut refusals) = export_after(after, kipo)?;
     let after = amendable_elements(&without_sequence(&after_export.xml));
     let reopened = before.clone();
     let compared = amendable_elements(&without_sequence(&before_xml));
@@ -1638,38 +1662,74 @@ pub fn export_amendment_from_fin(
     // 그림만 바뀐 요소도 바뀐 것이다(수식 그림 교체 → `p A 0150` · 글자·태그 차례로는 같다).
     // 크기(he · wi mm)만 바꾼 그림도 — 통특기는 도면 크기만 바꾼 것을 `figure A` 로 냈다. 손대지 않은 그림도
     // 우리 값이 통특기 값과 반올림으로 1 어긋난다(실물 78건 중 29건 · 1 넘게는 0건) → 1 넘게 달라야 바뀐 것.
-    let same_images = |old: &str, new: &str| {
-        let (old_sizes, new_sizes) = (image_sizes(old), image_sizes(new));
-        let (old, new) = (image_files(old), image_files(new));
-        old.len() == new.len()
-            && old_sizes
-                .iter()
-                .zip(&new_sizes)
-                .all(|(old, new)| old.0.abs_diff(new.0) <= 1 && old.1.abs_diff(new.1) <= 1)
-            && old.iter().zip(&new).all(|(old, new)| {
-                matches!(
-                    (stored.get(*old), payloads.get(*new)),
-                    (Some(stored), Some(payload)) if same_image(stored, payload)
-                )
+    // `new` 의 그림이 모두 `old` 에 그 차례 · 그 크기로 있던 것인가.
+    let kept_images = |old: &str, new: &str| {
+        let sizes = image_sizes(old);
+        let mut old = image_files(old).into_iter().zip(sizes);
+        let sizes = image_sizes(new);
+        image_files(new).into_iter().zip(sizes).all(|(new, size)| {
+            old.any(|(old, was)| {
+                was.0.abs_diff(size.0) <= 1
+                    && was.1.abs_diff(size.1) <= 1
+                    && matches!(
+                        (stored.get(old), payloads.get(new)),
+                        (Some(stored), Some(payload)) if same_image(stored, payload)
+                    )
             })
+        })
+    };
+    let same_images = |old: &str, new: &str| {
+        image_files(old).len() == image_files(new).len() && kept_images(old, new)
     };
     let mut entries = diff_elements_by(&before, &after, |old, new| {
         comparable(old) == comparable(new) && same_images(old, new)
     });
     let mut not_included = not_in_amendment(&before_xml, &after_export);
     if !entries.is_empty() || !not_included.is_empty() {
-        let reread = reread_final(&before_xml, &reopened, &stored)?;
+        let rebuilt = rebuild_xml(&before_xml, &reopened)?;
+        let (reread, own) = reread_final(&rebuilt, &stored)?;
         // 서안이 다르게 읽은 대표도는 사용자가 바꾼 것이 아니다.
         let same_figure =
             representative_figure(&reread) == representative_figure(&after_export.xml);
         not_included.retain(|name| name != "대표도" || !same_figure);
+        // 그림이 여럿인 도면은 `<figure>` 하나를 둘로 다시 내니, 겹친 번호는 다시 낸 것과 견준다.
+        let pictures = joined_elements(&rebuilt);
+        refuse_repeated(
+            &joined_elements(&reread),
+            &joined_elements(&after_export.xml),
+            |key, ours, new| {
+                let old = pictures.get(key).map_or("", |(_, markup)| markup.as_str());
+                comparable(ours) == comparable(new) && kept_images(old, new)
+            },
+        )?;
         let reread = amendable_elements(&reread);
-        drop_or_refuse_unread(&mut entries, &before, &after, &reread, same_images)?;
+        drop_or_refuse_unread(&mut entries, &before, &after, &reread, kept_images)?;
+        // 최종본에 본디 있던 자리(【표 1】 아래에 그림으로 넣은 표)는 손대지 않았으면 보정서에 안 실리니 막을 까닭이 없다.
+        // 그 자리가 그대로 없으면 지우거나 고친 것이다 — XML 에 안 나오는 내용이라 위에서 안 걸리니 여기서 거절한다.
+        for own in own {
+            let at = refusals
+                .iter()
+                .position(|refusal| {
+                    refusal.error.details == own.error.details
+                        && comparable(&refusal.dropped) == comparable(&own.dropped)
+                        && kept_images(&rebuilt, &refusal.dropped)
+                })
+                .ok_or_else(|| {
+                    unread_error(own.error.details.get("where").map_or("", String::as_str))
+                })?;
+            refusals.remove(at);
+        }
+    } else {
+        // 바뀐 항목이 없어 보여도 겹친 번호가 가렸을 수 있다.
+        refuse_repeated(
+            &joined_elements(&before_xml),
+            &joined_elements(&after_export.xml),
+            |_, _, _| true,
+        )?;
     }
-    if let Some(error) = refusal {
-        return Err(error);
+    if let Some(refusal) = refusals.into_iter().next() {
+        return Err(refusal.error);
     }
-    refuse_repeated(&before_xml, &after_export.xml)?;
     if entries.is_empty() {
         if not_included.is_empty() {
             return Err(fin_error("amendment_empty"));

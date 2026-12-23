@@ -82,6 +82,8 @@ pub struct KipoExport {
     pub numbered_by_id: bool,
     /// 【서열목록】 첨부 줄의 경로 — hlz 에 `st26sdosl.xml` 로 싣는다(`build_hlz`).
     pub sequence_file: Option<String>,
+    /// 최종본을 고치며 새로 쓴 표제 가운데 제출파일에 제자리가 없어 글자가 빠진 것(【실시예 N】 …). 보정서가 알린다.
+    pub dropped_headings: Vec<String>,
 }
 
 /// 최종본 편집에서 새로 생긴 문단의 식별번호(붙여넣기로 쪼갠 문단).
@@ -116,6 +118,8 @@ struct Section {
     element: &'static str,
     /// 이 절을 감싸는 상위 요소. `【발명의 내용】` 계열이 `summary-of-invention` 을 쓴다.
     parent: Option<&'static str>,
+    /// 표제 글. 오류에서 자리를 댄다.
+    heading: String,
     body: String,
 }
 
@@ -125,22 +129,29 @@ pub fn export_kipo_xml(
     cell_formats: &CellFormatInventory,
     options: &KipoExportOptions,
 ) -> Result<KipoExport, CoreError> {
-    let (export, refusal) = export_with_refusal(document, formats, cell_formats, options)?;
-    match refusal {
-        Some(error) => Err(error),
+    let (export, refusals) = export_with_refusals(document, formats, cell_formats, options)?;
+    match refusals.into_iter().next() {
+        Some(refusal) => Err(refusal.error),
         None => Ok(export),
     }
 }
 
-/// XML 과 「이대로 내면 내용이 사라지거나 깨지는 자리」(첫 하나). 보정서 안전망은 거절할 문서도 끝까지 읽어 봐야
+/// 이대로 내면 내용이 사라지거나 깨지는 자리. `dropped` = XML 에 안 실린 내용(보정서가 최종본에 본디 있던 것인지 견준다).
+#[derive(Debug)]
+pub(crate) struct Refusal {
+    pub error: CoreError,
+    pub dropped: String,
+}
+
+/// XML 과 거절할 자리(문서 차례). 보정서 안전망은 거절할 문서도 끝까지 읽어 봐야
 /// 어느 번호가 어긋났는지 안다 — 제출 경로는 모두 [`export_kipo_xml`] 로 거절을 받는다.
-pub(crate) fn export_with_refusal(
+pub(crate) fn export_with_refusals(
     document: &InspectDocument,
     formats: &FormatInventory,
     cell_formats: &CellFormatInventory,
     options: &KipoExportOptions,
-) -> Result<(KipoExport, Option<CoreError>), CoreError> {
-    let mut refusal: Option<CoreError> = None;
+) -> Result<(KipoExport, Vec<Refusal>), CoreError> {
+    let mut refusals: Vec<Refusal> = Vec::new();
     let cell_spans: BTreeMap<&str, &CellFormatRecord> = cell_formats
         .cells
         .iter()
@@ -267,6 +278,7 @@ pub(crate) fn export_with_refusal(
     let mut table_index = 0_usize;
     // 절 첫머리의 새 문단(앞에 이을 번호 문단이 없다) — 다음 번호 문단 앞에 붙인다.
     let mut pending_new: Vec<String> = Vec::new();
+    let mut dropped_headings: Vec<String> = Vec::new();
     // 【수학식 N】·【화학식 N】 표제 바로 뒤 문단 하나만 식이다(뒤 「여기서, …」 문단은 같은 절이어도 본문).
     let mut formula_pending: Option<&'static str> = None;
     let mut figure_count = 0_u32;
@@ -302,7 +314,7 @@ pub(crate) fn export_with_refusal(
     for paragraph in &expanded {
         let raw = paragraph.text.trim_matches(PAGE_BREAK).trim();
         if is_marker(raw) && !(has_number(paragraph) && literal(raw)) {
-            leftover_title(&mut table_title, &marker, &mut refusal);
+            leftover_title(&mut table_title, &marker, &mut refusals);
             flush_claim(
                 &mut claims,
                 &mut claim_list,
@@ -317,6 +329,9 @@ pub(crate) fn export_with_refusal(
             );
             sync(&mut counter, paragraph);
             owed = has_number(paragraph);
+            if paragraph.wipo_id == Some(NEW_PARAGRAPH_ID) && literal(raw) {
+                dropped_headings.push(raw.to_string());
+            }
             // 새 문단만 있는 절(이을 번호 문단이 없다): 통특기는 절 요소 통째 보정을 내는데 번호가 `65535`(0xFFFFFFFF 의 16비트)다
             // (`<AmendBody elementName="technical-field" status="A"><technical-field><p num="65535">…`). 따라 하지 않고 거절한다.
             if !pending_new.is_empty() {
@@ -340,6 +355,7 @@ pub(crate) fn export_with_refusal(
                 sections.push(Section {
                     element,
                     parent,
+                    heading: marker.trim().to_string(),
                     body: String::new(),
                 });
             }
@@ -385,12 +401,13 @@ pub(crate) fn export_with_refusal(
         if paragraph.text.contains(ROW_END) && text_only(&marker) {
             table_index += 1;
             if drops_table(&marker, &paragraph.text) {
-                refusal.get_or_insert_with(|| {
-                    refused(
+                refusals.push(Refusal {
+                    error: refused(
                         "table_in_section",
                         &marker,
                         "이 항목에는 표를 실을 수 없습니다. 표를 글로 풀어 쓰거나 본문의 【표 N】으로 옮기세요",
-                    )
+                    ),
+                    dropped: paragraph.text.clone(),
                 });
                 continue;
             }
@@ -434,12 +451,13 @@ pub(crate) fn export_with_refusal(
                 continue;
             }
             if !invention_title.is_empty() {
-                refusal.get_or_insert_with(|| {
-                    refused(
+                refusals.push(Refusal {
+                    error: refused(
                         "title_paragraphs",
                         &marker,
                         "명칭이 두 문단 이상이라 하나만 실립니다. 한 문단으로 붙이세요",
-                    )
+                    ),
+                    dropped: markup,
                 });
                 continue;
             }
@@ -656,7 +674,14 @@ pub(crate) fn export_with_refusal(
                         .is_some_and(|(_, after)| after.trim().is_empty())
                 });
             if numbered_by_id && !only_images {
-                refusal.get_or_insert_with(|| export_error("formula_not_image"));
+                refusals.push(Refusal {
+                    error: refused(
+                        "formula_not_image",
+                        &marker,
+                        "보정서는 식 자리에 그림만 받습니다. 식을 그림으로 바꾸고 글은 다른 문단으로 옮기세요",
+                    ),
+                    dropped: String::new(),
+                });
             }
             markup = format!(
                 "<{element} num=\"{}\">{markup}</{element}>",
@@ -670,7 +695,7 @@ pub(crate) fn export_with_refusal(
             format!("<p num=\"{counter:04}\">{markup}</p>\n"),
         )?;
     }
-    leftover_title(&mut table_title, &marker, &mut refusal);
+    leftover_title(&mut table_title, &marker, &mut refusals);
     flush_claim(
         &mut claims,
         &mut claim_list,
@@ -696,7 +721,14 @@ pub(crate) fn export_with_refusal(
             // 보정서는 내용 없는 절을 서식 오류로 거절한다(예: 【기술분야】 유일 문단 삭제 →
             // 「E-248 : (기술분야) 해당내용이 없습니다.」 · 보정서 안 나옴).
             if numbered_by_id && !section.element.is_empty() {
-                refusal.get_or_insert_with(|| export_error("section_empty"));
+                refusals.push(Refusal {
+                    error: refused(
+                        "section_empty",
+                        &section.heading,
+                        "내용이 없으면 통특기가 보정서를 받지 않습니다. 한 문단은 남겨 두세요",
+                    ),
+                    dropped: String::new(),
+                });
             }
             continue;
         }
@@ -785,8 +817,9 @@ pub(crate) fn export_with_refusal(
         figure_count,
         numbered_by_id,
         sequence_file: sequence.map(|(_, path)| path),
+        dropped_headings,
     };
-    Ok((export, refusal))
+    Ok((export, refusals))
 }
 
 /// 이 표제 아래의 표 `text` 는 내용이 빠지는가 — 제출 전 점검도 이것으로 가른다. 【도 N】 에서 그림만 늘어놓은 표는
@@ -820,14 +853,15 @@ fn text_only(marker: &str) -> bool {
 
 /// 【표 N】 바로 아래 글은 표의 `<title>` 이 되려고 들고 있다. 표 없이 절이 끝나면 갈 곳이 없어 사라진다 → 거절.
 /// 비워 두지 않으면 다음 【표 N】 의 제목 자리까지 차지한다.
-fn leftover_title(title: &mut Option<String>, marker: &str, refusal: &mut Option<CoreError>) {
-    if title.take().is_some_and(|markup| !markup.trim().is_empty()) {
-        refusal.get_or_insert_with(|| {
-            refused(
+fn leftover_title(title: &mut Option<String>, marker: &str, refusals: &mut Vec<Refusal>) {
+    if let Some(dropped) = title.take().filter(|markup| !markup.trim().is_empty()) {
+        refusals.push(Refusal {
+            error: refused(
                 "table_without_table",
                 marker,
                 "아래에 표가 없어 내용이 제출파일에서 빠집니다. 표를 넣거나 표제를 지우세요",
-            )
+            ),
+            dropped,
         });
     }
 }
@@ -1511,14 +1545,14 @@ mod table_order_tests {
         let path = session.materialize().unwrap();
         let document = crate::inspect_path(&path, Default::default()).unwrap();
         let (formats, cell_formats) = crate::inspect_format_inventories(&path).unwrap();
-        let (export, refusal) = super::export_with_refusal(
+        let (export, refusals) = super::export_with_refusals(
             &document,
             &formats,
             &cell_formats,
             &super::KipoExportOptions::default(),
         )
         .unwrap();
-        assert_eq!(refusal.unwrap().details["reason"], "table_in_section");
+        assert_eq!(refusals[0].error.details["reason"], "table_in_section");
         assert_eq!(export.xml.matches("<tables ").count(), 1);
         assert!(export.xml.contains("cols=\"3\""), "{}", export.xml);
     }

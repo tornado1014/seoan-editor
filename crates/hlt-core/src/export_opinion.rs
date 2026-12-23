@@ -187,6 +187,7 @@ pub(crate) fn export_opinion_xml_path(
         numbered_by_id: false,
         images: Vec::new(),
         sequence_file: None,
+        dropped_headings: Vec::new(),
     })
 }
 

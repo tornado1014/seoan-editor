@@ -209,7 +209,11 @@ fn an_opinion_keeps_quoted_headings() {
     let hlz = temp.path().join("의견서.hlz");
     std::fs::write(&hlz, export.hlz).unwrap();
     let mut reopened = EditorSession::open(&hlz).unwrap();
-    assert_eq!(xml_of(&reopened.materialize().unwrap()), xml, "열기 → 다시 내기 왕복");
+    assert_eq!(
+        xml_of(&reopened.materialize().unwrap()),
+        xml,
+        "열기 → 다시 내기 왕복"
+    );
 }
 
 /// 의견서의 그림 · 표는 제출 XML 로 옮길 수 없다: 말없이 빠뜨리지 않고 거절하고, 제출 전 점검이 먼저 알린다.
@@ -223,7 +227,9 @@ fn an_opinion_with_a_picture_or_a_table_is_refused() {
         .unwrap();
     for (reason, count) in [("", 0), ("opinion_image", 1), ("opinion_table", 1)] {
         let (mut session, body) = new_opinion(temp.path());
-        session.replace_text(&body, "변수 a_b 는 다음과 같습니다.\n_").unwrap();
+        session
+            .replace_text(&body, "변수 a_b 는 다음과 같습니다.\n_")
+            .unwrap();
         match reason {
             "opinion_image" => session.insert_picture(&body, &png).unwrap(),
             "opinion_table" => {
@@ -250,7 +256,10 @@ fn an_opinion_with_a_picture_or_a_table_is_refused() {
             }
             Err(error) => {
                 assert_eq!(error.details["reason"], reason);
-                assert_eq!(error.details["where"], "「변수 a_b 는 다음과 같습니다.」 다음");
+                assert_eq!(
+                    error.details["where"],
+                    "「변수 a_b 는 다음과 같습니다.」 다음"
+                );
             }
         }
     }
@@ -2278,31 +2287,83 @@ fn a_picture_table_opens_as_a_picture() {
     assert_eq!(session.document.images.len(), 3);
 }
 
-/// 보정서 안전망: 서안이 읽지 못한 절이 든 최종본에서 청구항만 고치면, 그 절을 지우는 보정서(`p D 0002`)를 내지 않고
-/// 번호를 대며 거절한다. 최종본의 글을 그대로 읽은 경우에는 걸리지 않는다.
+/// 보정서 안전망: 서안이 그대로 읽지 못한 곳(모르는 절 · 그림으로 넣은 표 · 그림이 여럿인 도면)이 든 최종본에서 다른 곳만
+/// 고치면 고친 것만 담는다 — 못 읽은 곳을 지우는 항목(`p D 0002`)은 나가지 않는다.
 #[test]
 fn an_amendment_never_deletes_what_the_app_failed_to_read() {
-    let temp = tempfile::tempdir().unwrap();
-    let fin = final_with(
-        temp.path(),
-        "<some-new-section><p num=\"0002\">서안이 모르는 절이다.</p></some-new-section>",
-    );
-    let mut session = EditorSession::open(&fin).unwrap();
-    replace_starting(&mut session, "몸체를", "몸체와 바닥을 포함하는 장치.");
-    let error = amend_final(&fin, &mut session).unwrap_err();
-    assert_eq!(error.details["reason"], "amendment_unread");
-    assert_eq!(error.details["where"], "【0002】");
+    let picture =
+        "<img id=\"i0009\" he=\"60\" wi=\"80\" file=\"pat00001.jpg\" img-format=\"jpg\"/>";
+    let after_field = |more: &str| {
+        SYNTHETIC_SPEC.replace("</technical-field>", &format!("</technical-field>\n{more}"))
+    };
+    let specs = [
+        after_field(
+            "<some-new-section><p num=\"0002\">서안이 모르는 절이다.</p></some-new-section>",
+        ),
+        after_field(&format!(
+            "<background-art><p num=\"0002\"><tables num=\"1\">{picture}</tables></p></background-art>"
+        )),
+        SYNTHETIC_SPEC.replace(
+            "</figure>\n<figure num=\"2\">",
+            &format!("{picture}</figure>\n<figure num=\"2\">"),
+        ),
+        SYNTHETIC_SPEC.replace("시험 장치{TEST", "시험<sub>2</sub> 장치{TEST"),
+    ];
+    for (index, spec) in specs.iter().enumerate() {
+        assert_ne!(spec, SYNTHETIC_SPEC, "{index}");
+        let temp = tempfile::tempdir().unwrap();
+        let fin = synthetic_fin_with(temp.path(), spec);
+        let mut session = EditorSession::open(&fin).unwrap();
+        let error = amend_final(&fin, &mut session).unwrap_err();
+        assert_eq!(
+            error.details["reason"], "amendment_empty",
+            "{index} {error:?}"
+        );
+        replace_starting(&mut session, "몸체를", "몸체와 바닥을 포함하는 장치.");
+        let export =
+            amend_final(&fin, &mut session).unwrap_or_else(|error| panic!("{index} {error:?}"));
+        assert_eq!(amended_items(&export), ["청구항 1 정정"], "{index}");
+    }
 
-    // 그림으로 넣은 표도 표로 다시 낼 수 없다.
-    let fin = final_with(
-        temp.path(),
-        "<background-art><p num=\"0002\"><tables num=\"1\"><img id=\"i0009\" he=\"60\" wi=\"80\" file=\"pat00001.jpg\" img-format=\"jpg\"/></tables></p></background-art>",
-    );
+    // 못 읽은 곳을 고치면 거절한다: 그림으로 넣은 표의 그림을 바꾸거나 표를 지운 것이 말없이 빠지지 않는다.
+    let temp = tempfile::tempdir().unwrap();
+    let fin = synthetic_fin_with(temp.path(), &specs[1]);
+    let refused = |place: &str, edit: &dyn Fn(&mut EditorSession, &str)| {
+        let mut session = EditorSession::open(&fin).unwrap();
+        let paragraphs = session.paragraphs();
+        let at = paragraphs
+            .iter()
+            .position(|p| p.text.trim() == "【표 1】")
+            .unwrap();
+        edit(&mut session, &paragraphs[at + 1].id);
+        let error = amend_final(&fin, &mut session).unwrap_err();
+        assert_eq!(error.details["where"], place, "{error:?}");
+        assert_eq!(error.details["reason"], "amendment_unread", "{error:?}");
+    };
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(400, 300, image::Rgb([9, 9, 9]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    refused("【표 1】", &|session, _| {
+        let image = session.document.images[0].id.clone();
+        session.replace_picture(&image, png.get_ref()).unwrap();
+    });
+    refused("【표 1】", &|session, picture| {
+        session.replace_text(picture, "").unwrap();
+    });
+    refused("【0002】", &|session, _| {
+        session.remove_items("표", &["1".into()]).unwrap();
+    });
+
+    // 그림이 여럿인 도면의 첫 그림만 바꾼 것도 마찬가지다(마지막 그림만 견주면 안 보인다).
+    let temp = tempfile::tempdir().unwrap();
+    let fin = synthetic_fin_with(temp.path(), &specs[2]);
     let mut session = EditorSession::open(&fin).unwrap();
+    let image = session.document.images[0].id.clone();
+    session.replace_picture(&image, png.get_ref()).unwrap();
     replace_starting(&mut session, "몸체를", "몸체와 바닥을 포함하는 장치.");
     let error = amend_final(&fin, &mut session).unwrap_err();
-    assert_eq!(error.details["reason"], "amendment_unread", "{error:?}");
-    assert_eq!(error.details["where"], "【0002】");
+    assert_eq!(error.details["where"], "도 1", "{error:?}");
 }
 
 /// 손대지 않은 것은 보정서에 실리지 않는다: 바로 뒤에 표제가 오는 표(빈 꼬리 줄이 새 문단으로) · 빈 청구항(`<br/>` 하나) ·
@@ -2452,13 +2513,19 @@ fn a_final_written_in_another_notation_can_be_amended() {
         assert_eq!(amended_items(&export), ["청구항 1 정정"], "{index}");
     }
 
-    // 글자가 정말 다르면 그대로 못 읽은 것이다: 칸 안의 줄 바꿈은 서안이 싣지 못한다.
+    // 글자가 정말 다르면 그대로 못 읽은 것이다: 칸 안의 줄 바꿈은 서안이 싣지 못한다. 다른 곳을 고친 보정서는 나가고,
+    // 그 표의 문단을 고치면 줄 바꿈까지 없애게 되니 번호를 대며 거절한다.
     let temp = tempfile::tempdir().unwrap();
     let fin = synthetic_fin_with(temp.path(), &after_field(&table("", "값<br/>둘째")));
     let mut session = EditorSession::open(&fin).unwrap();
     replace_starting(&mut session, "몸체를", "몸체와 바닥을 포함하는 장치.");
+    let export = amend_final(&fin, &mut session).unwrap();
+    assert_eq!(amended_items(&export), ["청구항 1 정정"]);
+    let cell = session.document.cells[0].id.clone();
+    session.replace_cell_text(&cell, "고친 값").unwrap();
     let error = amend_final(&fin, &mut session).unwrap_err();
     assert_eq!(error.details["reason"], "amendment_unread");
+    assert_eq!(error.details["where"], "【0002】");
 }
 
 /// 최종본의 빈 줄은 자리가 있다: 두 표 사이의 빈 번호 문단은 앞 표의 꼬리로 남고(뒤 표의 표제가 그 자리에 앉으면 번호가
@@ -2787,6 +2854,25 @@ fn a_newly_attached_sequence_listing_is_reported() {
     assert_eq!(amended_items(&export), ["청구항 1 정정"]);
 }
 
+/// 새로 쓴 【실시예 N】 줄은 제출파일에 제자리가 없어 글자가 빠진다 — 보정서에 안 담긴 것으로 알린다.
+#[test]
+fn a_new_example_heading_is_reported() {
+    let temp = tempfile::tempdir().unwrap();
+    let fin = final_with(
+        temp.path(),
+        "<description-of-embodiments><p num=\"0002\">실시 글이다.</p></description-of-embodiments>",
+    );
+    let mut session = EditorSession::open(&fin).unwrap();
+    replace_starting(
+        &mut session,
+        "실시 글",
+        "실시 글이다.\n【실시예 1】\n새 글이다.",
+    );
+    let export = amend_final(&fin, &mut session).unwrap();
+    assert_eq!(export.not_included, ["【실시예 1】"]);
+    assert_eq!(amended_items(&export), ["식별번호 [0002] 정정"]);
+}
+
 /// 표 · 식으로 시작하는 항목의 표제 바로 아래에 새로 쓴 줄: 이을 번호 문단이 없다 — 말없이 빠뜨리지 않고 거절한다.
 #[test]
 fn a_new_line_above_a_leading_formula_is_refused() {
@@ -2810,7 +2896,11 @@ fn a_changed_title_shows_in_the_marks_and_the_table() {
     let fin = synthetic_fin(temp.path());
     let mut session = EditorSession::open(&fin).unwrap();
     replace_starting(&mut session, "시험 장치{", "검사 장치{TEST APPARATUS}");
-    replace_starting(&mut session, "본 발명은", "본 발명은 검사 장치에 관한 것이다.");
+    replace_starting(
+        &mut session,
+        "본 발명은",
+        "본 발명은 검사 장치에 관한 것이다.",
+    );
     let export = amend_final(&fin, &mut session).unwrap();
     assert_eq!(
         amended_items(&export),
