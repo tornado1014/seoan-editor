@@ -15,12 +15,8 @@ pub struct SourceParagraph {
 
 /// 영문 원문 .docx → 문단 + 짝 이름.
 pub fn source_paragraphs(path: &Path) -> Result<Vec<SourceParagraph>, CoreError> {
-    let document = crate::inspect_docx_path(path)?.document;
-    let texts: Vec<&str> = document
-        .paragraphs
-        .iter()
-        .map(|p| p.text.as_str())
-        .collect();
+    let paragraphs = crate::docx_paragraph_texts(path)?;
+    let texts: Vec<&str> = paragraphs.iter().map(String::as_str).collect();
     Ok(source_keys(&texts)
         .into_iter()
         .zip(&texts)

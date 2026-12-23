@@ -177,22 +177,107 @@ struct ParagraphDraft {
     page_break: bool,
 }
 
-pub fn inspect_docx_path(path: &Path) -> Result<DocxDocument, CoreError> {
-    inspect_docx(path, true)
+/// 워드 본문을 읽는 동안 들고 다니는 것.
+struct WordReader<'a> {
+    source: &'a str,
+    /// HLT 로 굽지 않고 글만 견준다([`read_docx_text`]). 옮길 수 없는 것이 있어도 실패하지 않는다.
+    read_only: bool,
+    /// 지금 읽는 문단을 사람이 찾을 수 있는 말(`「…」 문단`).
+    place: String,
+    /// 마지막으로 본 글 — 글 없는 문단(글상자만 든 문단 등)의 자리를 앞 문단으로 가리킨다.
+    last_text: String,
 }
 
-/// 원문 창용 — 문단 글만. 그림 관계는 읽지 않고 그림 자리는 비워 둔다
-/// (해독 못 하는 EMF · 없는 미디어 파트 · 낯선 관계로 실패하지 않는다).
+impl<'a> WordReader<'a> {
+    fn new(source: &'a str, read_only: bool) -> Self {
+        Self {
+            source,
+            read_only,
+            place: String::new(),
+            last_text: String::new(),
+        }
+    }
+
+    /// 이제 읽을 문단.
+    fn enter(&mut self, paragraph: &WordNode) {
+        let text = snippet(paragraph);
+        if !text.is_empty() {
+            self.place = format!("「{text}」 문단");
+            self.last_text = text;
+        } else if !self.last_text.is_empty() {
+            self.place = format!("「{}」 다음 문단", self.last_text);
+        }
+    }
+
+    /// 옮기면 글이 달라지는 것 — 까닭과 자리를 들고 거절한다.
+    fn refuse(&self, reason: &str, message: &str) -> CoreError {
+        let mut error = document_error(self.source);
+        error.message = if self.place.is_empty() {
+            message.to_string()
+        } else {
+            format!("{message} ({})", self.place)
+        };
+        error.details.insert("reason".into(), reason.into());
+        if !self.place.is_empty() {
+            error.details.insert("place".into(), self.place.clone());
+        }
+        error
+    }
+
+    fn tracked_changes(&self) -> CoreError {
+        self.refuse(
+            "tracked_changes",
+            "이 워드에는 반영하지 않은 변경 내용(추적)이 있어 HLT 로 만들 수 없습니다. \
+             워드의 「검토」에서 변경 내용을 모두 적용하거나 취소하고 저장한 뒤 다시 시도하세요.",
+        )
+    }
+}
+
+/// 문단을 찾을 앞머리 글(24자까지).
+fn snippet(node: &WordNode) -> String {
+    const LIMIT: usize = 24;
+    fn collect(node: &WordNode, out: &mut String) {
+        for child in node.child_elements() {
+            if out.chars().count() > LIMIT {
+                return;
+            }
+            if child.name.eq_ignore_ascii_case("t") {
+                out.push_str(&child.text());
+            } else {
+                collect(child, out);
+            }
+        }
+    }
+    let mut text = String::new();
+    collect(node, &mut text);
+    let text = text.trim();
+    if text.chars().count() > LIMIT {
+        text.chars().take(LIMIT).chain(['…']).collect()
+    } else {
+        text.to_string()
+    }
+}
+
+pub fn inspect_docx_path(path: &Path) -> Result<DocxDocument, CoreError> {
+    inspect_docx(path, false)
+}
+
+/// 글만 견주는 쓰임(원문 창 · 수 대조 · 비교 기준) — 그림 관계는 읽지 않고(해독 못 하는 EMF · 없는 미디어 파트 ·
+/// 낯선 관계로 실패하지 않는다) 추적된 변경은 모두 적용한 마지막 모습으로 읽는다.
+pub(crate) fn read_docx_text(path: &Path) -> Result<HmlDocument, CoreError> {
+    Ok(inspect_docx(path, true)?.document)
+}
+
+/// 원문 창용 — 문단 글만([`read_docx_text`]).
 pub fn docx_paragraph_texts(path: &Path) -> Result<Vec<String>, CoreError> {
-    Ok(inspect_docx(path, false)?
-        .document
+    Ok(read_docx_text(path)?
         .paragraphs
         .into_iter()
         .map(|paragraph| paragraph.text)
         .collect())
 }
 
-fn inspect_docx(path: &Path, with_pictures: bool) -> Result<DocxDocument, CoreError> {
+fn inspect_docx(path: &Path, read_only: bool) -> Result<DocxDocument, CoreError> {
     let source_text = path.to_string_lossy();
     let metadata =
         fs::metadata(path).map_err(|error| io_error(&error, "docx_read", &source_text))?;
@@ -246,11 +331,11 @@ fn inspect_docx(path: &Path, with_pictures: bool) -> Result<DocxDocument, CoreEr
 
     let main_bytes = read_part(&mut archive, main, &source_text)?;
     let mut media = Vec::new();
-    let image_relationships = if with_pictures {
+    let image_relationships = if read_only {
+        Vec::new()
+    } else {
         let relationships_bytes = read_part(&mut archive, relationships, &source_text)?;
         parse_image_relationships(&relationships_bytes, &source_text)?
-    } else {
-        Vec::new()
     };
     for relationship in image_relationships {
         let target = normalize_relationship_target(&relationship.target, &source_text)?;
@@ -278,10 +363,10 @@ fn inspect_docx(path: &Path, with_pictures: bool) -> Result<DocxDocument, CoreEr
     let source = safe_source(&source_text).unwrap_or_default();
     let (document, page_breaks, image_sources) = normalize_word_document(
         &main_bytes,
-        with_pictures.then_some(media.as_slice()),
+        &media,
         source.clone(),
         source_sha256.clone(),
-        &source_text,
+        &mut WordReader::new(&source_text, read_only),
     )?;
     Ok(DocxDocument {
         source,
@@ -350,25 +435,23 @@ pub fn load_docx_image_payloads(
 
 fn normalize_word_document(
     bytes: &[u8],
-    media: Option<&[DocxMediaAsset]>,
+    media: &[DocxMediaAsset],
     source: String,
     source_sha256: String,
-    display_source: &str,
+    reader: &mut WordReader<'_>,
 ) -> Result<(HmlDocument, Vec<DocxPageBreak>, Vec<DocxImageSource>), CoreError> {
-    let root = parse_word_xml(bytes, display_source)?;
+    let root = parse_word_xml(bytes, reader.source)?;
     if !root.name.eq_ignore_ascii_case("document") {
-        return Err(document_error(display_source));
+        return Err(document_error(reader.source));
     }
     let body = root
         .first_descendant("body")
-        .ok_or_else(|| document_error(display_source))?;
-    let media_by_relationship: Option<BTreeMap<_, _>> = media.map(|media| {
-        media
-            .iter()
-            .map(|asset| (asset.relationship_id.as_str(), asset))
-            .collect()
-    });
-    let media_by_relationship = media_by_relationship.as_ref();
+        .ok_or_else(|| document_error(reader.source))?;
+    let media_by_relationship: BTreeMap<_, _> = media
+        .iter()
+        .map(|asset| (asset.relationship_id.as_str(), asset))
+        .collect();
+    let media_by_relationship = &media_by_relationship;
     let mut document = HmlDocument {
         source,
         source_sha256,
@@ -401,7 +484,7 @@ fn normalize_word_document(
                 media_by_relationship,
                 child,
                 body_paragraph_index,
-                display_source,
+                reader,
             )?;
         } else if child.name.eq_ignore_ascii_case("tbl") {
             let tail = body_children.get(body_index + 1).copied().filter(|node| {
@@ -420,7 +503,7 @@ fn normalize_word_document(
                 media_by_relationship,
                 child,
                 tail,
-                display_source,
+                reader,
             )?;
         }
         body_index += 1;
@@ -452,12 +535,12 @@ fn append_word_paragraph(
     current_section: &mut Option<String>,
     page_breaks: &mut Vec<DocxPageBreak>,
     image_sources: &mut Vec<DocxImageSource>,
-    media: Option<&BTreeMap<&str, &DocxMediaAsset>>,
+    media: &BTreeMap<&str, &DocxMediaAsset>,
     paragraph: &WordNode,
     body_paragraph_index: u32,
-    source: &str,
+    reader: &mut WordReader<'_>,
 ) -> Result<(), CoreError> {
-    let draft = parse_word_paragraph(paragraph, source)?;
+    let draft = parse_word_paragraph(paragraph, reader)?;
     let paragraph_id = format!("paragraph:{}", document.paragraphs.len() + 1);
     let (mut inlines, image_ids) = materialize_docx_inlines(
         document,
@@ -466,7 +549,7 @@ fn append_word_paragraph(
         &paragraph_id,
         None,
         draft.inlines,
-        source,
+        reader,
     )?;
     let mut text = hml_inline_text(&inlines);
     // 통특기 2026.11.05 판부터 이 표제는 【해결하려는 과제】다. 옛 이름으로 쓴 원고도 새 이름으로 굽는다.
@@ -533,11 +616,12 @@ fn append_word_paragraph(
 fn append_word_table(
     document: &mut HmlDocument,
     image_sources: &mut Vec<DocxImageSource>,
-    media: Option<&BTreeMap<&str, &DocxMediaAsset>>,
+    media: &BTreeMap<&str, &DocxMediaAsset>,
     table: &WordNode,
     tail: Option<&WordNode>,
-    source: &str,
+    reader: &mut WordReader<'_>,
 ) -> Result<(), CoreError> {
+    let source = reader.source;
     let grid = table
         .first_child("tblGrid")
         .ok_or_else(|| table_error(source))?;
@@ -601,7 +685,7 @@ fn append_word_table(
                 .child_elements()
                 .filter(|node| node.name.eq_ignore_ascii_case("p"))
             {
-                let draft = parse_word_paragraph(paragraph, source)?;
+                let draft = parse_word_paragraph(paragraph, reader)?;
                 if draft.align != "justified" {
                     align = draft.align;
                 }
@@ -614,7 +698,7 @@ fn append_word_table(
                 &table_paragraph_id,
                 Some(&cell_id),
                 seeds,
-                source,
+                reader,
             )?;
             let cell_index = document.cells.len();
             document.cells.push(HmlCell {
@@ -665,7 +749,7 @@ fn append_word_table(
     }
 
     let tail_draft = tail
-        .map(|paragraph| parse_word_paragraph(paragraph, source))
+        .map(|paragraph| parse_word_paragraph(paragraph, reader))
         .transpose()?;
     let (tail_inlines, tail_image_ids) = materialize_docx_inlines(
         document,
@@ -674,7 +758,7 @@ fn append_word_table(
         &table_paragraph_id,
         None,
         tail_draft.map(|draft| draft.inlines).unwrap_or_default(),
-        source,
+        reader,
     )?;
     let tail_text = hml_inline_text(&tail_inlines);
     let table_indent = table
@@ -731,7 +815,11 @@ fn paragraph_lspace(align: &str, indent_raw: i32) -> u32 {
     }
 }
 
-fn parse_word_paragraph(paragraph: &WordNode, source: &str) -> Result<ParagraphDraft, CoreError> {
+fn parse_word_paragraph(
+    paragraph: &WordNode,
+    reader: &mut WordReader<'_>,
+) -> Result<ParagraphDraft, CoreError> {
+    reader.enter(paragraph);
     let properties = paragraph.first_child("pPr");
     let align = properties
         .and_then(|node| node.first_child("jc"))
@@ -746,7 +834,7 @@ fn parse_word_paragraph(paragraph: &WordNode, source: &str) -> Result<ParagraphD
                 value
                     .parse::<i32>()
                     .map(|dxa| (dxa * 5 + 2) / 4)
-                    .map_err(|_| document_error(source))
+                    .map_err(|_| document_error(reader.source))
             })
             .transpose()
             .map(|value| value.unwrap_or(0))
@@ -755,7 +843,7 @@ fn parse_word_paragraph(paragraph: &WordNode, source: &str) -> Result<ParagraphD
     let lmargin_raw = ind(&["left", "start"])?.max(0);
     let page_break = paragraph_has_page_break(paragraph);
     let mut inlines = Vec::new();
-    collect_paragraph_runs(paragraph, &mut inlines, source)?;
+    collect_paragraph_runs(paragraph, &mut inlines, reader)?;
     Ok(ParagraphDraft {
         inlines,
         align,
@@ -768,14 +856,17 @@ fn parse_word_paragraph(paragraph: &WordNode, source: &str) -> Result<ParagraphD
 fn collect_paragraph_runs(
     node: &WordNode,
     inlines: &mut Vec<DocxInlineSeed>,
-    source: &str,
+    reader: &mut WordReader<'_>,
 ) -> Result<(), CoreError> {
     for child in node.child_elements() {
         match child.name.to_ascii_lowercase().as_str() {
             "ppr" | "tbl" => {}
-            "r" => parse_word_run(child, inlines, source)?,
-            "ins" | "del" => return Err(document_error(source)),
-            _ => collect_paragraph_runs(child, inlines, source)?,
+            "r" => parse_word_run(child, inlines, reader)?,
+            // 추적된 변경: 옮긴 글은 두 자리(moveFrom · moveTo)에 있어 그대로 읽으면 두 번 들어온다.
+            "ins" | "moveto" if reader.read_only => collect_paragraph_runs(child, inlines, reader)?,
+            "del" | "movefrom" if reader.read_only => {}
+            "ins" | "del" | "moveto" | "movefrom" => return Err(reader.tracked_changes()),
+            _ => collect_paragraph_runs(child, inlines, reader)?,
         }
     }
     Ok(())
@@ -784,11 +875,11 @@ fn collect_paragraph_runs(
 fn parse_word_run(
     run: &WordNode,
     inlines: &mut Vec<DocxInlineSeed>,
-    source: &str,
+    reader: &mut WordReader<'_>,
 ) -> Result<(), CoreError> {
     let formats = word_run_formats(run);
     let size = word_run_size(run);
-    collect_word_run_content(run, &formats, size, inlines, source)
+    collect_word_run_content(run, &formats, size, inlines, reader)
 }
 
 fn collect_word_run_content(
@@ -796,7 +887,7 @@ fn collect_word_run_content(
     formats: &[CharacterFormat],
     size: Option<u32>,
     inlines: &mut Vec<DocxInlineSeed>,
-    source: &str,
+    reader: &mut WordReader<'_>,
 ) -> Result<(), CoreError> {
     for child in node.child_elements() {
         match child.name.to_ascii_lowercase().as_str() {
@@ -816,14 +907,14 @@ fn collect_word_run_content(
                     let relationship_id = image
                         .attribute("id")
                         .or_else(|| image.attribute("embed"))
-                        .ok_or_else(|| document_error(source))?;
+                        .ok_or_else(|| document_error(reader.source))?;
                     inlines.push(DocxInlineSeed::Image {
                         relationship_id: relationship_id.to_string(),
                         extent_mm,
                     });
                 }
             }
-            _ => collect_word_run_content(child, formats, size, inlines, source)?,
+            _ => collect_word_run_content(child, formats, size, inlines, reader)?,
         }
     }
     Ok(())
@@ -901,11 +992,11 @@ fn paragraph_has_page_break(paragraph: &WordNode) -> bool {
 fn materialize_docx_inlines(
     document: &mut HmlDocument,
     image_sources: &mut Vec<DocxImageSource>,
-    media: Option<&BTreeMap<&str, &DocxMediaAsset>>,
+    media: &BTreeMap<&str, &DocxMediaAsset>,
     paragraph_id: &str,
     cell_id: Option<&str>,
     seeds: Vec<DocxInlineSeed>,
-    source: &str,
+    reader: &WordReader<'_>,
 ) -> Result<(Vec<HmlInline>, Vec<String>), CoreError> {
     let mut inlines = Vec::new();
     let mut image_ids = Vec::new();
@@ -922,11 +1013,14 @@ fn materialize_docx_inlines(
                 relationship_id,
                 extent_mm,
             } => {
-                // 글 전용 읽기: 그림 자리는 비운다.
-                let Some(media) = media else { continue };
+                // 글만 읽을 때는 그림이 있다는 것만 남긴다.
+                if reader.read_only {
+                    image_ids.push(relationship_id);
+                    continue;
+                }
                 let asset = media
                     .get(relationship_id.as_str())
-                    .ok_or_else(|| relationships_error(source))?;
+                    .ok_or_else(|| relationships_error(reader.source))?;
                 let occurrence = document.images.len() as u32;
                 let image_id = format!("image:{occurrence}");
                 let extension = Path::new(&asset.media_name)

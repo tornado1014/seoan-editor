@@ -929,3 +929,78 @@ fn docx_without_kipo_headings_keeps_its_own_layout() {
         .unwrap();
     assert_eq!((plain.align.as_str(), plain.indent_raw), ("left", 0));
 }
+
+/// 본문 조각을 최소 워드 한 벌로 — 그림 관계 `rId4` 하나(8×8 PNG).
+fn body_docx(body: &str) -> tempfile::NamedTempFile {
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+ xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+ xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"
+ xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+ xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+ xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"
+ xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"
+ xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+ xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"
+ xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"
+ xmlns:v="urn:schemas-microsoft-com:vml"><w:body>{body}</w:body></w:document>"#
+    );
+    bare_docx(&xml).0
+}
+
+fn read_texts(file: &tempfile::NamedTempFile) -> Vec<String> {
+    inspect_docx_path(file.path())
+        .unwrap()
+        .document
+        .paragraphs
+        .into_iter()
+        .map(|paragraph| paragraph.text)
+        .collect()
+}
+
+/// 거절한 까닭 · 문단 자리.
+fn refusal(file: &tempfile::NamedTempFile) -> (String, String) {
+    let error = inspect_docx_path(file.path()).unwrap_err();
+    assert_eq!(error.code, ErrorCode::StructureInvalid);
+    assert_eq!(error.phase, "docx_document");
+    assert!(
+        error.message.contains(&error.details["place"]),
+        "{}",
+        error.message
+    );
+    (
+        error.details["reason"].clone(),
+        error.details["place"].clone(),
+    )
+}
+
+/// 추적된 변경: HLT 로는 까닭을 들어 거절하고(옮긴 글은 두 번 들어왔다), 글만 견주는 길은 적용한 마지막 모습으로 읽는다.
+#[test]
+fn tracked_changes_are_refused_with_a_reason_but_read_only_uses_see_the_final_text() {
+    let moved = r#"<w:p><w:r><w:t>첫 문단</w:t></w:r></w:p>
+<w:p><w:moveFrom w:id="1"><w:r><w:t>옮긴 문장.</w:t></w:r></w:moveFrom><w:r><w:t>사이 글.</w:t></w:r><w:moveTo w:id="2"><w:r><w:t>옮긴 문장.</w:t></w:r></w:moveTo></w:p>"#;
+    let edited = r#"<w:p><w:r><w:t xml:space="preserve">길이는 </w:t></w:r><w:del w:id="1"><w:r><w:delText>1</w:delText></w:r></w:del><w:ins w:id="2"><w:r><w:t>2</w:t></w:r></w:ins><w:r><w:t> mm</w:t></w:r></w:p>"#;
+    for (body, place, last) in [
+        (moved, "옮긴 문장.사이 글.옮긴 문장.", "사이 글.옮긴 문장."),
+        (edited, "길이는 2 mm", "길이는 2 mm"),
+    ] {
+        let file = body_docx(body);
+        assert_eq!(
+            refusal(&file),
+            ("tracked_changes".to_string(), format!("「{place}」 문단"))
+        );
+        let texts = hlt_core::docx_paragraph_texts(file.path()).unwrap();
+        assert_eq!(texts.last().unwrap(), last);
+        let baseline = hlt_core::docx_baseline(file.path()).unwrap();
+        assert_eq!(baseline.last().unwrap().text, last);
+        let source = hlt_core::source_paragraphs(file.path()).unwrap();
+        assert_eq!(source.last().unwrap().text, last);
+    }
+
+    // 문단 기호만 추적된 문서(`pPr/rPr/ins`)는 글이 온전하므로 그대로 받는다.
+    let mark = body_docx(
+        r#"<w:p><w:pPr><w:rPr><w:ins w:id="1"/></w:rPr></w:pPr><w:r><w:t>온전한 문단</w:t></w:r></w:p>"#,
+    );
+    assert_eq!(read_texts(&mark), ["온전한 문단"]);
+}
