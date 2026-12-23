@@ -697,7 +697,7 @@ fn append_word_table(
                 if draft.align != "justified" {
                     align = draft.align;
                 }
-                seeds.extend(draft.inlines);
+                join_in_line(&mut seeds, draft.inlines);
             }
             let (inlines, image_ids) = materialize_docx_inlines(
                 document,
@@ -1140,6 +1140,24 @@ fn push_docx_text(
         formats,
         size,
     });
+}
+
+/// 칸은 글 한 줄이라 문단 사이에 빈칸 하나를 둔다(한글 입력의 칸 줄바꿈과 같다) — 「10」「20」이 「1020」이 되지 않게.
+/// 그림 옆이나 이미 빈칸이 있는 자리에는 넣지 않는다.
+fn join_in_line(line: &mut Vec<DocxInlineSeed>, next: Vec<DocxInlineSeed>) {
+    if let (
+        Some(DocxInlineSeed::Text {
+            text: before, size, ..
+        }),
+        Some(DocxInlineSeed::Text { text: after, .. }),
+    ) = (line.last(), next.first())
+        && !before.ends_with(char::is_whitespace)
+        && !after.starts_with(char::is_whitespace)
+    {
+        let size = *size;
+        push_docx_text(line, " ".to_string(), Vec::new(), size);
+    }
+    line.extend(next);
 }
 
 fn push_hml_text(

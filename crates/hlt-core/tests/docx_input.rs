@@ -1033,3 +1033,46 @@ fn structured_equations_are_refused_and_plain_ones_stay_text() {
     ));
     assert_eq!(read_texts(&plain), ["여기서 n=3이다."]);
 }
+
+/// 표 한 칸(`cell` = 칸 안 문단들)짜리 문서.
+fn one_cell_docx(cell: &str) -> tempfile::NamedTempFile {
+    body_docx(&format!(
+        r#"<w:p><w:r><w:t>【발명의 설명】</w:t></w:r></w:p><w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>{cell}</w:tc></w:tr></w:tbl><w:p/>"#
+    ))
+}
+
+fn only_cell(file: &tempfile::NamedTempFile) -> hlt_core::HmlCell {
+    let mut cells = inspect_docx_path(file.path()).unwrap().document.cells;
+    assert_eq!(cells.len(), 1);
+    cells.remove(0)
+}
+
+/// 칸 안의 여러 문단은 빈칸 하나로 잇는다 — 붙여 쓰면 「10」「20」이 「1020」이 된다.
+#[test]
+fn paragraphs_of_one_cell_are_joined_with_one_space() {
+    let p = |text: &str| {
+        format!(
+            r#"<w:p><w:r><w:rPr><w:sz w:val="20"/></w:rPr><w:t xml:space="preserve">{text}</w:t></w:r></w:p>"#
+        )
+    };
+    let picture =
+        r#"<w:p><w:r><w:pict><v:shape><v:imagedata r:id="rId4"/></v:shape></w:pict></w:r></w:p>"#;
+    let cell = only_cell(&one_cell_docx(&[p("10"), p("20")].concat()));
+    assert_eq!(cell.text, "10 20");
+    assert!(
+        matches!(&cell.inlines[..], [HmlInline::Text { size: Some(10), .. }]),
+        "빈칸도 앞 글자 크기: {:?}",
+        cell.inlines
+    );
+    // 이미 빈칸이 있거나 빈 문단이면 더 넣지 않는다 · 그림 옆에도 넣지 않는다.
+    for (paragraphs, text) in [
+        (vec![p("하나 "), p("둘")], "하나 둘"),
+        (vec![p("하나"), "<w:p/>".to_string(), p("둘")], "하나 둘"),
+        (vec![p("하나"), "<w:p/>".to_string()], "하나"),
+        (vec![p("앞"), picture.to_string(), p("뒤")], "앞뒤"),
+    ] {
+        let cell = only_cell(&one_cell_docx(&paragraphs.concat()));
+        assert_eq!(cell.text, text);
+        assert_eq!(cell.image_ids.len(), usize::from(text == "앞뒤"));
+    }
+}
