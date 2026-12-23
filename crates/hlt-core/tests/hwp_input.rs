@@ -177,6 +177,33 @@ fn form_with(dir: &Path, edit: impl Fn(&str) -> String) -> PathBuf {
     path
 }
 
+/// 명칭 안의 줄바꿈은 문단을 나누지 않는다 — 나누면 제출 XML 의 명칭에 마지막 줄만 실린다.
+#[test]
+fn a_line_break_inside_the_title_keeps_one_paragraph() {
+    let dir = tempfile::tempdir().unwrap();
+    let title = |broken: &str| {
+        let input = form_with(dir.path(), |xml| {
+            let after = xml.find("【발명의 명칭】").unwrap() + "【발명의 명칭】".len();
+            let at = after + xml[after..].find("<hp:t>").unwrap() + "<hp:t>".len();
+            let end = at + xml[at..].find("</hp:t>").unwrap();
+            [&xml[..at], broken, &xml[end..]].concat()
+        });
+        let (document, _, _) = hlt_core::load_generation_source_with_notes(&input).unwrap();
+        let at = document
+            .paragraphs
+            .iter()
+            .position(|p| p.text == "【발명의 명칭】")
+            .unwrap();
+        (document.paragraphs[at + 1].text.clone(), document)
+    };
+    let (text, broken) = title("시험 장치<hp:lineBreak/>{TEST DEVICE}");
+    assert_eq!(text, "시험 장치{TEST DEVICE}");
+    assert_eq!(
+        broken.paragraphs,
+        title("시험 장치{TEST DEVICE}").1.paragraphs
+    );
+}
+
 /// 표 안의 표에서 남긴 글은 칸 글과 빈칸으로 떨어진다 — 붙으면 「1」「1」이 「11」이 된다.
 #[test]
 fn nested_table_text_does_not_run_into_the_cell_text() {

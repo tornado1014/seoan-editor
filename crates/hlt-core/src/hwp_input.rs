@@ -22,6 +22,7 @@ use rhwp::model::style::{Alignment, HeadType, UnderlineType};
 use rhwp::model::table::Table;
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
+use crate::docx::{is_name_heading, is_table_heading};
 use crate::error::{CoreError, ErrorCode, io_error, safe_source};
 use crate::import_notes::NoteTaker;
 use crate::{ImportNote, ImportNoteKind};
@@ -95,6 +96,8 @@ struct DocxWriter<'a> {
     notes: NoteTaker,
     /// 첫 【…】 표제를 지났는가. 그 앞(표지 · 서지 표 등)의 표는 생성기가 받지 않으므로 글 문단으로 푼다.
     seen_heading: bool,
+    /// 이 문단이 한 문단짜리 자리(명칭 · 표 제목)인가 — 줄바꿈을 문단으로 나누지 않고 워드 길에 맡긴다(거기서 잇는다).
+    one_line: bool,
 }
 
 /// 한 문단 안의 조각: 글 · 그림 · (본문 문단에서만) 표.
@@ -115,6 +118,7 @@ impl<'a> DocxWriter<'a> {
             media: Vec::new(),
             notes: NoteTaker::default(),
             seen_heading: false,
+            one_line: false,
         }
     }
 
@@ -123,9 +127,12 @@ impl<'a> DocxWriter<'a> {
         self.enter(paragraph);
         let properties = self.paragraph_properties(paragraph);
         let trimmed = paragraph.text.trim();
-        if trimmed.starts_with('【') && trimmed.ends_with('】') {
-            self.seen_heading = true;
-        }
+        let heading = trimmed.starts_with('【') && trimmed.ends_with('】');
+        self.seen_heading |= heading;
+        let one_line = std::mem::replace(
+            &mut self.one_line,
+            heading && (is_name_heading(trimmed) || is_table_heading(trimmed)),
+        );
         let mut page_break = matches!(paragraph.column_type, ColumnBreakType::Page);
         let mut runs = String::new();
         for piece in self.pieces(paragraph, true) {
@@ -142,6 +149,7 @@ impl<'a> DocxWriter<'a> {
                         self.emit_table_as_text(table, &properties);
                     }
                 }
+                Piece::LineBreak if one_line => runs.push_str("<w:r><w:br/></w:r>"),
                 Piece::LineBreak => {
                     self.emit_paragraph(&properties, &runs, page_break);
                     page_break = false;

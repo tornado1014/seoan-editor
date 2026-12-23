@@ -1177,6 +1177,51 @@ fn soft_line_breaks_split_the_paragraph() {
     }
 }
 
+/// 명칭과 표 제목은 한 문단짜리 자리다 — 줄을 바꿔 써도 나누지 않는다(나누면 제출 XML 에 한 줄만 실린다).
+#[test]
+fn line_breaks_in_a_title_do_not_split_it() {
+    let p = |lines: &[&str]| {
+        let lines: Vec<String> = lines.iter().map(|x| format!("<w:t>{x}</w:t>")).collect();
+        format!("<w:p><w:r>{}</w:r></w:p>", lines.join("<w:br/>"))
+    };
+    let table = r#"<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>"#;
+    for (body, texts) in [
+        (
+            p(&["【발명의 명칭】"]) + &p(&["표시 장치 및", "그 제조 방법", "{DISPLAY", "DEVICE}"]),
+            vec![
+                "【발명의 명칭】",
+                "표시 장치 및 그 제조 방법{DISPLAY DEVICE}",
+            ],
+        ),
+        (
+            p(&[
+                "【고안의 명칭】",
+                "걸이",
+                "{HANGER}",
+                "【기술분야】",
+                "하나",
+                "둘",
+            ]),
+            vec![
+                "【고안의 명칭】",
+                "걸이{HANGER}",
+                "【기술분야】",
+                "하나",
+                "둘",
+            ],
+        ),
+        (
+            p(&["【표 1】"])
+                + &p(&["물성 시험", "(단위: mm)"])
+                + table
+                + &p(&["【표 2】", "가", "나"]),
+            vec!["【표 1】", "물성 시험 (단위: mm)", "【표 2】", "가 나"],
+        ),
+    ] {
+        assert_eq!(read_texts(&body_docx(&body)), texts);
+    }
+}
+
 /// 쪽 나누기는 글 한가운데 있을 때만 문단을 나눈다. 쪽 나눔 기록은 워드 문단 차례로 센다.
 #[test]
 fn a_page_break_splits_only_between_text() {

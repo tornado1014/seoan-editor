@@ -679,7 +679,7 @@ fn append_word_paragraph(
     Ok(())
 }
 
-/// 읽은 문단을 의미 모델로 — 조각마다 문단 하나(정렬 · 들여쓰기는 같다).
+/// 읽은 문단을 의미 모델로 — 조각마다 문단 하나(정렬 · 들여쓰기는 같다). 명칭 · 표 제목 자리만은 한 문단으로 잇는다.
 fn append_word_draft(
     document: &mut HmlDocument,
     current_section: &mut Option<String>,
@@ -688,7 +688,14 @@ fn append_word_draft(
     draft: ParagraphDraft,
     reader: &WordReader<'_>,
 ) -> Result<(), CoreError> {
-    for piece in draft.pieces {
+    let mut pieces = draft.pieces.into_iter().peekable();
+    while let Some(mut piece) = pieces.next() {
+        let is_text = |piece: &Vec<_>| section_marker(&seed_text(piece)).is_none();
+        if expects_one_line(document) && is_text(&piece) {
+            while let Some(next) = pieces.next_if(is_text) {
+                join_in_line(&mut piece, next);
+            }
+        }
         let paragraph_id = format!("paragraph:{}", document.paragraphs.len() + 1);
         let (mut inlines, image_ids) = materialize_docx_inlines(
             document,
@@ -754,6 +761,31 @@ fn append_word_draft(
         });
     }
     Ok(())
+}
+
+/// 다음 문단이 한 문단짜리 자리인가: 명칭(「장치」 줄바꿈 「{DEVICE}」)과 표 제목. 나누면 제출 XML 의
+/// 명칭에는 마지막 줄만, 표 제목에는 첫 줄만 실린다.
+fn expects_one_line(document: &HmlDocument) -> bool {
+    document
+        .paragraphs
+        .last()
+        .and_then(|paragraph| section_marker(&paragraph.text))
+        .is_some_and(|title| is_table_heading(&title) || is_name_heading(&title))
+}
+
+/// 【발명의 명칭】 · 【고안의 명칭】.
+pub(crate) fn is_name_heading(title: &str) -> bool {
+    matches!(
+        title.trim_matches(['【', '】', ' ']),
+        "발명의 명칭" | "고안의 명칭"
+    )
+}
+
+/// 【표 N】(띄어 쓰지 않은 「【표2】」도 — 제출 XML 도 같은 표제로 읽는다).
+pub(crate) fn is_table_heading(title: &str) -> bool {
+    title.strip_prefix("【표").is_some_and(|number| {
+        number.starts_with(|ch: char| ch.is_whitespace() || ch.is_ascii_digit())
+    })
 }
 
 /// 표 문단을 붙인다. `tail` = 표 바로 뒤 문단 — 첫 조각만 표의 꼬리가 되고 남은 조각은 돌려준다(보통 문단).
@@ -868,15 +900,12 @@ fn append_word_table(
         .map(|paragraph| parse_word_paragraph(paragraph, reader))
         .transpose()?;
     // 표제는 꼬리가 되지 않는다 — 꼬리에 든 표제는 절로 서지 못한다(필수 표제가 없다고 막히고 새 쪽에서 시작하지도 않는다).
-    // 【표 N】만은 통특기도 앞 표의 꼬리로 적는다(띄어 쓰지 않은 「【표2】」도 — 제출 XML 도 같은 표제로 읽는다).
+    // 【표 N】만은 통특기도 앞 표의 꼬리로 적는다.
     let tail_inlines = rest
         .as_mut()
         .filter(|draft| {
-            section_marker(&seed_text(&draft.pieces[0])).is_none_or(|title| {
-                title.strip_prefix("【표").is_some_and(|number| {
-                    number.starts_with(|ch: char| ch.is_whitespace() || ch.is_ascii_digit())
-                })
-            })
+            section_marker(&seed_text(&draft.pieces[0]))
+                .is_none_or(|title| is_table_heading(&title))
         })
         .map(|draft| draft.pieces.remove(0));
     let (tail_inlines, tail_image_ids) = materialize_docx_inlines(
@@ -1586,7 +1615,7 @@ fn split_at_breaks(seeds: Vec<DocxInlineSeed>) -> Vec<Vec<DocxInlineSeed>> {
 }
 
 /// 칸은 글 한 줄이라 문단 · 줄바꿈 사이에 빈칸 하나를 둔다(한글 입력의 칸 줄바꿈과 같다) — 「10」「20」이 「1020」이 되지 않게.
-/// 그림 옆이나 이미 빈칸이 있는 자리에는 넣지 않는다.
+/// 그림 옆이나 이미 빈칸이 있는 자리, 영문 명칭의 괄호(「장치{DEVICE}」) 앞에는 넣지 않는다.
 fn join_in_line(line: &mut Vec<DocxInlineSeed>, next: Vec<DocxInlineSeed>) {
     if let (
         Some(DocxInlineSeed::Text {
@@ -1595,7 +1624,7 @@ fn join_in_line(line: &mut Vec<DocxInlineSeed>, next: Vec<DocxInlineSeed>) {
         Some(DocxInlineSeed::Text { text: after, .. }),
     ) = (line.last(), next.first())
         && !before.ends_with(char::is_whitespace)
-        && !after.starts_with(char::is_whitespace)
+        && !after.starts_with(|ch: char| ch.is_whitespace() || matches!(ch, '{' | '}'))
     {
         let size = *size;
         push_docx_text(line, " ".to_string(), Vec::new(), size);
