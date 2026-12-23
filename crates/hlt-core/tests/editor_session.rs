@@ -2339,6 +2339,35 @@ fn untouched_elements_do_not_ride_in_the_amendment() {
     assert_eq!(amended_items(&export), ["식별번호 [0003] 삭제"]);
 }
 
+/// 【부호의 설명】 · 【도면의 간단한 설명】 표제 바로 아래에 새로 쓴 줄(번호가 없다)은 그 번호 문단 맨 앞 줄로 실린다 —
+/// 따로 내면 뒤 문단과 번호가 겹쳐 새 줄이 말없이 사라진다.
+#[test]
+fn a_new_line_right_under_the_reference_signs_heading_rides_in_the_amendment() {
+    for (element, heading) in [
+        ("reference-signs-list", "【부호의 설명】"),
+        ("description-of-drawings", "【도면의 간단한 설명】"),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let fin = final_with(
+            temp.path(),
+            &format!(
+                "<{element}><p num=\"0002\">첫 줄<br/>둘째 줄</p>\n<p num=\"0003\">셋째 줄</p></{element}>"
+            ),
+        );
+        let mut session = EditorSession::open(&fin).unwrap();
+        replace_starting(&mut session, heading, &format!("{heading}\n새 줄"));
+        let export = amend_final(&fin, &mut session).unwrap();
+        assert_eq!(amended_items(&export), ["식별번호 [0002] 정정"]);
+        assert!(
+            export
+                .xml
+                .contains("<p num=\"0002\">새 줄<br/>\n첫 줄<br/>\n둘째 줄</p>"),
+            "{}",
+            export.xml
+        );
+    }
+}
+
 /// 대표도는 보정서에 담기지 않는다 — 다른 고침과 함께면 `not_included` 로 알리고, 대표도만 바꿨으면 「변경 없음」이 아니라
 /// 담기지 않는다고 거절한다.
 #[test]

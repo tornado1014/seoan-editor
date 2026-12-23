@@ -248,6 +248,8 @@ pub(crate) fn export_with_refusal(
     let mut joined_lines: Vec<String> = Vec::new();
     // 지금 줄을 모으는 절의 요소. 빈 문자열이면 모으지 않는다.
     let mut joined_element: &'static str = "";
+    // 모은 줄에 번호 든 줄이 있는가.
+    let mut joined_number = false;
     let mut table_title: Option<String> = None;
     let mut table_pending = false;
     let mut claim_open: Option<String> = None;
@@ -306,6 +308,7 @@ pub(crate) fn export_with_refusal(
                 return Err(export_error("new_paragraph_alone"));
             }
             marker = raw.to_string();
+            joined_number = false;
             joined_element = container_element(&marker)
                 .map(|(element, _)| element)
                 .filter(|element| joins_lines(element))
@@ -336,17 +339,17 @@ pub(crate) fn export_with_refusal(
         }
         // 최종본이 이 절을 번호 문단 여럿으로 실었으면(제자리가 없는 표제의 글이 【부호의 설명】 에 붙은 것 등) 번호마다
         // 제 문단으로 낸다 — 한 문단으로 이으면 손대지 않은 문단이 보정서에 지운 것 · 고친 것으로 나간다.
-        if final_numbers
-            && paragraph
-                .wipo_id
-                .is_some_and(|id| id != 0 && id != NEW_PARAGRAPH_ID)
-        {
-            flush_joined_lines(
-                &mut sections,
-                &mut counter,
-                &mut joined_lines,
-                joined_element,
-            );
+        // 표제 바로 아래에 새로 쓴 번호 없는 줄은 뒤 번호 문단에 든다(따로 내면 같은 번호가 둘이 되어 새 줄이 사라진다).
+        if final_numbers && has_number(paragraph) {
+            if joined_number {
+                flush_joined_lines(
+                    &mut sections,
+                    &mut counter,
+                    &mut joined_lines,
+                    joined_element,
+                );
+            }
+            joined_number = true;
         }
         sync(&mut counter, paragraph);
         if marker == crate::sequence_listing::HEADING {
@@ -947,6 +950,13 @@ pub(crate) fn exports_heading(name: &str) -> bool {
 /// 절 안의 문단을 한 번호 문단으로 합치고 `<br/>` 로 잇는 절인가. 정본이 그렇게 쓴다.
 fn joins_lines(element: &str) -> bool {
     matches!(element, "description-of-drawings" | "reference-signs-list")
+}
+
+/// 최종본에서 온 제 식별번호가 있는 문단인가(새 문단 · 번호 없는 줄이 아니다).
+fn has_number(paragraph: &ParagraphRecord) -> bool {
+    paragraph
+        .wipo_id
+        .is_some_and(|id| id != 0 && id != NEW_PARAGRAPH_ID)
 }
 
 fn is_marker(text: &str) -> bool {
