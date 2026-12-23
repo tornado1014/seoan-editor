@@ -2859,11 +2859,12 @@ describe('page editing', () => {
     expect(calls.some(([command]) => command === 'editor_export_amendment')).toBe(true);
     // 다 만들면 상태줄에 보정서 · 보기 자리 — 대비표는 따로 만든다 · 옛 목록 창은 없다.
     issuesAnswer = [];
-    amendAnswer = { dta: '/d/보정.dta', fin: '/d/x.fin', order: 1, items: [], view: '/d/보정_보정서.HLT' };
+    amendAnswer = { dta: '/d/보정.dta', fin: '/d/x.fin', order: 1, items: [], view: '/d/보정_보정서.HLT', not_included: ['대표도'] };
     root.querySelector<HTMLButtonElement>('[data-action="amend"]')!.click();
     await settle(10);
     const status = root.querySelector<HTMLElement>('.editor-status')!;
     expect(status.title).toContain('보기 /d/보정_보정서.HLT');
+    expect(status.title).toContain('대표도 변경은 이 보정서에 담기지 않았습니다');
     expect(status.title).not.toContain('대비표');
     expect(root.querySelector('.amend-view')).toBeNull();
   });

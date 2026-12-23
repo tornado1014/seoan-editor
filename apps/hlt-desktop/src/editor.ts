@@ -809,7 +809,7 @@ export function mountEditor(root: HTMLElement): void {
       issues.length ? `청구항 인용 문제 ${issues.length}건(「보정서」를 누르면 목록)` : '',
     ].filter(Boolean);
     // 워드는 그림 바이트를 못 견준다 — 그림은 바뀐 것으로 세지 않는다.
-    if (parts.length && amendBase.value === 'file' && /\.docx$/i.test(fileOption.textContent ?? '')) parts.push('워드와는 그림을 견주지 않습니다');
+    if (parts.length && amendBase.value === 'file' && /\.docx$/i.test(fileOption.textContent ?? '')) parts.push('워드와는 그림을 견주지 않고 변경 내용(추적)은 모두 적용한 글로 견줍니다');
     return parts.length
       ? `보정 표시(${baseName()}) — ${parts.join(' · ')}`
       : fromOriginal()
@@ -3766,7 +3766,7 @@ export function mountEditor(root: HTMLElement): void {
           const done = await editorExportAmendment();
           if (done) {
             stamp();
-            say(`보정서(${done.order}차) 생성작업을 완료하였습니다. 보정서 ${done.dta} · 최종본 갱신 ${done.fin}${done.view ? ` · 보기 ${done.view}` : ''} · 다시 만들려면 「보정서 상태…」에서 이 보정서를 제외하거나 삭제하세요`);
+            say(`보정서(${done.order}차) 생성작업을 완료하였습니다. 보정서 ${done.dta} · 최종본 갱신 ${done.fin}${done.view ? ` · 보기 ${done.view}` : ''} · 다시 만들려면 「보정서 상태…」에서 이 보정서를 제외하거나 삭제하세요${done.not_included.length ? ` · ${done.not_included.join(' · ')} 변경은 이 보정서에 담기지 않았습니다 — 통특기에서 보정하세요` : ''}`);
           } else say('');
         } catch (error) {
           fail('보정서', error);
