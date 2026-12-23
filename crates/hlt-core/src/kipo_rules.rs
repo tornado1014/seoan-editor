@@ -165,15 +165,13 @@ fn kind(paragraphs: &[EditorParagraph]) -> Option<Kind> {
         .filter_map(|p| heading(&p.text))
         .map(normalize)
         .collect();
-    let spec = names
-        .iter()
-        .any(|n| n == "발명의 설명" || n == "DESCRIPTION" || n == "명세서");
-    if !spec {
+    let domestic = names.iter().any(|n| n == "발명의 설명");
+    if !domestic && !names.iter().any(|n| n == "DESCRIPTION" || n == "명세서") {
         return None;
     }
-    let loose = names
-        .iter()
-        .any(|n| LOOSE_MARKERS.contains(&n.as_str()) || n.is_ascii());
+    // 영문만 든 표제 하나(번역하다 남은 【FIG. 1】)로 느슨해지지 않는다 — 그것이 바로 E-201 이 걸 것이고, 느슨해지면
+    // 필수 표제 관문까지 꺼진다. 자유로운 것은 【발명의 설명】이 없는 문서와 옛 서식 표제가 있는 문서뿐이다.
+    let loose = !domestic || names.iter().any(|n| LOOSE_MARKERS.contains(&n.as_str()));
     Some(if loose { Kind::Loose } else { Kind::Domestic })
 }
 
@@ -860,6 +858,42 @@ mod tests {
             with(|r| replace(r, "【발명의 배경이 되는 기술】", "【배경기술】")),
             Vec::<&str>::new()
         );
+    }
+
+    /// 번역하다 남은 영문 표제 하나가 국내 명세서 점검 전체를 끄지 않는다.
+    #[test]
+    fn one_ascii_heading_does_not_loosen_a_domestic_specification() {
+        for (stray, mut expected) in [
+            // 【도 1】 자리에 남은 것: 모르는 표제 + 묶음 표제 바로 아래 그림은 그대로 E-201 하나.
+            ("【FIG. 1】", vec!["E-201"]),
+            ("【Abstract】", vec!["E-201"]),
+            ("【】", vec!["E-211"]),
+        ] {
+            let mut rows = good();
+            replace(&mut rows, "【도 1】", stray);
+            assert_eq!(codes(&rows), expected, "{stray}");
+            // 필수 표제가 빠지면 그대로 걸린다(CLI 관문도 이 목록을 쓴다).
+            let at = rows.iter().position(|r| *r == "【발명의 내용】").unwrap();
+            rows.remove(at);
+            assert_eq!(missing_required_headings(&doc(&rows)), ["발명의 내용"]);
+            expected.push("E-245");
+            assert_eq!(codes(&rows), expected, "{stray}");
+        }
+        // 【발명의 설명】이 없는 영문 문서 · 옛 서식은 그대로 느슨하다.
+        for rows in [
+            &["【DESCRIPTION】", "【Title】", "Device"][..],
+            &["【명세서】", "【발명의 명칭】", "장치", "【그림 1】", "_"][..],
+            &[
+                "【발명의 설명】",
+                "【기술적 과제】",
+                "과제.",
+                "【그림 1】",
+                "_",
+            ][..],
+        ] {
+            assert!(missing_required_headings(&doc(rows)).is_empty(), "{rows:?}");
+            assert_eq!(codes(rows), Vec::<&str>::new(), "{rows:?}");
+        }
     }
 
     #[test]
