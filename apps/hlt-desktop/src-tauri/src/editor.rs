@@ -2420,11 +2420,11 @@ pub async fn editor_export_amendment(
     state: State<'_, EditorState>,
 ) -> Result<Option<AmendmentDoneDto>, CoreError> {
     // 최종본(.fin)으로 연 문서는 그 fin · 저장해 둔 문서파일(.HLT)이면 통특기처럼 보정대상 최종본을 고른다.
-    let source = state
+    let (source, stamp) = state
         .slot(window.label())
         .lock()
-        .ok()
-        .and_then(|slot| slot.source.clone());
+        .map(|slot| (slot.source.clone(), slot.stamp))
+        .unwrap_or_default();
     let is_fin = |path: &PathBuf| {
         path.extension()
             .and_then(|value| value.to_str())
@@ -2458,6 +2458,25 @@ pub async fn editor_export_amendment(
             fin
         }
     };
+    // 연 뒤 다른 곳(통특기 · 동기화)에서 바뀐 최종본이면 먼저 묻는다 — 화면의 글은 바뀌기 전 최종본에서 고친 것이다.
+    if source.as_ref() == Some(&fin)
+        && changed_since(stamp, &fin)
+        && !app
+            .dialog()
+            .message(format!(
+                "「{}」이(가) 연 뒤에 다른 곳에서 바뀌었습니다.\n그대로 만들면 바뀐 최종본에 견준 보정서가 됩니다(지금 최종본은 이전 판으로 남습니다). 계속할까요?",
+                fin.file_name().unwrap_or_default().to_string_lossy()
+            ))
+            .title("보정서 만들기")
+            .parent(&window)
+            .buttons(tauri_plugin_dialog::MessageDialogButtons::OkCancelCustom(
+                "그대로 만들기".into(),
+                "취소".into(),
+            ))
+            .blocking_show()
+    {
+        return Ok(None);
+    }
     let mut dialog = app
         .dialog()
         .file()
@@ -2500,8 +2519,15 @@ pub async fn editor_export_amendment(
     )?;
     let io = |_| CoreError::new(ErrorCode::IoError, "export_amendment", false);
     write_replacing(&dta_path, &export.dta).map_err(io)?;
-    // 연 fin 을 그 자리에서 바꾼다(통특기 보정서생성도 그렇다).
+    // 연 fin 을 그 자리에서 바꾼다(통특기 보정서생성도 그렇다) — 바꾸기 전 최종본은 이전 판으로 남긴다.
+    keep_history(&app, &fin);
     write_replacing(&fin, &export.fin).map_err(io)?;
+    // 우리가 바꾼 것이다 — 다음 보정서 때 「다른 곳에서 바뀌었다」고 묻지 않게 표지를 새로 적는다.
+    if let Ok(mut slot) = state.slot(window.label()).lock()
+        && slot.source.as_deref() == Some(fin.as_path())
+    {
+        slot.stamp = stamp_of(&fin);
+    }
     // 보정서 보기: dta 내용을 HLT 로 구워 읽기 전용 새 탭에 연다(통특기도 생성 뒤 보정서를 읽기 전용으로 보여 준다).
     // 덤이라 못 만들어도 보정서는 낸다 · 다른 탭에 그 파일이 열려 있으면 덮지 않는다.
     let items = hlt_core::amendment_items(&export.xml);
@@ -2509,6 +2535,8 @@ pub async fn editor_export_amendment(
     let view = (state.window_of(&view_path).is_none()
         && source.as_deref() != Some(view_path.as_path()))
     .then(|| {
+        // 같은 이름의 파일이 이미 있으면(사용자가 고치던 것일 수 있다) 이전 판으로 남기고 바꾼다.
+        keep_history(&app, &view_path);
         bake_replacing(&view_path, |staged| {
             hlt_core::amendment_hlt_from_items(&items, staged)
         })
