@@ -2017,20 +2017,16 @@ pub async fn editor_claim_parents(
     with_session(&state, &window, |session| Ok(session.claim_parents()))
 }
 
-/// 제출 전 점검(제출파일 직전) — 의견서(종류 7)는 볼 것이 없다.
+/// 제출 전 점검(제출파일 직전). 표 칸 글 · 글자 서식은 편집 모델이 있어야 봐서 다 될 때까지 기다린다 — 끝내 못 만들었으면
+/// 볼 수 있는 것만 본다(제출파일 만들기를 막지 않는다).
 #[tauri::command]
 pub async fn editor_submission_checks(
     window: Window,
     state: State<'_, EditorState>,
 ) -> Result<Vec<hlt_core::SubmitIssue>, CoreError> {
     with_session(&state, &window, |session| {
-        Ok(
-            if session.document.summary.document_type_raw & 0x7fff == 7 {
-                Vec::new()
-            } else {
-                session.submission_checks()
-            },
-        )
+        session.wait_ready().ok();
+        Ok(session.submission_checks())
     })
 }
 
@@ -2040,7 +2036,7 @@ pub struct LiveChecksDto {
     pub issues: Vec<hlt_core::LiveIssue>,
 }
 
-/// 상시 점검(편집하는 동안) — 문서를 바꾸지 않는다 · 의견서(종류 7)는 볼 것이 없다.
+/// 상시 점검(편집하는 동안) — 문서를 바꾸지 않는다.
 #[tauri::command]
 pub async fn editor_live_checks(
     window: Window,
@@ -2049,11 +2045,7 @@ pub async fn editor_live_checks(
     with_session(&state, &window, |session| {
         Ok(LiveChecksDto {
             revision: session.revision(),
-            issues: if session.document.summary.document_type_raw & 0x7fff == 7 {
-                Vec::new()
-            } else {
-                session.live_checks()
-            },
+            issues: session.live_checks(),
         })
     })
 }

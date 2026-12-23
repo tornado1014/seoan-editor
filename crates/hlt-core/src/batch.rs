@@ -156,7 +156,12 @@ pub fn batch_submission_checks(
                 row.error = Some("멈춤".into());
                 return row;
             }
-            match EditorSession::open(input) {
+            // 표 칸 글 · 글자 서식은 편집 모델이 있어야 본다 — 다 될 때까지 기다린다.
+            let opened = EditorSession::open(input).and_then(|mut session| {
+                session.wait_ready()?;
+                Ok(session)
+            });
+            match opened {
                 Ok(session) => {
                     // 대표도 없음은 알림이라 걸린 수에 넣지 않는다.
                     for issue in session

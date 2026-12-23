@@ -683,11 +683,16 @@ export function mountEditor(root: HTMLElement): void {
       void live.now();
     } else live.touch();
   }
+  /** 제출 전 점검 — 편집 준비가 끝나야 표 칸 글 · 글자 서식까지 보므로 그동안 기다린다고 알린다. */
+  function submissionChecks() {
+    if (view?.preparing) say('편집 준비가 끝나는 대로 점검합니다…');
+    return editorSubmissionChecks();
+  }
   /** 점검 창을 보기만 하는 꼴로(제출파일을 만들지 않는다) · 그 항목에 표시. */
   async function openChecks(focusId: string | null) {
     if (root.querySelector('.submit-ask')) return;
     try {
-      const issues = await editorSubmissionChecks();
+      const issues = await submissionChecks();
       if (issues.length === 0) return say('점검 통과 — 걸리는 곳이 없습니다.');
       void submitReview(issues, { viewOnly: true, focusId });
     } catch (error) {
@@ -1329,6 +1334,7 @@ export function mountEditor(root: HTMLElement): void {
           // 그사이 친 글은 아직 화면에만 있다 — 받은 보기로 덮으면 사라진다(그 글을 보내면 새 보기가 온다).
           if (edits === typed && !dirtyId && waiting === 0) view = { ...latest };
           say(`${latest.title} · ${latest.page_count}쪽 · 편집 준비 끝${importLine && ` · ${importLine}`}`);
+          syncLive(true); // 준비 전 점검은 표 칸 글 · 글자 서식을 못 봤다
         } else watchPreparing(latest);
       } catch {
         // 문서를 닫았다.
@@ -3680,7 +3686,7 @@ export function mountEditor(root: HTMLElement): void {
         const asked = documentSerial;
         let notice = '';
         try {
-          const all = await editorSubmissionChecks();
+          const all = await submissionChecks();
           // 대표도가 없는 출원도 있다 — 막지 않고 다 만든 뒤 알림만.
           notice = all.some((issue) => issue.kind === 'representative_missing') ? ' · 알림: 【대표도】가 없습니다(없는 출원이면 괜찮습니다)' : '';
           const issues = all.filter((issue) => issue.kind !== 'representative_missing');

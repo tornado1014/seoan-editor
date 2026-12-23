@@ -10,9 +10,6 @@ use crate::{
     write_envelope,
 };
 
-/// 의견서(문서 종류 7)는 명세서 점검에 걸 것이 없다(앱도 묻지 않는다).
-const OPINION: u32 = 7;
-
 /// 점검 한 건 — 앱 점검 창과 같은 내용에 등급을 붙인다.
 #[derive(Serialize)]
 pub(crate) struct Issue {
@@ -32,18 +29,14 @@ pub(crate) struct Checks {
 
 /// 지금 판의 제출 전 점검 전부.
 pub(crate) fn checks(session: &hlt_core::EditorSession) -> Checks {
-    let issues: Vec<Issue> = if is_opinion(session) {
-        Vec::new()
-    } else {
-        session
-            .submission_checks()
-            .into_iter()
-            .map(|issue| Issue {
-                severity: hlt_core::severity(&issue),
-                issue,
-            })
-            .collect()
-    };
+    let issues: Vec<Issue> = session
+        .submission_checks()
+        .into_iter()
+        .map(|issue| Issue {
+            severity: hlt_core::severity(&issue),
+            issue,
+        })
+        .collect();
     let errors = issues
         .iter()
         .filter(|issue| issue.severity == Severity::Error)
@@ -56,7 +49,7 @@ pub(crate) fn checks(session: &hlt_core::EditorSession) -> Checks {
 }
 
 fn is_opinion(session: &hlt_core::EditorSession) -> bool {
-    u32::from(session.document.summary.document_type_raw) & 0x7fff == OPINION
+    session.document.summary.document_type_raw & 0x7fff == 7
 }
 
 #[derive(Serialize)]
@@ -75,7 +68,9 @@ pub(crate) fn run_check_submission(args: &[String], stdout: &mut impl Write) -> 
     let opened: Result<_, CoreError> = hlt_core::EditorSession::open(Path::new(input));
     let failed = opened.is_err();
     let envelope = match opened {
-        Ok(session) => {
+        Ok(mut session) => {
+            // 표 칸 글 · 글자 서식을 보는 점검은 편집 모델이 있어야 한다 — 다 될 때까지 기다린다.
+            let ready = session.wait_ready();
             let mut envelope = success_envelope(
                 COMMAND,
                 CheckResult {
@@ -86,7 +81,13 @@ pub(crate) fn run_check_submission(args: &[String], stdout: &mut impl Write) -> 
             if is_opinion(&session) {
                 envelope
                     .warnings
-                    .push("의견서라 명세서 점검을 하지 않았습니다.".into());
+                    .push("의견서라 제출파일에 못 싣는 표 · 그림이 있는지만 보았습니다.".into());
+            }
+            if ready.is_err() {
+                envelope.warnings.push(
+                    "표 칸 글과 글자 서식은 점검하지 못했습니다 — 이 파일은 편집할 수 없는 꼴입니다."
+                        .into(),
+                );
             }
             envelope
         }

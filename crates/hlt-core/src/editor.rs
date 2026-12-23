@@ -363,6 +363,16 @@ impl EditorSession {
         }
     }
 
+    /// 모델이 다 될 때까지 기다린다 — 표 칸 글 · 글자 서식을 보는 점검 앞에 부른다. 고칠 수 있는 문서인데 모델을 못 만들었으면 오류
+    /// (그대로 점검하면 그 항목이 말없이 빠진다).
+    pub fn wait_ready(&mut self) -> Result<(), CoreError> {
+        self.settle();
+        if self.editable() && self.versions[self.current].model.is_none() {
+            return Err(editor_error("model_unavailable"));
+        }
+        Ok(())
+    }
+
     /// 모델이 아직 없는가(화면이 「준비 중」을 보인다).
     pub fn preparing(&self) -> bool {
         self.background.is_some()
@@ -2192,8 +2202,11 @@ impl EditorSession {
         self.revision
     }
 
-    /// 제출 전 점검(빈 식별번호 · 도면 대응 · 안 쓰인 부호 · 청구항 인용).
+    /// 제출 전 점검(빈 식별번호 · 도면 대응 · 안 쓰인 부호 · 청구항 인용). 의견서는 제출파일에 못 싣는 표 · 그림만 본다.
     pub fn submission_checks(&self) -> Vec<crate::SubmitIssue> {
+        if crate::export_opinion::is_opinion(&self.document) {
+            return self.opinion_checks();
+        }
         let paragraphs = self.paragraphs();
         let mut issues = crate::submission_checks(&paragraphs, &self.claim_citation_issues());
         let images = self
@@ -2224,19 +2237,6 @@ impl EditorSession {
                 .collect(),
         };
         issues.extend(crate::format_checks(&paragraphs, &objects));
-        if crate::export_opinion::is_opinion(&self.document) {
-            for (reason, at) in crate::export_opinion::unsupported_objects(&self.document) {
-                let what = if reason == "opinion_table" { "표" } else { "그림" };
-                issues.push(crate::SubmitIssue {
-                    code: None,
-                    kind: crate::SubmitKind::OpinionObject,
-                    paragraph_id: Some(self.document.paragraphs[at].id.clone()),
-                    detail: format!(
-                        "의견서의 {what} — 제출파일에 실을 수 없으니 빼거나 통특기에서 제출파일을 만드세요"
-                    ),
-                });
-            }
-        }
         if self.package_sequence
             && !crate::kipo_rules::split_table_tails(&paragraphs)
                 .iter()
@@ -2252,6 +2252,23 @@ impl EditorSession {
             });
         }
         issues
+    }
+
+    fn opinion_checks(&self) -> Vec<crate::SubmitIssue> {
+        crate::export_opinion::unsupported_objects(&self.document)
+            .into_iter()
+            .map(|(reason, at)| {
+                let what = if reason == "opinion_table" { "표" } else { "그림" };
+                crate::SubmitIssue {
+                    code: None,
+                    kind: crate::SubmitKind::OpinionObject,
+                    paragraph_id: Some(self.document.paragraphs[at].id.clone()),
+                    detail: format!(
+                        "의견서의 {what} — 제출파일에 실을 수 없으니 빼거나 통특기에서 제출파일을 만드세요"
+                    ),
+                }
+            })
+            .collect()
     }
 
     /// 공백 두 칸 → 한 칸(제출 전 점검 「한 칸으로 모두 고치기」 · 되돌리기 한 번). 표 칸 글은 건드리지 않는다. 고친 문단 수.

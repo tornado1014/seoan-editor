@@ -103,6 +103,31 @@ fn an_opinion_is_said_to_be_unchecked_and_bad_input_is_refused() {
     let envelope = ok(&["check-submission", &path("opinion.HLT")]);
     assert_eq!(envelope["result"]["issues"], json!([]));
     assert_eq!(envelope["warnings"].as_array().unwrap().len(), 1);
+    // 의견서에서 보는 것은 제출파일에 못 싣는 그림 · 표뿐이다.
+    let heading = paragraphs(&path("opinion.HLT"))
+        .into_iter()
+        .find(|(_, text)| text.starts_with('【'))
+        .unwrap()
+        .0;
+    image::RgbImage::from_pixel(120, 40, image::Rgb([0, 0, 0]))
+        .save(path("그림.png"))
+        .unwrap();
+    std::fs::write(
+        path("ops.json"),
+        json!({"operations": [{"insert_picture_after": heading, "image": path("그림.png")}]})
+            .to_string(),
+    )
+    .unwrap();
+    ok(&[
+        "edit-as-new",
+        &path("opinion.HLT"),
+        &path("picture.HLT"),
+        "--operations",
+        &path("ops.json"),
+    ]);
+    let envelope = ok(&["check-submission", &path("picture.HLT")]);
+    assert_eq!(issues(&envelope, "opinion_object").len(), 1, "{envelope}");
+    assert_eq!(envelope["result"]["errors"], 1, "{envelope}");
 
     let (code, envelope) = run(&["check-submission", &path("missing.HLT")]);
     assert_eq!(code, 2, "{envelope}");
@@ -219,6 +244,23 @@ fn edit_as_new_replaces_the_text_of_a_table_cell() {
         "--operations",
         &path("ops.json"),
     ]);
+    // 칸 글과 글자 서식은 파일을 연 직후에는 모른다 — 그래도 점검에 빠지지 않는다.
+    let mut session = hlt_core::EditorSession::open(Path::new(&path("table.HLT"))).unwrap();
+    session.replace_cell_text(&cell, "【표 1】").unwrap();
+    session
+        .toggle_format(&blank[at].0, 0, 6, hlt_core::CharacterFormat::Bold)
+        .unwrap();
+    session.save_as(Path::new(&path("marked.HLT"))).unwrap();
+    let envelope = ok(&["check-submission", &path("marked.HLT")]);
+    let codes: Vec<&Value> = envelope["result"]["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|issue| &issue["code"])
+        .collect();
+    for code in ["E-203", "E-260"] {
+        assert!(codes.contains(&&json!(code)), "{code}: {envelope}");
+    }
     let edited = hlt_core::EditorSession::open(Path::new(&path("cell.HLT"))).unwrap();
     let texts: Vec<Option<String>> = edited
         .document
