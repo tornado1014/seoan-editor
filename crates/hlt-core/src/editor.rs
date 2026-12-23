@@ -2163,6 +2163,19 @@ impl EditorSession {
                 .collect(),
         };
         issues.extend(crate::format_checks(&paragraphs, &objects));
+        if crate::export_opinion::is_opinion(&self.document) {
+            for (reason, at) in crate::export_opinion::unsupported_objects(&self.document) {
+                let what = if reason == "opinion_table" { "표" } else { "그림" };
+                issues.push(crate::SubmitIssue {
+                    code: None,
+                    kind: crate::SubmitKind::OpinionObject,
+                    paragraph_id: Some(self.document.paragraphs[at].id.clone()),
+                    detail: format!(
+                        "의견서의 {what} — 제출파일에 실을 수 없으니 빼거나 통특기에서 제출파일을 만드세요"
+                    ),
+                });
+            }
+        }
         if self.package_sequence
             && !paragraphs.iter().any(|p| {
                 p.text.trim().trim_start_matches('\u{c}') == crate::sequence_listing::HEADING

@@ -143,6 +143,99 @@ fn reopens_an_opinion_hlz_it_wrote() {
     assert_eq!(xml_again, xml, "hlz → 열기 → hlz 왕복");
 }
 
+/// 새 의견서와 그 본문 첫 문단.
+fn new_opinion(dir: &std::path::Path) -> (EditorSession, String) {
+    let path = dir.join("의견서.HLT");
+    let _ = std::fs::remove_file(&path);
+    hlt_core::save_new_opinion_as_new(&path, hlt_core::WriteOptions::default()).unwrap();
+    let session = EditorSession::open(&path).unwrap();
+    let body = session.paragraphs()[1].id.clone();
+    (session, body)
+}
+
+/// 의견서에 인용한 【청구항 1】 같은 줄은 제출파일에 그대로 실린다(첫 【의견내용】 만 틀의 표제다 — 전에는 【 】 줄이 모두 빠졌다).
+#[test]
+fn an_opinion_keeps_quoted_headings() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut session, body) = new_opinion(temp.path());
+    session
+        .replace_text(
+            &body,
+            "아래와 같이 보정하였습니다.\n【청구항 1】\n몸체를 포함하는 장치.\n【의견내용】",
+        )
+        .unwrap();
+    let xml_of = |path: &std::path::Path| {
+        hlt_core::export_kipo_xml_path(path, &Default::default())
+            .unwrap()
+            .xml
+    };
+    let written = session.materialize().unwrap();
+    let xml = xml_of(&written);
+    for line in ["【청구항 1】", "몸체를 포함하는 장치.", "【의견내용】"] {
+        assert_eq!(xml.matches(line).count(), 1, "{line}: {xml}");
+    }
+    let export = hlt_core::export_fin_path(
+        &written,
+        &Default::default(),
+        &hlt_core::FinExportOptions {
+            hlz_name: "의견서.hlz".into(),
+            app_date: "2026-10-16".into(),
+            app_time: "1".into(),
+            image_time: String::new(),
+            amendments: Vec::new(),
+        },
+    )
+    .unwrap();
+    let hlz = temp.path().join("의견서.hlz");
+    std::fs::write(&hlz, export.hlz).unwrap();
+    let mut reopened = EditorSession::open(&hlz).unwrap();
+    assert_eq!(xml_of(&reopened.materialize().unwrap()), xml, "열기 → 다시 내기 왕복");
+}
+
+/// 의견서의 그림 · 표는 제출 XML 로 옮길 수 없다: 말없이 빠뜨리지 않고 거절하고, 제출 전 점검이 먼저 알린다.
+/// 본문에 쓴 `_` 는 그림이 아니다.
+#[test]
+fn an_opinion_with_a_picture_or_a_table_is_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut png = Vec::new();
+    image::RgbImage::from_pixel(8, 4, image::Rgb([255, 255, 255]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    for (reason, count) in [("", 0), ("opinion_image", 1), ("opinion_table", 1)] {
+        let (mut session, body) = new_opinion(temp.path());
+        session.replace_text(&body, "변수 a_b 는 다음과 같습니다.\n_").unwrap();
+        match reason {
+            "opinion_image" => session.insert_picture(&body, &png).unwrap(),
+            "opinion_table" => {
+                session.insert_table(&body, 2, 2).unwrap();
+            }
+            _ => {}
+        }
+        let issues = session.submission_checks();
+        let found: Vec<_> = issues
+            .iter()
+            .filter(|issue| issue.kind == hlt_core::SubmitKind::OpinionObject)
+            .collect();
+        assert_eq!(found.len(), count, "{reason}: {issues:?}");
+        assert!(
+            found
+                .iter()
+                .all(|issue| hlt_core::severity(issue) == hlt_core::Severity::Error)
+        );
+        let path = session.materialize().unwrap();
+        match hlt_core::export_kipo_xml_path(&path, &Default::default()) {
+            Ok(export) => {
+                assert_eq!(reason, "");
+                assert!(export.xml.contains("a_b"), "{}", export.xml);
+            }
+            Err(error) => {
+                assert_eq!(error.details["reason"], reason);
+                assert_eq!(error.details["where"], "「변수 a_b 는 다음과 같습니다.」 다음");
+            }
+        }
+    }
+}
+
 /// 수식·화학식 넣기: 【수학식 N】 표제와 그림 문단은 앞 본문 문단의 첫 줄 들여쓰기를 물려받지 않는다
 /// (식별항목 넣기와 같이 표제 = 들여쓰기 0 · 왼쪽 정렬 · 그림 문단 = 들여쓰기 0).
 #[test]
