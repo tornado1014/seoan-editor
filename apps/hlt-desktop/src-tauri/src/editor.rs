@@ -521,6 +521,25 @@ fn with_session<T>(
     run(session)
 }
 
+/// 이 탭에 지금 열린 문서의 표 — 연 문서마다 다르고 고쳐도 그대로다.
+fn document_id(state: &State<'_, EditorState>, window: &Window) -> Option<u64> {
+    let slot = state.slot(window.label());
+    let slot = locked(&slot);
+    slot.session
+        .as_ref()
+        .map(|session| session.revision() >> 32)
+}
+
+/// 저장 자리를 묻기 전의 그 문서인가. 저장 창이 떠 있어도 이 탭은 쓸 수 있어(윈도의 저장 창은 창을 막지 않는다 · 뒤에 가려지기도
+/// 한다) 그 사이 다른 문서를 열 수 있다 — 그대로 쓰면 그 문서가 앞 문서의 이름 · 파일을 덮는다.
+fn still_open(session: &EditorSession, asked: Option<u64>) -> Result<(), CoreError> {
+    if asked == Some(session.revision() >> 32) {
+        Ok(())
+    } else {
+        Err(refused("document_changed"))
+    }
+}
+
 #[tauri::command]
 pub async fn editor_open(
     window: Window,
@@ -1219,6 +1238,7 @@ fn save_current(
     state: &State<'_, EditorState>,
 ) -> Result<Option<PathBuf>, CoreError> {
     use tauri_plugin_dialog::{MessageDialogButtons, MessageDialogResult};
+    let asked = document_id(state, window);
     if with_session(state, window, |session| Ok(session.read_only))? {
         return Err(refused("read_only_save"));
     }
@@ -1277,7 +1297,10 @@ fn save_current(
     };
     refuse_if_open_elsewhere(state, window, &path)?;
     keep_history(app, &path);
-    with_session(state, window, |session| session.save_over(&path))?;
+    with_session(state, window, |session| {
+        still_open(session, asked)?;
+        session.save_over(&path)
+    })?;
     saved_to(app, window, state, &path);
     Ok(Some(path))
 }
@@ -2298,6 +2321,7 @@ pub async fn editor_save_as(
     app: AppHandle,
     state: State<'_, EditorState>,
 ) -> Result<Option<String>, CoreError> {
+    let asked = document_id(&state, &window);
     let (source, read_only) = state
         .slot(window.label())
         .lock()
@@ -2317,6 +2341,7 @@ pub async fn editor_save_as(
     refuse_if_open_elsewhere(&state, &window, &path)?;
     keep_history(&app, &path);
     with_session(&state, &window, |session| {
+        still_open(session, asked)?;
         session.save_over(&path)?;
         // 읽기 전용 문서는 사본을 만들면 그 사본을 고치는 문서가 된다(원본은 그대로).
         session.read_only = false;
@@ -2389,6 +2414,7 @@ pub async fn editor_export_fin(
 ) -> Result<Option<String>, CoreError> {
     // 통특기와 같은 차례: `.hlz` 자리를 묻고 `.hlz` 를 먼저 쓴 뒤 `.fin` 을 만든다.
     // `.fin` 은 통특기가 `C:\KIPONET\NKEditor\Data\Fin\<이름>.fin` 에 두지만 맥엔 그 자리가 없어 `.hlz` 옆에 둔다.
+    let asked = document_id(&state, &window);
     let source = state
         .slot(window.label())
         .lock()
@@ -2457,7 +2483,10 @@ pub async fn editor_export_fin(
         .unwrap_or("submission")
         .to_string();
     let now = chrono::Local::now();
-    let source = with_session(&state, &window, |session| session.materialize())?;
+    let source = with_session(&state, &window, |session| {
+        still_open(session, asked)?;
+        session.materialize()
+    })?;
     let export = hlt_core::export_fin_path(
         &source,
         &hlt_core::KipoExportOptions::default(),
@@ -2504,6 +2533,7 @@ pub async fn editor_export_amendment(
     state: State<'_, EditorState>,
 ) -> Result<Option<AmendmentDoneDto>, CoreError> {
     // 최종본(.fin)으로 연 문서는 그 fin · 저장해 둔 문서파일(.HLT)이면 통특기처럼 보정대상 최종본을 고른다.
+    let asked = document_id(&state, &window);
     let (source, stamp) = state
         .slot(window.label())
         .lock()
@@ -2583,6 +2613,7 @@ pub async fn editor_export_amendment(
     let now = chrono::Local::now();
     // 식별번호는 편집 세션이 든다(서안이 구운 HLT 에는 실리지 않는다) — 같이 넘겨야 문단을 나누고 지운 보정이 번호대로 간다.
     let (after, numbers) = with_session(&state, &window, |session| {
+        still_open(session, asked)?;
         Ok((session.materialize()?, session.paragraph_numbers()))
     })?;
     let export = hlt_core::export_amendment_from_fin(
@@ -3069,6 +3100,26 @@ mod tests {
                 .iter()
                 .any(|paragraph| paragraph.text == "이어서 더 길게 고침")
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 저장 창이 떠 있는 사이 이 탭에 다른 문서를 열었으면 쓰지 않는다 — 같은 문서를 고친 것은 그대로 저장한다.
+    #[test]
+    fn a_document_opened_while_asking_where_to_save_is_not_written() {
+        let dir = scratch("asked");
+        let path = dir.join("앞 문서.HLT");
+        hlt_core::save_new_opinion_as_new(&path, hlt_core::WriteOptions::default()).unwrap();
+        let mut session = EditorSession::open(&path).unwrap();
+        let asked = Some(session.revision() >> 32);
+        let body = session.paragraphs()[1].id.clone();
+        session.replace_text(&body, "묻는 사이 고친 글").unwrap();
+        session.undo().unwrap();
+        assert!(still_open(&session, asked).is_ok());
+        // 같은 파일을 다시 연 것도 다른 문서다(고친 것이 다르다).
+        let other = EditorSession::open(&path).unwrap();
+        let error = still_open(&other, asked).unwrap_err();
+        assert_eq!(error.details["reason"], "document_changed");
+        assert!(still_open(&other, None).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
