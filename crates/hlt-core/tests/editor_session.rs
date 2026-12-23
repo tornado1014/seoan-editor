@@ -2456,7 +2456,7 @@ fn adjacent_tables_keep_their_own_numbers() {
     let fin = final_with(
         temp.path(),
         &format!(
-            "<description-of-embodiments>{}{}<p num=\"0004\">표 다음 글이다.</p></description-of-embodiments>",
+            "<description-of-embodiments>{}{}</description-of-embodiments><reference-signs-list><p num=\"0004\">10: 몸체</p></reference-signs-list>",
             table(1),
             table(2)
         ),
@@ -2465,6 +2465,21 @@ fn adjacent_tables_keep_their_own_numbers() {
     replace_starting(&mut session, "몸체를", "몸체와 바닥을 포함하는 장치.");
     let export = amend_final(&fin, &mut session).unwrap();
     assert_eq!(amended_items(&export), ["청구항 1 정정"]);
+
+    // 저장한 HLT 를 다시 열어 고쳐도 표제가 뒤 절의 번호를 가져가지 않는다.
+    for name in ["하나.HLT", "둘.HLT"] {
+        let path = temp.path().join(name);
+        session.save_as(&path).unwrap();
+        session = EditorSession::open(&path).unwrap();
+        let number = |text: &str| {
+            let paragraphs = session.paragraphs();
+            let found = paragraphs.iter().find(|p| p.text.trim() == text);
+            found.unwrap().number.clone()
+        };
+        assert_eq!(number("【표 1】").as_deref(), Some("0002"), "{name}");
+        assert_eq!(number("10: 몸체").as_deref(), Some("0004"), "{name}");
+        replace_starting(&mut session, "본 발명은", "본 발명은 장치에 관한 것이다.");
+    }
 }
 
 /// 최종본이 번호를 매긴 【실시예 1】 은 표제가 아니라 그 번호의 글이다 — 표제로 읽으면 고치지 않아도 보정서가 지운다.
