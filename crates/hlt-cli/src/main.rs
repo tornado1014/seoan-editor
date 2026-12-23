@@ -2693,14 +2693,18 @@ fn required_heading_gate(
         error.details.insert("missing".into(), refused.join(","));
         return Err(error);
     }
-    let allowed = allow
+    let allowed: Vec<AllowedMissing> = allow
         .iter()
         .filter(|a| missing.contains(&a.heading.as_str()))
         .cloned()
         .collect();
     let mut warnings = remaining_errors(&mut session);
-    // 사유를 받고 지나간 표제는 `allowed_missing` 에 있다.
-    warnings.retain(|warning| !warning.starts_with("E-245 "));
+    // 사유를 받고 지나간 표제는 `allowed_missing` 에 있다. 【청구범위】 아래 청구항이 없다는 E-245 는 남긴다.
+    warnings.retain(|warning| {
+        !allowed
+            .iter()
+            .any(|a| *warning == format!("E-245 【{}】이 없습니다", a.heading))
+    });
     Ok((allowed, warnings))
 }
 

@@ -422,7 +422,13 @@ pub fn format_checks(whole: &[EditorParagraph], objects: &CheckObjects) -> Vec<S
                     SubmitKind::Structure,
                     "E-201",
                     Some(p),
-                    format!("【{raw}】 — 작성지침에 없는 식별항목"),
+                    if crate::export_kipo::exports_heading(raw) {
+                        format!("【{raw}】 — 작성지침에 없는 식별항목")
+                    } else {
+                        format!(
+                            "【{raw}】 — 작성지침에 없는 식별항목(서안의 제출파일에는 이 줄이 빠지고 아래 내용만 실립니다)"
+                        )
+                    },
                 ),
                 Some(rank) if rank < rank_seen => push(
                     SubmitKind::Structure,
@@ -635,7 +641,7 @@ pub fn format_checks(whole: &[EditorParagraph], objects: &CheckObjects) -> Vec<S
             );
         }
     }
-    out.extend(export_losses(paragraphs));
+    out.extend(export_losses(paragraphs, objects.from_final));
     // 표준서식(매뉴얼 4.3.3 · 5.1.1): 본문 줄 간격 280% · 글자 12pt. 실물 228건에 하나도 없다.
     // 줄 간격은 문단의 것이라 꼬리를 나누지 않은 목록으로 본다(한 문단이 두 번 걸리지 않게).
     for p in whole {
@@ -680,7 +686,8 @@ fn is_table(text: &str) -> bool {
 }
 
 /// 표준서식 · PCT 꼴에는 있지만 제출파일에 제자리가 없는 표제 — 내용이 앞 항목의 문단으로 붙는다.
-/// 그 밖의 모르는 이름은 E-201 이 건다. 【실시예 N】 은 접수본에 흔하고 글이 그대로 남아 알리지 않는다.
+/// 그 밖의 모르는 이름은 E-201 이 건다. 【실시예 N】 은 법정 서식의 식별항목인데 통특기가 어떤 요소로 싣는지 실물이 없어
+/// 싣지 못한다 — 【반응식 N】 처럼 표제 줄이 빠진다고 알린다.
 const FOLDED: [&str; 8] = [
     "산업상 이용가능성",
     "수탁번호",
@@ -694,7 +701,7 @@ const FOLDED: [&str; 8] = [
 
 /// 제출파일(`export_kipo`)이 싣지 못하는 것 — 표 없는 【표 N】 · 글만 싣는 항목의 표 · 제자리가 없는 표제.
 /// 매뉴얼 규칙이 아니라 오류코드가 없다.
-fn export_losses(paragraphs: &[EditorParagraph]) -> Vec<SubmitIssue> {
+fn export_losses(paragraphs: &[EditorParagraph], from_final: bool) -> Vec<SubmitIssue> {
     let mut out = Vec::new();
     let mut at = 0;
     // 지금 든 항목(【표 N】 · 식 표제는 항목을 바꾸지 않는다).
@@ -720,7 +727,7 @@ fn export_losses(paragraphs: &[EditorParagraph]) -> Vec<SubmitIssue> {
         };
         let name = normalize(raw);
         let base = split_number(&name).0;
-        let carrier = matches!(base, "표" | "수학식" | "화학식" | "반응식");
+        let carrier = matches!(base, "표" | "수학식" | "화학식" | "반응식" | "실시예");
         if !carrier {
             item = raw;
         }
@@ -761,6 +768,22 @@ fn export_losses(paragraphs: &[EditorParagraph]) -> Vec<SubmitIssue> {
                     "【{raw}】 안에 표가 있습니다 — 제출파일을 만들 수 없으니 표를 글로 풀어 쓰거나 본문의 【표 N】으로 옮기세요"
                 ),
             );
+        } else if base == "실시예" {
+            // 바로 아래가 비었어도(【표 1】 이 이어지는 등) 표제 줄의 글자가 빠진다. 최종본이 번호를 매긴 줄은 보정서에 글로 남는다.
+            let numbered = p
+                .number
+                .as_deref()
+                .is_some_and(|number| number != crate::editor::NEW_PARAGRAPH);
+            if !(from_final && numbered)
+                && !crate::export_kipo::holds_no_headings(&format!("【{item}】"))
+            {
+                push(
+                    SubmitKind::HeadingDropped,
+                    format!(
+                        "【{raw}】 — 서안의 제출파일에는 이 표제 줄이 빠지고 아래 내용만 실립니다. 줄을 남기려면 【 】를 빼고 「{raw}」로 쓰거나, 제출파일을 통특기에서 만드세요"
+                    ),
+                );
+            }
         } else if !crate::export_kipo::exports_heading(raw) && body.clone().any(filled) {
             if FOLDED
                 .iter()
@@ -1225,7 +1248,7 @@ mod tests {
         assert_eq!(found(&[]), []);
     }
 
-    /// 제출파일에 제자리가 없는 표제: 내용이 있을 때만 · 표제 이름을 대고 알린다. 【실시예】 는 알리지 않는다.
+    /// 제출파일에 제자리가 없는 표제: 내용이 있을 때만(【실시예 N】 은 늘) 표제 이름을 대고 알린다.
     #[test]
     fn headings_without_a_place_in_the_submission_file_are_reported() {
         let found = |rows: &[&str]| {
@@ -1266,7 +1289,12 @@ mod tests {
             found(&body("【반응식 1】", "_")),
             [(SubmitKind::HeadingDropped, "【반응식 1】".to_string())]
         );
-        assert_eq!(found(&body("【실시예 1】", "글.")), []);
+        for text in ["글.", ""] {
+            assert_eq!(
+                found(&body("【실시예 1】", text)),
+                [(SubmitKind::HeadingDropped, "【실시예 1】".to_string())]
+            );
+        }
     }
 
     #[test]

@@ -249,7 +249,7 @@ fn a_heading_without_a_place_in_the_submission_file_warns() {
         &case.path("ops.json"),
     ]);
     assert_eq!(code, Some(0), "{value}");
-    for (input, count) in [("spec.HLT", 0), ("industrial.HLT", 2)] {
+    for (input, count) in [("spec.HLT", 0), ("industrial.HLT", 3)] {
         let xml = case.path(&format!("{input}.xml"));
         for (code, value) in [
             case.export(input, &["--overwrite"]),
@@ -259,15 +259,71 @@ fn a_heading_without_a_place_in_the_submission_file_warns() {
             let warnings = value["warnings"].as_array().unwrap();
             assert_eq!(warnings.len(), count, "{value}");
             // 표 없는 【표 1】 은 바로 아래가 빈 줄이라 글은 남고 표제만 빠진다.
-            for (warning, heading) in warnings.iter().zip(["【표 1】", "【산업상 이용가능성】"])
+            for (warning, heading) in
+                warnings
+                    .iter()
+                    .zip(["【표 1】", "【산업상 이용가능성】", "【실시예 1】"])
             {
                 assert!(warning.as_str().unwrap().starts_with(heading), "{value}");
             }
         }
         // 글은 그대로 실린다(표제만 빠진다).
         let xml = std::fs::read_to_string(xml).unwrap();
-        for text in ["산업에 쓴다.", "표로 쓰려던 글이다."] {
-            assert_eq!(xml.matches(text).count(), count / 2, "{xml}");
+        for text in ["산업에 쓴다.", "표로 쓰려던 글이다.", "실시예 글이다."] {
+            assert_eq!(xml.matches(text).count(), count / 3, "{xml}");
         }
+        assert!(!xml.contains("실시예 1"), "{xml}");
     }
+}
+
+/// 사유를 받고 지나간 표제는 경고에서 빼지만, 청구항이 하나도 없다는 E-245 는 남긴다 — 청구항 없는 제출파일이 말없이 나갔다.
+#[test]
+fn a_filing_without_any_claim_warns_even_when_a_heading_is_allowed() {
+    let case = Case::new(&spec_xml(""));
+    let claim = hlt_core::EditorSession::open(std::path::Path::new(&case.path("spec.HLT")))
+        .unwrap()
+        .paragraphs()
+        .into_iter()
+        .find(|p| p.text.trim() == "【청구항 1】")
+        .unwrap()
+        .id;
+    let body = claim.replace(
+        claim.rsplit(':').next().unwrap(),
+        &(claim.rsplit(':').next().unwrap().parse::<u32>().unwrap() + 1).to_string(),
+    );
+    std::fs::write(
+        case.path("ops.json"),
+        serde_json::json!({"operations": [
+            {"paragraph_id": claim, "text": ""}, {"paragraph_id": body, "text": ""},
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let (code, value) = cli(&[
+        "edit-as-new",
+        &case.path("spec.HLT"),
+        &case.path("none.HLT"),
+        "--operations",
+        &case.path("ops.json"),
+    ]);
+    assert_eq!(code, Some(0), "{value}");
+    let (code, value) = case.export(
+        "none.HLT",
+        &["--allow-missing-heading", "발명의 내용=원문에 없음"],
+    );
+    assert_eq!(code, Some(0), "{value}");
+    let warnings: Vec<&str> = value["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|warning| warning.as_str())
+        .collect();
+    assert_eq!(
+        warnings,
+        ["E-245 【청구범위】 아래 【청구항 1】이 없습니다"]
+    );
+    assert_eq!(
+        value["result"]["allowed_missing"].as_array().unwrap().len(),
+        1
+    );
 }
