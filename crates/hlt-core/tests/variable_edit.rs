@@ -286,6 +286,107 @@ fn variable_planner_rejects_caller_breaks_controls_and_non_cp949_text() {
     );
 }
 
+#[test]
+fn a_heading_changes_only_when_its_byte_length_stays() {
+    let source = support::pct_table_fixture();
+    let input = inspect_path(source.path(), Default::default()).unwrap();
+    let longer = plan_variable_text_edits(
+        source.path(),
+        &request(
+            source.path(),
+            "paragraph:0",
+            "【발명의 설명】",
+            "【발명의 상세한 설명】",
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        longer.decisions[0].reason,
+        Some(EditSkipReason::SectionAnchorUnsupported)
+    );
+
+    let directory = tempfile::tempdir().unwrap();
+    let output = directory.path().join("heading.HLT");
+    let result = save_variable_text_as_new(
+        source.path(),
+        &output,
+        &request(
+            source.path(),
+            "paragraph:0",
+            "【발명의 설명】",
+            "【고안의 설명】",
+        ),
+        WriteOptions::default(),
+    )
+    .unwrap();
+
+    let document = inspect_path(&output, Default::default()).unwrap();
+    assert!(result.structure.counts_equal);
+    assert_eq!(document.sections, input.sections);
+    assert_eq!(document.paragraphs[0].text, "【고안의 설명】");
+    for (before, after) in input.paragraphs.iter().zip(&document.paragraphs).skip(1) {
+        assert_eq!(before.text, after.text);
+    }
+}
+
+#[test]
+fn one_request_reports_wrong_hash_missing_and_duplicate_paragraphs() {
+    let source = support::pct_table_fixture();
+    let operation = |id: &str, old: &str| ParagraphTextEdit {
+        paragraph_id: id.to_string(),
+        expected_text_sha256: text_sha256(old),
+        replacement: "구성품 분석 결과".to_string(),
+    };
+    let plan = plan_variable_text_edits(
+        source.path(),
+        &VariableTextEditRequest {
+            expected_revision: revision(source.path()),
+            operations: vec![
+                operation("paragraph:3", "다른 원문"),
+                operation("paragraph:missing", "구성품 시험 결과"),
+                operation("paragraph:3", "구성품 시험 결과"),
+            ],
+        },
+    )
+    .unwrap();
+
+    assert_eq!((plan.ready, plan.skipped), (0, 3));
+    let reasons: Vec<_> = plan.decisions.iter().map(|item| item.reason).collect();
+    assert_eq!(
+        reasons,
+        [
+            Some(EditSkipReason::SourceMismatch),
+            Some(EditSkipReason::ParagraphNotFound),
+            Some(EditSkipReason::DuplicateParagraphId),
+        ]
+    );
+}
+
+#[test]
+fn rejects_more_than_500_operations_or_four_mib_of_replacement_text() {
+    let source = support::pct_table_fixture();
+    let operation = |replacement: String| ParagraphTextEdit {
+        paragraph_id: "paragraph:3".to_string(),
+        expected_text_sha256: text_sha256("구성품 시험 결과"),
+        replacement,
+    };
+    for operations in [
+        vec![operation("구성품 분석 결과".to_string()); 501],
+        vec![operation("A".repeat(4 * 1024 * 1024 + 1))],
+    ] {
+        let error = plan_variable_text_edits(
+            source.path(),
+            &VariableTextEditRequest {
+                expected_revision: 0,
+                operations,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::ResourceTooLarge);
+        assert_eq!(error.phase, "edit_operations");
+    }
+}
+
 fn request(
     source: &Path,
     paragraph_id: &str,

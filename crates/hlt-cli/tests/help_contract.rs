@@ -162,7 +162,7 @@ fn request_schemas_accept_what_the_reader_accepts_and_refuse_what_it_refuses() {
     );
 
     for command in [
-        "save-as-new",
+        "save-variable-as-new",
         "format-plan",
         "cell-format-plan",
         "save-table-as-new",

@@ -136,6 +136,43 @@ fn variable_commands_reject_usage_and_loader_failures_without_output() {
     assert!(!output_path.exists());
 }
 
+#[test]
+fn operations_file_is_bounded() {
+    let source = support::pct_table_fixture();
+    let directory = tempfile::tempdir().unwrap();
+    let request = |count: usize, replacement: String| {
+        let one = serde_json::json!({
+            "paragraph_id": "paragraph:3",
+            "expected_text_sha256": SOURCE_TEXT_SHA256,
+            "replacement": replacement
+        });
+        serde_json::to_vec(&serde_json::json!({
+            "expected_revision": "0",
+            "operations": vec![one; count]
+        }))
+        .unwrap()
+    };
+    for (name, bytes) in [
+        ("file", vec![b' '; 5 * 1024 * 1024 + 1]),
+        ("count", request(501, "A".to_string())),
+        ("text", request(1, "A".repeat(4 * 1024 * 1024 + 1))),
+    ] {
+        let operations = directory.path().join(format!("{name}.json"));
+        fs::write(&operations, bytes).unwrap();
+        let output = cli(&[
+            "edit-plan-variable",
+            source.path().to_str().unwrap(),
+            "--operations",
+            operations.to_str().unwrap(),
+        ]);
+        assert_eq!(output.status.code(), Some(2), "{name}");
+        let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        support::validate_error_envelope(&value);
+        assert_eq!(value["error"]["code"], "resource_too_large", "{name}");
+        assert_eq!(value["error"]["phase"], "operations", "{name}");
+    }
+}
+
 fn cli(arguments: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_hlt-cli"))
         .args(arguments)

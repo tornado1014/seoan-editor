@@ -8,17 +8,16 @@ use std::{
 
 use hlt_core::{
     CONTRACT_VERSION, CellFormatEditPlan, CellFormatEditRequest, CellFormatEditSaveResult,
-    CharacterFormat, CoreError, DocxPackageSummary, EditPlan, EditSaveResult, ErrorCode,
-    ExactTextEditRequest, FormatEditPlan, FormatEditRequest, FormatEditSaveResult,
-    GeneratedHltSaveResult, GeneratedImagePayload, GenerationDialect, HmlDocument, HmlSummary,
-    InspectOptions, InspectSummary, KipoXmlDialect, SaveAsNewResult, TableEditPlan,
-    TableEditRequest, TableEditSaveResult, VariableEditSaveResult, VerifyOptions, VerifyResult,
-    WriteOptions, apply_table_edits, hml_semantic_sha256, inspect_cell_format_inventory,
-    inspect_docx_path, inspect_format_inventory, inspect_hml_path, inspect_kipo_xml_path,
-    inspect_path, plan_cell_format_edits, plan_exact_text_edits, plan_format_edits,
-    plan_table_edits, plan_variable_text_edits, repack_as_new, save_cell_format_edits_as_new,
-    save_exact_text_as_new, save_format_edits_as_new, save_generated_hlt_as_new,
-    save_new_document_as_new, save_variable_text_as_new, verify_path,
+    CharacterFormat, CoreError, DocxPackageSummary, EditPlan, ErrorCode, ExactTextEditRequest,
+    FormatEditPlan, FormatEditRequest, FormatEditSaveResult, GeneratedHltSaveResult,
+    GeneratedImagePayload, GenerationDialect, HmlDocument, HmlSummary, InspectOptions,
+    InspectSummary, KipoXmlDialect, SaveAsNewResult, TableEditPlan, TableEditRequest,
+    TableEditSaveResult, VariableEditSaveResult, VerifyOptions, VerifyResult, WriteOptions,
+    apply_table_edits, hml_semantic_sha256, inspect_cell_format_inventory, inspect_docx_path,
+    inspect_format_inventory, inspect_hml_path, inspect_kipo_xml_path, inspect_path,
+    plan_cell_format_edits, plan_format_edits, plan_table_edits, plan_variable_text_edits,
+    repack_as_new, save_cell_format_edits_as_new, save_format_edits_as_new,
+    save_generated_hlt_as_new, save_new_document_as_new, save_variable_text_as_new, verify_path,
 };
 use serde::Serialize;
 
@@ -918,75 +917,6 @@ fn run_cell_format_edit_save(args: &[String], stdout: &mut impl Write) -> u8 {
         Err(error) => {
             let envelope: CommandEnvelope<CellFormatEditSaveResult> =
                 error_envelope("save-cell-formats-as-new", error);
-            let _ = write_envelope(stdout, &envelope);
-            EXIT_VERIFY_FAILED
-        }
-    }
-}
-
-fn run_edit_plan(args: &[String], stdout: &mut impl Write) -> u8 {
-    let [command, input, operations_flag, operations_path] = args else {
-        return edit_plan_usage(stdout);
-    };
-    debug_assert_eq!(command, "edit-plan");
-    if operations_flag != "--operations" {
-        return edit_plan_usage(stdout);
-    }
-    let request = match load_operations(Path::new(operations_path)) {
-        Ok(request) => request,
-        Err(error) => {
-            let envelope: CommandEnvelope<EditPlan> = error_envelope("edit-plan", *error);
-            let _ = write_envelope(stdout, &envelope);
-            return EXIT_VERIFY_FAILED;
-        }
-    };
-    match plan_exact_text_edits(Path::new(input), &request) {
-        Ok(result) => {
-            let envelope = success_envelope("edit-plan", result);
-            if write_envelope(stdout, &envelope).is_err() {
-                return EXIT_VERIFY_FAILED;
-            }
-            EXIT_OK
-        }
-        Err(error) => {
-            let envelope: CommandEnvelope<EditPlan> = error_envelope("edit-plan", error);
-            let _ = write_envelope(stdout, &envelope);
-            EXIT_VERIFY_FAILED
-        }
-    }
-}
-
-fn run_edit_save(args: &[String], stdout: &mut impl Write) -> u8 {
-    let [command, input, output, operations_flag, operations_path] = args else {
-        return edit_save_usage(stdout);
-    };
-    debug_assert_eq!(command, "save-as-new");
-    if operations_flag != "--operations" {
-        return edit_save_usage(stdout);
-    }
-    let request = match load_operations(Path::new(operations_path)) {
-        Ok(request) => request,
-        Err(error) => {
-            let envelope: CommandEnvelope<EditSaveResult> = error_envelope("save-as-new", *error);
-            let _ = write_envelope(stdout, &envelope);
-            return EXIT_VERIFY_FAILED;
-        }
-    };
-    match save_exact_text_as_new(
-        Path::new(input),
-        Path::new(output),
-        &request,
-        WriteOptions::default(),
-    ) {
-        Ok(result) => {
-            let envelope = success_envelope("save-as-new", result);
-            if write_envelope(stdout, &envelope).is_err() {
-                return EXIT_VERIFY_FAILED;
-            }
-            EXIT_OK
-        }
-        Err(error) => {
-            let envelope: CommandEnvelope<EditSaveResult> = error_envelope("save-as-new", error);
             let _ = write_envelope(stdout, &envelope);
             EXIT_VERIFY_FAILED
         }
@@ -2349,20 +2279,6 @@ fn repack_usage(writer: &mut impl Write) -> u8 {
 fn generate_hlt_usage(writer: &mut impl Write) -> u8 {
     let error = CoreError::new(ErrorCode::VerificationFailed, "usage", false);
     let envelope: CommandEnvelope<GeneratedHltSaveResult> = error_envelope("generate-hlt", error);
-    let _ = write_envelope(writer, &envelope);
-    EXIT_USAGE
-}
-
-fn edit_plan_usage(writer: &mut impl Write) -> u8 {
-    let error = CoreError::new(ErrorCode::VerificationFailed, "usage", false);
-    let envelope: CommandEnvelope<EditPlan> = error_envelope("edit-plan", error);
-    let _ = write_envelope(writer, &envelope);
-    EXIT_USAGE
-}
-
-fn edit_save_usage(writer: &mut impl Write) -> u8 {
-    let error = CoreError::new(ErrorCode::VerificationFailed, "usage", false);
-    let envelope: CommandEnvelope<EditSaveResult> = error_envelope("save-as-new", error);
     let _ = write_envelope(writer, &envelope);
     EXIT_USAGE
 }

@@ -96,20 +96,6 @@ pub(crate) const COMMANDS: &[CommandDef] = &[
         request_schema: None,
     },
     CommandDef {
-        name: "edit-plan",
-        usage: "edit-plan <in.HLT> --operations <ops.json>",
-        summary: "같은 길이 글 고치기 미리 보기(파일을 쓰지 않는다)",
-        run: out!(crate::run_edit_plan),
-        request_schema: schema!(hlt_core::ExactTextEditRequest),
-    },
-    CommandDef {
-        name: "save-as-new",
-        usage: "save-as-new <in.HLT> <absent-out.HLT> --operations <ops.json>",
-        summary: "같은 길이 글 고치기를 새 파일로 저장",
-        run: out!(crate::run_edit_save),
-        request_schema: schema!(hlt_core::ExactTextEditRequest),
-    },
-    CommandDef {
         name: "edit-plan-variable",
         usage: "edit-plan-variable <in.HLT> --operations <ops.json>",
         summary: "길이가 바뀌는 글 고치기 미리 보기(파일을 쓰지 않는다)",

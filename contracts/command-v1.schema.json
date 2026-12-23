@@ -33,8 +33,6 @@
         "inspect-hml",
         "inspect-formats",
         "inspect-cell-formats",
-        "edit-plan",
-        "save-as-new",
         "edit-plan-variable",
         "save-variable-as-new",
         "format-plan",

@@ -82,7 +82,7 @@ hlt-cli edit-as-new doc.HLT doc-2.HLT --operations ops.json
    hlt-cli edit-plan-variable doc.HLT --operations ops.json     # 미리 보기: decisions[].status = ready
    hlt-cli save-variable-as-new doc.HLT doc-2.HLT --operations ops.json
    ```
-   글 길이가 같으면 `edit-plan` / `save-as-new` 도 된다. `skipped` 의 `reason: source_mismatch` = 문단 글이 바뀌었다 → ops.py 를 다시 돌려라. `plain_code_unavailable` = 빈 문단 · `hidden_controls_unsupported` = 표 · 그림이 든 문단 → `edit-as-new`(칸은 `cell_id`)로 고친다.
+   `skipped` 의 `reason: source_mismatch` = 문단 글이 바뀌었다 → ops.py 를 다시 돌려라. `plain_code_unavailable` = 빈 문단 · `hidden_controls_unsupported` = 표 · 그림이 든 문단 → `edit-as-new`(칸은 `cell_id`)로 고친다. `section_anchor_unsupported` = 【…】 표제의 길이가 바뀐다(바이트 수가 같을 때만 여기서 된다) → `edit-as-new`.
 
 **서식 · 표 · 문단모양** (요청 형식 = `hlt-cli help <명령>` 의 `request_schema`)
 - 글자서식: `format-plan` → `save-formats-as-new` · 표 칸 글자서식: `cell-format-plan` → `save-cell-formats-as-new`
@@ -130,7 +130,7 @@ hlt-cli review-report report.docx                 # 보정안 · 오기 후보
 ```bash
 hlt-cli check-submission doc.HLT                  # 앱의 「제출 전 점검」과 같다 · 읽기만 · .hlz · .fin 도 된다
 ```
-`errors` = 접수 전에 고칠 것 · `warnings` = 눈으로 확인할 것. `issues[]` 마다 `severity` · `kind` · `code`(통특기 오류코드) · `paragraph_id` · `detail` 이 온다.
+`errors` = 접수 전에 고칠 것 · `warnings` = 눈으로 확인할 것. `issues[]` 마다 `severity` · `kind` · `code`(통특기 오류코드 · 있는 것만) · `paragraph_id` · `detail` 이 온다.
 점검을 마치면 걸린 것이 있어도 `ok: true` 다 — `errors` 를 보고 판단한다. **제출파일을 만들기 전에 돌리고, 남은 오류는 사용자에게 보여 준다.**
 ```bash
 hlt-cli print-pdf doc.HLT doc.pdf --font <바탕 .ttc/.ttf> [--font-index 1]

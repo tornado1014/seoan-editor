@@ -106,9 +106,8 @@ pub use docx::{
 pub use docx_write::{comparison_table_docx, docx_bytes};
 pub use drawmark::{DrawMark, read_drf, write_drf};
 pub use edit::{
-    EditDecision, EditDecisionStatus, EditPlan, EditSaveResult, EditSkipReason,
-    EditStructureResult, ExactTextEditRequest, ParagraphTextEdit, document_revision,
-    plan_exact_text_edits, save_exact_text_as_new,
+    EditDecision, EditDecisionStatus, EditPlan, EditSkipReason, ExactTextEditRequest,
+    ParagraphTextEdit, document_revision,
 };
 pub use editor::{
     EditorParagraph, EditorSession, EditorSpan, FigureKind, FindFormat, FindMatch, FindQuery,
