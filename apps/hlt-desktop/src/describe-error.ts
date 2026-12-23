@@ -48,3 +48,8 @@ export function describe(error: unknown): string {
   }
   return String(error);
 }
+
+/** 기록 파일에 적을 줄: 불러오기 거절이 자리로 든 문단 앞머리(원고 글)를 지운다 — 기록은 문제를 알릴 때 밖으로 나간다. */
+export function withoutDocumentText(line: string): string {
+  return line.replace(/「.*?」(?= (?:다음 )?문단)/gs, '「…」');
+}
