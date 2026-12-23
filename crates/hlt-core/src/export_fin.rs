@@ -521,7 +521,8 @@ fn same_content(old: &str, new: &str) -> bool {
             })
 }
 
-/// [`comparable`] 에서 서식 태그를 글자마다의 서식 표시로 바꾼 것.
+/// [`comparable`] 에서 서식 태그를 글자마다의 서식 표시로 바꾼 것. 적는 꼴만 다른 것도 맞춘다: 글자 참조(`&apos;` · `&#8451;`) ·
+/// 칸 앞뒤 공백 · 빈 표 제목 · 청구항의 `<chemistry>` 감싸기(서안은 `<maths>` 처럼 그림만 싣는다).
 fn content_of(markup: &str) -> String {
     let flat = comparable(markup);
     let mut out = String::with_capacity(flat.len());
@@ -540,7 +541,9 @@ fn content_of(markup: &str) -> String {
                 "sub" => 16,
                 _ => 0,
             };
-            if bit == 0 {
+            if tag.trim_start_matches('/') == "chemistry" {
+                // 감싸기는 보지 않는다.
+            } else if bit == 0 {
                 out.push_str(&rest[..=end]);
             } else if tag.starts_with('/') {
                 formats &= !bit;
@@ -555,10 +558,41 @@ fn content_of(markup: &str) -> String {
             out.extend(char::from_u32(0xE000 + formats));
             written = formats;
         }
+        let (ch, length) = character(rest);
         out.push(ch);
-        rest = &rest[ch.len_utf8()..];
+        rest = &rest[length..];
     }
-    out
+    let mut cells = out.split("<entry>");
+    let mut trimmed = cells.next().unwrap_or_default().to_string();
+    for cell in cells {
+        let (text, rest) = cell.split_once("</entry>").unwrap_or((cell, ""));
+        trimmed.push_str(&format!("<entry>{}</entry>{rest}", text.trim()));
+    }
+    trimmed.replace("<title></title>", "")
+}
+
+/// 첫 글자와 그 길이(바이트). 글자 참조는 가리키는 글자로 — 마크업 글자(`&lt;` · `&gt;` · `&amp;`)는 참조째 둔다.
+fn character(text: &str) -> (char, usize) {
+    let ch = text.chars().next().unwrap_or_default();
+    let referred = text
+        .strip_prefix('&')
+        .and_then(|rest| rest.split_once(';'))
+        .and_then(|(name, _)| {
+            let ch = match name {
+                "quot" => '"',
+                "apos" => '\'',
+                _ => {
+                    let number = name.strip_prefix('#')?;
+                    let code = match number.strip_prefix(['x', 'X']) {
+                        Some(hex) => u32::from_str_radix(hex, 16),
+                        None => number.parse(),
+                    };
+                    char::from_u32(code.ok()?).filter(|ch| !matches!(ch, '<' | '>' | '&'))?
+                }
+            };
+            Some((ch, name.len() + 2))
+        });
+    referred.unwrap_or((ch, ch.len_utf8()))
 }
 
 /// `<sequence-list-doc>` 을 뺀 XML. 서안은 최종본을 열 때 이 절을 읽지 않고 보정서도 서열목록을 다루지 않는다 —

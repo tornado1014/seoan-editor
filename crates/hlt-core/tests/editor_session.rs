@@ -2339,6 +2339,59 @@ fn untouched_elements_do_not_ride_in_the_amendment() {
     assert_eq!(amended_items(&export), ["식별번호 [0003] 삭제"]);
 }
 
+/// 적는 꼴만 다른 최종본(글자 참조 · 칸 앞뒤 공백 · 빈 표 제목 · 청구항의 `<chemistry>` 감싸기)은 서안이 제대로 읽은 것이다 —
+/// 못 읽었다며 그 출원의 보정서를 모두 막지 않고, 고친 것만 싣는다.
+#[test]
+fn a_final_written_in_another_notation_can_be_amended() {
+    let table = |title: &str, cell: &str| {
+        format!(
+            concat!(
+                "<description-of-embodiments><p num=\"0002\"><tables num=\"1\"><table>{}<tgroup cols=\"1\">",
+                "<colspec colnum=\"1\" align=\"justify\" colname=\"col1\" colwidth=\"5000\"/>",
+                "<tbody><row><entry align=\"justify\" colname=\"col1\">{}</entry></row></tbody>",
+                "</tgroup></table></tables></p>\n<p num=\"0003\">표 다음 글이다.</p></description-of-embodiments>"
+            ),
+            title, cell
+        )
+    };
+    let picture =
+        "<img id=\"i0009\" he=\"60\" wi=\"80\" file=\"pat00001.jpg\" img-format=\"jpg\"/>";
+    let after_field = |more: &str| {
+        SYNTHETIC_SPEC.replace("</technical-field>", &format!("</technical-field>\n{more}"))
+    };
+    let specs = [
+        after_field(
+            "<background-art><p num=\"0002\">&apos;작은&apos; &#34;큰&#34; 25&#8451; a &lt; b &amp; c</p></background-art>",
+        ),
+        after_field(&table("", " 값 ")),
+        after_field(&table("", "<b> 값</b> ")),
+        after_field(&table("<title></title>", "값")),
+        SYNTHETIC_SPEC.replace(
+            "제1항에 있어서, 덮개를 더 포함하는 장치.",
+            &format!("화학식 1의 화합물:<br/>\n<chemistry num=\"1\">{picture}</chemistry>"),
+        ),
+    ];
+    for (index, spec) in specs.iter().enumerate() {
+        assert_ne!(spec, SYNTHETIC_SPEC);
+        let temp = tempfile::tempdir().unwrap();
+        let fin = synthetic_fin_with(temp.path(), spec);
+        let mut session = EditorSession::open(&fin).unwrap();
+        let error = amend_final(&fin, &mut session).unwrap_err();
+        assert_eq!(error.details["reason"], "amendment_empty", "{index}");
+        replace_starting(&mut session, "몸체를", "몸체와 바닥을 포함하는 장치.");
+        let export = amend_final(&fin, &mut session).unwrap();
+        assert_eq!(amended_items(&export), ["청구항 1 정정"], "{index}");
+    }
+
+    // 글자가 정말 다르면 그대로 못 읽은 것이다: 칸 안의 줄 바꿈은 서안이 싣지 못한다.
+    let temp = tempfile::tempdir().unwrap();
+    let fin = synthetic_fin_with(temp.path(), &after_field(&table("", "값<br/>둘째")));
+    let mut session = EditorSession::open(&fin).unwrap();
+    replace_starting(&mut session, "몸체를", "몸체와 바닥을 포함하는 장치.");
+    let error = amend_final(&fin, &mut session).unwrap_err();
+    assert_eq!(error.details["reason"], "amendment_unread");
+}
+
 /// 【부호의 설명】 · 【도면의 간단한 설명】 표제 바로 아래에 새로 쓴 줄(번호가 없다)은 그 번호 문단 맨 앞 줄로 실린다 —
 /// 따로 내면 뒤 문단과 번호가 겹쳐 새 줄이 말없이 사라진다.
 #[test]
