@@ -345,6 +345,34 @@ fn a_table_heading_without_a_table_is_refused() {
     assert_eq!(export(&mut session), missing(1));
 }
 
+/// 명칭 아래 빈 줄이나 둘째 줄이 명칭을 덮어 `<invention-title>` 이 사라지거나 한쪽만 나갔다.
+#[test]
+fn the_title_is_not_replaced_by_the_lines_under_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = filled_spec(temp.path());
+    let title = below(&session, "【발명의 명칭】");
+    session
+        .replace_text(&title, "시험 장치{TEST APPARATUS}\n\n")
+        .unwrap();
+    let xml = export(&mut session).unwrap();
+    assert!(
+        xml.contains("<invention-title>시험 장치{TEST APPARATUS}</invention-title>"),
+        "{xml}"
+    );
+
+    session
+        .replace_text(&title, "시험 장치\n{TEST APPARATUS}")
+        .unwrap();
+    assert_eq!(
+        export(&mut session),
+        Err((
+            "title_paragraphs".to_string(),
+            "【발명의 명칭】".to_string()
+        ))
+    );
+    assert_eq!(errors_of(&session, SubmitKind::TitleFormat), 1);
+}
+
 /// 글만 싣는 항목 안의 표는 줄 · 칸이 한 줄로 뭉개져 나갔다 → 어느 항목인지 대고 거절한다.
 #[test]
 fn a_table_in_a_text_only_section_is_refused() {

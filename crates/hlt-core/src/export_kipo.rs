@@ -429,6 +429,20 @@ pub(crate) fn export_with_refusal(
         }
 
         if marker.starts_with("【발명의 명칭】") {
+            // 명칭은 한 문단이다. 뒤 문단이 앞 것을 덮었다 — 빈 줄은 넘기고, 글이 더 있으면 어느 쪽도 버리지 않고 거절한다.
+            if markup.trim().is_empty() {
+                continue;
+            }
+            if !invention_title.is_empty() {
+                refusal.get_or_insert_with(|| {
+                    refused(
+                        "title_paragraphs",
+                        &marker,
+                        "명칭이 두 문단 이상이라 하나만 실립니다. 한 문단으로 붙이세요",
+                    )
+                });
+                continue;
+            }
             invention_title = markup;
             continue;
         }
