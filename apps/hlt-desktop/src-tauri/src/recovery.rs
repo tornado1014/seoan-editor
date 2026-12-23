@@ -73,7 +73,34 @@ pub fn adopt(dir: &Path, from: &str, to: &str) -> std::io::Result<()> {
 pub fn hold(app: &AppHandle) {
     static HELD: std::sync::OnceLock<Option<File>> = std::sync::OnceLock::new();
     if let Some(dir) = dir(app) {
-        HELD.get_or_init(|| claim(&dir, std::process::id()));
+        HELD.get_or_init(|| {
+            set_aside(&dir, std::process::id());
+            claim(&dir, std::process::id())
+        });
+    }
+}
+
+/// 이 실행이 아직 아무것도 두지 않았는데 이 프로세스 번호로 남은 복구본은, 번호가 같던 지난 실행의 것이다(번호는 다시 쓰인다 —
+/// 윈도에서 특히 잦다). 그대로 두면 묻지도 않고 이 실행의 저장 · 탭 닫기가 지운다 — 다른 이름으로 옮겨 남긴다.
+fn set_aside(dir: &Path, pid: u32) {
+    let mine = format!("{pid}-");
+    for path in std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|item| item.path())
+    {
+        let from = path.file_stem().unwrap_or_default().to_string_lossy();
+        if let Some(label) = from.strip_prefix(&mine)
+            && path.extension().is_some_and(|ext| ext == "json")
+            && path.with_extension("HLT").is_file()
+        {
+            let to = (1..)
+                .map(|n| format!("{pid}_{n}-{label}"))
+                .find(|to| !dir.join(format!("{to}.HLT")).exists())
+                .expect("unbounded");
+            let _ = adopt(dir, &from, &to);
+        }
     }
 }
 
@@ -245,6 +272,29 @@ mod tests {
         assert!(dir.join("2.lock").exists() && dir.join("3.lock").exists());
         assert_eq!(leftovers(&dir, 3).len(), 1);
         drop(new);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// 프로세스 번호가 같던 지난 실행의 복구본도 묻는다 — 이 실행이 제 것으로 알고 저장 · 닫기 때 지우지 않는다.
+    #[test]
+    fn copies_of_a_dead_run_with_the_same_process_number_survive() {
+        let root = scratch("reused");
+        let dir = root.join("recovery");
+        let current = root.join("v3.HLT");
+        for title in ["첫 실행", "둘째 실행"] {
+            std::fs::write(&current, title).unwrap();
+            store(&dir, "7-main", &current, &entry(title)).unwrap();
+            set_aside(&dir, 7);
+            let _running = claim(&dir, 7).unwrap();
+            // 이 실행의 첫 탭을 저장하거나 닫는다.
+            remove(&dir, "7-main");
+        }
+        let found: Vec<(String, String)> = leftovers(&dir, 7)
+            .into_iter()
+            .map(|entry| (entry.title, std::fs::read_to_string(entry.hlt).unwrap()))
+            .collect();
+        let both = ["첫 실행", "둘째 실행"].map(|title| (title.to_string(), title.to_string()));
+        assert_eq!(found, both);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

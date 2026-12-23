@@ -24,6 +24,7 @@ export function describe(error: unknown): string {
       item_missing: '그 번호의 식별항목이 없습니다',
       open_elsewhere: '그 파일은 다른 탭에 열려 있습니다 — 그 탭에서 저장하거나 닫은 뒤 하세요',
       read_only_save: '읽기 전용으로 연 문서입니다 — 「다른 이름으로 저장」으로 사본을 만드세요',
+      document_changed: '저장할 자리를 고르는 사이 이 탭에 다른 문서가 열려 쓰지 않았습니다 — 지금 문서를 저장하려면 다시 저장하세요',
       history_none: '이전 판이 없습니다',
       renumber_stale: '미리 보기를 연 뒤 글이 바뀌었습니다 — 「번호 다시 매기기」를 다시 눌러 새 미리 보기에서 적용하세요',
       font_batang_missing: '바탕체(batang.ttc)가 없어 PDF 로 인쇄할 수 없습니다 — 맥은 Microsoft Word 나 바탕체를, 윈도는 설정 「선택적 기능」의 「한국어 추가 글꼴」을 설치한 뒤 다시 하세요',

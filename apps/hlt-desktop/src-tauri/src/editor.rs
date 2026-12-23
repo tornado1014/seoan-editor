@@ -262,11 +262,12 @@ impl EditorState {
             .collect()
     }
 
+    /// 고친 것이 있는가. 일하다 죽은 스레드가 잠금을 망가뜨린 문서도 그대로 본다 — 「없다」고 하면 묻지 않고 닫히며
+    /// 고친 글과 복구본이 함께 사라진다.
     fn is_dirty(&self, label: &str) -> bool {
-        self.slot(label)
-            .lock()
-            .map(|slot| slot.session.as_ref().is_some_and(EditorSession::is_dirty))
-            .unwrap_or(false)
+        let slot = self.slot(label);
+        let slot = locked(&slot);
+        slot.session.as_ref().is_some_and(EditorSession::is_dirty)
     }
 
     /// 그 파일을 든 창(열려고 맡긴 파일 · 여는 중인 파일 · 열린 문서). 다른 일로 바쁜 탭(긴 다시 굽기)도 찾는다.
@@ -417,9 +418,11 @@ fn new_tab_with(
     // 창 탭 묶기는 macOS 만 있다(윈도는 창마다 따로 뜬다).
     #[cfg(target_os = "macos")]
     let builder = builder.tabbing_identifier("seoan");
-    let window = builder
-        .build()
-        .map_err(|_| CoreError::new(ErrorCode::IoError, "new_tab", false))?;
+    let window = builder.build().map_err(|_| {
+        // 없는 창이 파일을 쥐고 있으면 그 파일은 다시 켤 때까지 「이미 열려 있다」며 안 열린다.
+        state.forget(&label);
+        CoreError::new(ErrorCode::IoError, "new_tab", false)
+    })?;
     #[cfg(target_os = "macos")]
     if let Some(parent) = parent.and_then(|label| app.get_webview_window(label)) {
         attach_tab(&parent, &window);
@@ -518,6 +521,25 @@ fn with_session<T>(
         .as_mut()
         .ok_or_else(|| CoreError::new(ErrorCode::PathNotAllowed, "editor_closed", false))?;
     run(session)
+}
+
+/// 이 탭에 지금 열린 문서의 표 — 연 문서마다 다르고 고쳐도 그대로다.
+fn document_id(state: &State<'_, EditorState>, window: &Window) -> Option<u64> {
+    let slot = state.slot(window.label());
+    let slot = locked(&slot);
+    slot.session
+        .as_ref()
+        .map(|session| session.revision() >> 32)
+}
+
+/// 저장 자리를 묻기 전의 그 문서인가. 저장 창이 떠 있어도 이 탭은 쓸 수 있어(윈도의 저장 창은 창을 막지 않는다 · 뒤에 가려지기도
+/// 한다) 그 사이 다른 문서를 열 수 있다 — 그대로 쓰면 그 문서가 앞 문서의 이름 · 파일을 덮는다.
+fn still_open(session: &EditorSession, asked: Option<u64>) -> Result<(), CoreError> {
+    if asked == Some(session.revision() >> 32) {
+        Ok(())
+    } else {
+        Err(refused("document_changed"))
+    }
 }
 
 #[tauri::command]
@@ -1048,6 +1070,8 @@ async fn bake_import(
     choices: hlt_core::Cp949Choices,
 ) -> Result<Option<EditorViewDto>, CoreError> {
     let output = pending.output.clone();
+    // 있던 문서 자리에 새로 굽는다 — 저장 대화상자의 「대치」를 잘못 눌러도 되찾을 수 있게 이전 판으로 남긴다.
+    keep_history(app, &output);
     tauri::async_runtime::spawn_blocking(move || {
         let PendingImport {
             mut document,
@@ -1087,6 +1111,7 @@ pub async fn editor_new_opinion(
         return Ok(None);
     };
     refuse_if_open_elsewhere(&state, &window, &output)?;
+    keep_history(&app, &output);
     let target = output.clone();
     tauri::async_runtime::spawn_blocking(move || {
         bake_replacing(&target, |staged| match body {
@@ -1113,6 +1138,7 @@ pub async fn editor_new_specification(
         return Ok(None);
     };
     refuse_if_open_elsewhere(&state, &window, &output)?;
+    keep_history(&app, &output);
     let target = output.clone();
     tauri::async_runtime::spawn_blocking(move || {
         bake_replacing(&target, |staged| {
@@ -1214,6 +1240,7 @@ fn save_current(
     state: &State<'_, EditorState>,
 ) -> Result<Option<PathBuf>, CoreError> {
     use tauri_plugin_dialog::{MessageDialogButtons, MessageDialogResult};
+    let asked = document_id(state, window);
     if with_session(state, window, |session| Ok(session.read_only))? {
         return Err(refused("read_only_save"));
     }
@@ -1272,7 +1299,10 @@ fn save_current(
     };
     refuse_if_open_elsewhere(state, window, &path)?;
     keep_history(app, &path);
-    with_session(state, window, |session| session.save_over(&path))?;
+    with_session(state, window, |session| {
+        still_open(session, asked)?;
+        session.save_over(&path)
+    })?;
     saved_to(app, window, state, &path);
     Ok(Some(path))
 }
@@ -1285,7 +1315,10 @@ fn saved_to(
     state: &State<'_, EditorState>,
     path: &std::path::Path,
 ) {
-    if let Ok(mut slot) = state.slot(window.label()).lock() {
+    // 쓰는 사이 창을 닫았으면 적지 않는다(없는 창이 그 파일을 쥐면 다시 열 수 없다).
+    if let Ok(mut slot) = state.slot(window.label()).lock()
+        && slot.session.is_some()
+    {
         crate::source_pane::retarget_logged(app, &mut slot, path.to_path_buf());
     }
     crate::recovery::discard(app, window.label());
@@ -2264,7 +2297,7 @@ fn pick_save_beside(
     let mut dialog = app
         .dialog()
         .file()
-        .set_file_name(name)
+        .set_file_name(file_name_from_title(name))
         .add_filter(extension, &[extension]);
     if let Some(folder) = beside
         .and_then(std::path::Path::parent)
@@ -2273,6 +2306,11 @@ fn pick_save_beside(
         dialog = dialog.set_directory(folder);
     }
     dialog.blocking_save_file()?.into_path().ok()
+}
+
+/// 탭 이름에서 온 기본 이름에서 쌍점을 뺀다 — 복구본 · 이전 판의 탭 이름은 「복구: 명세서」 꼴인데 윈도의 파일 이름에는 쌍점을 못 쓴다.
+fn file_name_from_title(name: &str) -> String {
+    name.replace(':', "")
 }
 
 /// 저장 대화상자의 기본 이름: 이 탭의 파일과 같은 이름(파일이 없는 문서면 `fallback`).
@@ -2297,6 +2335,7 @@ pub async fn editor_save_as(
     app: AppHandle,
     state: State<'_, EditorState>,
 ) -> Result<Option<String>, CoreError> {
+    let asked = document_id(&state, &window);
     let (source, read_only) = state
         .slot(window.label())
         .lock()
@@ -2320,6 +2359,7 @@ pub async fn editor_save_as(
     refuse_if_open_elsewhere(&state, &window, &path)?;
     keep_history(&app, &path);
     with_session(&state, &window, |session| {
+        still_open(session, asked)?;
         session.save_over(&path)?;
         // 읽기 전용 문서는 사본을 만들면 그 사본을 고치는 문서가 된다(원본은 그대로).
         session.read_only = false;
@@ -2392,6 +2432,7 @@ pub async fn editor_export_fin(
 ) -> Result<Option<String>, CoreError> {
     // 통특기와 같은 차례: `.hlz` 자리를 묻고 `.hlz` 를 먼저 쓴 뒤 `.fin` 을 만든다.
     // `.fin` 은 통특기가 `C:\KIPONET\NKEditor\Data\Fin\<이름>.fin` 에 두지만 맥엔 그 자리가 없어 `.hlz` 옆에 둔다.
+    let asked = document_id(&state, &window);
     let source = state
         .slot(window.label())
         .lock()
@@ -2460,7 +2501,10 @@ pub async fn editor_export_fin(
         .unwrap_or("submission")
         .to_string();
     let now = chrono::Local::now();
-    let source = with_session(&state, &window, |session| session.materialize())?;
+    let source = with_session(&state, &window, |session| {
+        still_open(session, asked)?;
+        session.materialize()
+    })?;
     let export = hlt_core::export_fin_path(
         &source,
         &hlt_core::KipoExportOptions::default(),
@@ -2472,11 +2516,14 @@ pub async fn editor_export_fin(
             amendments: Vec::new(),
         },
     )?;
+    // 있던 제출파일 · 최종본(보정서가 들어 있을 수 있다 — 다시 만들 수 없다)은 이전 판으로 남긴다.
+    keep_history(&app, &hlz_path);
     write_replacing(&hlz_path, &export.hlz)
         .map_err(|_| CoreError::new(ErrorCode::IoError, "export_hlz", false))?;
     if opinion {
         return Ok(Some(hlz_path.display().to_string()));
     }
+    keep_history(&app, &path);
     write_replacing(&path, &export.fin)
         .map_err(|_| CoreError::new(ErrorCode::IoError, "export_fin", false))?;
     Ok(Some(path.display().to_string()))
@@ -2504,6 +2551,7 @@ pub async fn editor_export_amendment(
     state: State<'_, EditorState>,
 ) -> Result<Option<AmendmentDoneDto>, CoreError> {
     // 최종본(.fin)으로 연 문서는 그 fin · 저장해 둔 문서파일(.HLT)이면 통특기처럼 보정대상 최종본을 고른다.
+    let asked = document_id(&state, &window);
     let (source, stamp) = state
         .slot(window.label())
         .lock()
@@ -2583,6 +2631,7 @@ pub async fn editor_export_amendment(
     let now = chrono::Local::now();
     // 식별번호는 편집 세션이 든다(서안이 구운 HLT 에는 실리지 않는다) — 같이 넘겨야 문단을 나누고 지운 보정이 번호대로 간다.
     let (after, numbers) = with_session(&state, &window, |session| {
+        still_open(session, asked)?;
         Ok((session.materialize()?, session.paragraph_numbers()))
     })?;
     let export = hlt_core::export_amendment_from_fin(
@@ -2985,6 +3034,32 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// 고치다 죽은 일(패닉)이 문서 잠금을 망가뜨려도 고친 문서로 친다 — 닫을 때 묻지 않고 버리지 않는다.
+    #[test]
+    fn a_document_whose_worker_crashed_is_still_unsaved() {
+        let dir = scratch("poison");
+        let path = dir.join("고치던 글.HLT");
+        hlt_core::save_new_opinion_as_new(&path, hlt_core::WriteOptions::default()).unwrap();
+        let state = EditorState::default();
+        assert!(!state.is_dirty("main"));
+        let slot = state.slot("main");
+        let mut session = EditorSession::open(&path).unwrap();
+        let body = session.paragraphs()[1].id.clone();
+        session.replace_text(&body, "고친 글").unwrap();
+        slot.lock().unwrap().swap_session(Some(session));
+        assert!(state.is_dirty("main"));
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                let _held = slot.lock().unwrap();
+                std::panic::resume_unwind(Box::new("고치다 죽음"));
+            });
+            assert!(worker.join().is_err());
+        });
+        assert!(slot.is_poisoned());
+        assert!(state.is_dirty("main"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// ⌘Q 뒤 「저장」이 실패하면 앱 끝내기를 멈춘다 — 안 멈추면 나중에 탭 하나를 닫을 때 모든 탭이 닫힌다.
     #[test]
     fn a_failed_save_while_closing_stops_quitting() {
@@ -3046,6 +3121,26 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// 저장 창이 떠 있는 사이 이 탭에 다른 문서를 열었으면 쓰지 않는다 — 같은 문서를 고친 것은 그대로 저장한다.
+    #[test]
+    fn a_document_opened_while_asking_where_to_save_is_not_written() {
+        let dir = scratch("asked");
+        let path = dir.join("앞 문서.HLT");
+        hlt_core::save_new_opinion_as_new(&path, hlt_core::WriteOptions::default()).unwrap();
+        let mut session = EditorSession::open(&path).unwrap();
+        let asked = Some(session.revision() >> 32);
+        let body = session.paragraphs()[1].id.clone();
+        session.replace_text(&body, "묻는 사이 고친 글").unwrap();
+        session.undo().unwrap();
+        assert!(still_open(&session, asked).is_ok());
+        // 같은 파일을 다시 연 것도 다른 문서다(고친 것이 다르다).
+        let other = EditorSession::open(&path).unwrap();
+        let error = still_open(&other, asked).unwrap_err();
+        assert_eq!(error.details["reason"], "document_changed");
+        assert!(still_open(&other, None).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn save_dialogs_suggest_the_name_of_the_open_file() {
         let source = std::path::Path::new("/a/명세서 1.2.HLT");
@@ -3073,6 +3168,16 @@ mod tests {
         );
         assert_eq!(default_name(None, "편집본", false, "HLT"), "편집본.HLT");
         assert_eq!(default_name(None, "인쇄", false, "pdf"), "인쇄.pdf");
+        // 복구본 · 이전 판은 탭 이름에서 온다 — 윈도가 못 쓰는 쌍점을 뺀다.
+        for (title, name) in [
+            ("복구: 명세서.HLT", "복구 명세서.HLT"),
+            (
+                "이전 판: 명세서.HLT (2026-10-24 15:30:12)",
+                "이전 판 명세서.HLT",
+            ),
+        ] {
+            assert_eq!(file_name_from_title(&format!("{}.HLT", stem(title))), name);
+        }
     }
 
     #[test]
