@@ -226,6 +226,10 @@ pub(crate) fn export_with_refusal(
             .paragraphs
             .iter()
             .any(|paragraph| paragraph.wipo_id.is_some_and(|id| id != NEW_PARAGRAPH_ID));
+    // 최종본에서 온 번호(보정 명세서 111 · 편집 세션이 든 번호)는 최종본의 `<p>` 하나하나다. 「문단번호 넣기」는 줄마다 매기니 아니다.
+    let final_numbers = numbered_by_id
+        && (document.summary.document_type_raw & 0x7fff == 111
+            || !options.paragraph_numbers.is_empty());
     let sync = |counter: &mut u32, paragraph: &ParagraphRecord| {
         if !numbered_by_id {
             return;
@@ -329,6 +333,20 @@ pub(crate) fn export_with_refusal(
                 figure_count += 1;
             }
             continue;
+        }
+        // 최종본이 이 절을 번호 문단 여럿으로 실었으면(제자리가 없는 표제의 글이 【부호의 설명】 에 붙은 것 등) 번호마다
+        // 제 문단으로 낸다 — 한 문단으로 이으면 손대지 않은 문단이 보정서에 지운 것 · 고친 것으로 나간다.
+        if final_numbers
+            && paragraph
+                .wipo_id
+                .is_some_and(|id| id != 0 && id != NEW_PARAGRAPH_ID)
+        {
+            flush_joined_lines(
+                &mut sections,
+                &mut counter,
+                &mut joined_lines,
+                joined_element,
+            );
         }
         sync(&mut counter, paragraph);
         if marker == crate::sequence_listing::HEADING {
@@ -974,7 +992,7 @@ fn flush_joined_lines(
     if let Some(section) = sections
         .iter_mut()
         .rev()
-        .find(|section| section.element == element && section.body.is_empty())
+        .find(|section| section.element == element)
     {
         section
             .body

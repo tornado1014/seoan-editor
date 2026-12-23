@@ -1779,9 +1779,10 @@ fn run_edit_as_new(args: &[String], stdout: &mut impl Write) -> u8 {
                 }
             }
         }
-        session.save_as(Path::new(output))?;
         let (mut amendment_items, mut claim_issues, mut marks, mut basis) =
             (None, None, None, None);
+        // 보정서를 먼저 만든다 — 거절되면 고친 HLT 도 쓰지 않는다.
+        let mut amended_fin = None;
         if let Some((fin, dta, date)) = amendment {
             claim_issues = Some(session.claim_citation_issues());
             basis = session.amendment_basis();
@@ -1789,9 +1790,10 @@ fn run_edit_as_new(args: &[String], stdout: &mut impl Write) -> u8 {
                 marks.paragraphs.clear();
                 marks
             });
+            let after = session.materialize()?;
             let export = hlt_core::export_amendment_from_fin(
                 Path::new(input),
-                Path::new(output),
+                &after,
                 dta,
                 date,
                 &hlt_core::KipoExportOptions {
@@ -1803,9 +1805,13 @@ fn run_edit_as_new(args: &[String], stdout: &mut impl Write) -> u8 {
                     ..Default::default()
                 },
             )?;
-            std::fs::write(fin, &export.fin)
-                .map_err(|_| CoreError::new(ErrorCode::IoError, COMMAND, false))?;
             amendment_items = Some(export.amended + export.deleted);
+            amended_fin = Some((fin, export.fin));
+        }
+        session.save_as(Path::new(output))?;
+        if let Some((fin, bytes)) = amended_fin {
+            std::fs::write(fin, &bytes)
+                .map_err(|_| CoreError::new(ErrorCode::IoError, COMMAND, false))?;
         }
         Ok(EditResult {
             input_source: file_name(input),
