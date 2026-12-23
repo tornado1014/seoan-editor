@@ -303,11 +303,14 @@ pub fn build_amendment_dta_with_images(
     Ok(buffer)
 }
 
-/// 보정 후 HLT → KIPO XML(번호 = 식별번호) 과 그림 묶음(이름 → 그림 레코드 픽셀).
-fn export_after(
-    path: &Path,
-    kipo: &KipoExportOptions,
-) -> Result<(KipoExport, BTreeMap<String, HltImagePayload>), CoreError> {
+/// 보정 후 HLT 를 낸 것: KIPO XML(번호 = 식별번호) · 그림 묶음(이름 → 그림 레코드 픽셀) · 거절 까닭(있으면 그대로 낼 수 없다).
+type AfterExport = (
+    KipoExport,
+    BTreeMap<String, HltImagePayload>,
+    Option<CoreError>,
+);
+
+fn export_after(path: &Path, kipo: &KipoExportOptions) -> Result<AfterExport, CoreError> {
     let mut document = inspect_path(
         path,
         InspectOptions {
@@ -339,7 +342,8 @@ fn export_after(
         number_by_id: true,
         ..kipo.clone()
     };
-    let export = export_kipo_xml(&document, &formats, &cell_formats, &kipo)?;
+    let (export, refusal) =
+        crate::export_kipo::export_with_refusal(&document, &formats, &cell_formats, &kipo)?;
     let codes: BTreeMap<&str, u32> = document
         .images
         .iter()
@@ -353,7 +357,256 @@ fn export_after(
             .ok_or_else(|| fin_error("missing_payload"))?;
         payloads.insert(image.file.clone(), payload.clone());
     }
-    Ok((export, payloads))
+    Ok((export, payloads, refusal))
+}
+
+/// 서안이 이 최종본을 열어 아무것도 고치지 않고 다시 냈을 때의 XML.
+fn reread_final(
+    before_xml: &str,
+    before: &BTreeMap<ElementKey, Option<String>>,
+    stored: &BTreeMap<String, Vec<u8>>,
+) -> Result<String, CoreError> {
+    let xml = rebuild_xml(before_xml, before)?;
+    let work = tempfile::tempdir().map_err(|_| fin_error("work"))?;
+    // 큰 문서 확인은 부른 쪽이 이 최종본을 열 때 이미 거쳤다.
+    crate::cancel::allow_large_path(work.path());
+    let output = work.path().join("reread.HLT");
+    let kipo = KipoExportOptions {
+        paragraph_numbers: crate::package::hlt_without_pictures(
+            &xml,
+            stored,
+            work.path(),
+            &output,
+        )?,
+        ..KipoExportOptions::default()
+    };
+    Ok(export_after(&output, &kipo)?.0.xml)
+}
+
+/// 보정 항목이 사용자가 고친 것인지 가른다. 고치지 않고 다시 낸 것(`reread`)이 최종본과 어긋나는 자리는 서안이 못 읽은
+/// 것이다 — 그대로 두면 손대지 않은 문단을 지우는 보정서가 나가니 그 번호를 대고 거절한다. 내용은 같은데 적는 꼴만
+/// 다른 항목 · 최종본에 없던 번호가 글 없이 생긴 항목(표 뒤에 바로 표제가 오는 빈 꼬리 줄)은 고친 것이 아니니 뺀다.
+fn drop_or_refuse_unread(
+    entries: &mut Vec<AmendmentEntry>,
+    before: &BTreeMap<ElementKey, Option<String>>,
+    after: &BTreeMap<ElementKey, String>,
+    reread: &BTreeMap<ElementKey, String>,
+    same_images: impl Fn(&str, &str) -> bool,
+) -> Result<(), CoreError> {
+    let mut unread = Vec::new();
+    entries.retain(|entry| {
+        let rank = AMENDABLE
+            .iter()
+            .position(|name| *name == entry.element_name)
+            .unwrap_or_default();
+        let number = entry.attribute_value.clone();
+        let key = (rank, number.len(), number);
+        let old = before.get(&key).and_then(Option::as_deref);
+        let (new, ours) = (after.get(&key), reread.get(&key));
+        let untouched =
+            matches!((new, ours), (Some(new), Some(ours)) if comparable(new) == comparable(ours));
+        let read = match (old, ours) {
+            (Some(old), Some(ours)) => same_content(old, ours),
+            (Some(_), None) => false,
+            (None, Some(ours)) => !untouched || is_blank(ours),
+            (None, None) => true,
+        };
+        if !read {
+            unread.push(item_name(&key));
+            return true;
+        }
+        !(untouched && new.is_some_and(|new| same_images(old.unwrap_or_default(), new)))
+    });
+    if unread.is_empty() {
+        return Ok(());
+    }
+    let place = unread.join(", ");
+    let mut error = fin_error("amendment_unread");
+    error.message = format!(
+        "{place} — 서안이 이 최종본의 이 자리를 그대로 읽지 못해 보정서를 만들 수 없습니다. 통특기에서 보정서를 만드세요"
+    );
+    error.details.insert("where".into(), place);
+    Err(error)
+}
+
+/// 보정서는 번호로 자리를 찾으니 같은 번호가 둘이면 하나만 실린다 — 보정하면서 넣은 표 · 식(번호가 없어 뒤 문단의
+/// 번호와 겹친다) · 같은 번호로 넣은 청구항 · 도면의 둘째 그림이 말없이 사라진다. 전부터 겹쳐 있던 번호는 그대로 둔다.
+fn refuse_repeated(before_xml: &str, after_xml: &str) -> Result<(), CoreError> {
+    let count = |xml: &str| {
+        let mut counts: BTreeMap<ElementKey, usize> = BTreeMap::new();
+        for (key, markup) in element_list(xml) {
+            *counts.entry(key).or_default() += usize::from(!is_blank(&markup));
+        }
+        counts
+    };
+    let before = count(before_xml);
+    let repeated: Vec<String> = count(after_xml)
+        .iter()
+        .filter(|(key, count)| **count > before.get(*key).copied().unwrap_or_default().max(1))
+        .map(|(key, _)| item_name(key))
+        .collect();
+    if repeated.is_empty() {
+        return Ok(());
+    }
+    let place = repeated.join(", ");
+    let mut error = fin_error("amendment_repeated_number");
+    error.message = format!(
+        "{place} — 같은 번호의 항목이 둘이라 하나가 보정서에서 빠집니다. 겹친 청구항 · 도면 번호를 고치고, 새로 넣은 표 · 수식이면 통특기에서 보정서를 만드세요"
+    );
+    error.details.insert("where".into(), place);
+    Err(error)
+}
+
+/// 보정 항목 이름(오류 · 안내에 쓴다).
+fn item_name(key: &ElementKey) -> String {
+    match AMENDABLE[key.0] {
+        "invention-title" => "발명의 명칭".into(),
+        "claim" => format!("청구항 {}", key.2),
+        "summary" => "요약".into(),
+        "figure" => format!("도 {}", key.2),
+        _ => format!("【{}】", key.2),
+    }
+}
+
+/// 대표도 번호. 보정서에 대표도를 싣는 실물이 없어 `.dta` 에는 담지 않는다 — 바뀌었는지만 본다.
+fn representative_figure(xml: &str) -> Option<String> {
+    xml.split_once("<abstract-figure>")
+        .and_then(|(_, rest)| rest.split_once("</abstract-figure>"))
+        .and_then(|(section, _)| section.split_once("<figref num=\""))
+        .and_then(|(_, rest)| rest.split('"').next())
+        .map(|number| number.trim().trim_start_matches('0').to_string())
+        .filter(|number| !number.is_empty())
+}
+
+/// 바뀌었지만 보정서(`.dta`)에 담기지 않는 항목.
+fn not_in_amendment(before_xml: &str, after: &KipoExport) -> Vec<String> {
+    let mut out = Vec::new();
+    if representative_figure(before_xml) != representative_figure(&after.xml) {
+        out.push("대표도".to_string());
+    }
+    if after.sequence_file.is_some() && !before_xml.contains("<sequence-list-doc>") {
+        out.push("서열목록".to_string());
+    }
+    out
+}
+
+/// 글 · 그림 · 표가 하나도 없는 요소인가.
+fn is_blank(markup: &str) -> bool {
+    let content = content_of(markup);
+    !content.contains("<img>")
+        && !content.contains("<tables>")
+        && content.split('<').all(|piece| {
+            piece
+                .rsplit('>')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .is_empty()
+        })
+}
+
+/// 같은 내용인가: 글 · 줄 · 표 · 그림 자리와 글자마다의 서식 · 그림 크기(mm 반올림 1 까지). 서식 태그를 겹친 차례처럼
+/// 읽는 데 지장 없는 것은 보지 않는다.
+fn same_content(old: &str, new: &str) -> bool {
+    if is_blank(old) && is_blank(new) {
+        return true;
+    }
+    content_of(old) == content_of(new)
+        && image_sizes(old)
+            .iter()
+            .zip(image_sizes(new))
+            // 크기 없는 `<img>`(0)는 견줄 것이 없다.
+            .all(|(old, new)| {
+                *old == (0, 0) || (old.0.abs_diff(new.0) <= 1 && old.1.abs_diff(new.1) <= 1)
+            })
+}
+
+/// [`comparable`] 에서 서식 태그를 글자마다의 서식 표시로 바꾼 것. 적는 꼴만 다른 것도 맞춘다: 글자 참조(`&apos;` · `&#8451;`) ·
+/// 칸 앞뒤 공백 · 빈 표 제목 · 청구항의 `<chemistry>` 감싸기(서안은 `<maths>` 처럼 그림만 싣는다).
+fn content_of(markup: &str) -> String {
+    let flat = comparable(markup);
+    let mut out = String::with_capacity(flat.len());
+    let (mut formats, mut written) = (0_u32, 0_u32);
+    let mut rest = flat.as_str();
+    while let Some(ch) = rest.chars().next() {
+        if ch == '<'
+            && let Some(end) = rest.find('>')
+        {
+            let tag = &rest[1..end];
+            let bit = match tag.trim_start_matches('/').to_ascii_lowercase().as_str() {
+                "b" => 1,
+                "i" => 2,
+                "u" => 4,
+                "sup" => 8,
+                "sub" => 16,
+                _ => 0,
+            };
+            if tag.trim_start_matches('/') == "chemistry" {
+                // 감싸기는 보지 않는다.
+            } else if bit == 0 {
+                out.push_str(&rest[..=end]);
+            } else if tag.starts_with('/') {
+                formats &= !bit;
+            } else {
+                formats |= bit;
+            }
+            rest = &rest[end + 1..];
+            continue;
+        }
+        if !ch.is_whitespace() && formats != written {
+            // 문서 글자에 나올 수 없는 사용자 영역 글자.
+            out.extend(char::from_u32(0xE000 + formats));
+            written = formats;
+        }
+        let (ch, length) = character(rest);
+        out.push(ch);
+        rest = &rest[length..];
+    }
+    let mut cells = out.split("<entry>");
+    let mut trimmed = cells.next().unwrap_or_default().to_string();
+    for cell in cells {
+        let (text, rest) = cell.split_once("</entry>").unwrap_or((cell, ""));
+        trimmed.push_str(&format!("<entry>{}</entry>{rest}", text.trim()));
+    }
+    trimmed.replace("<title></title>", "")
+}
+
+/// 첫 글자와 그 길이(바이트). 글자 참조는 가리키는 글자로 — 마크업 글자(`&lt;` · `&gt;` · `&amp;`)는 참조째 둔다.
+fn character(text: &str) -> (char, usize) {
+    let ch = text.chars().next().unwrap_or_default();
+    let referred = text
+        .strip_prefix('&')
+        .and_then(|rest| rest.split_once(';'))
+        .and_then(|(name, _)| {
+            let ch = match name {
+                "quot" => '"',
+                "apos" => '\'',
+                _ => {
+                    let number = name.strip_prefix('#')?;
+                    let code = match number.strip_prefix(['x', 'X']) {
+                        Some(hex) => u32::from_str_radix(hex, 16),
+                        None => number.parse(),
+                    };
+                    char::from_u32(code.ok()?).filter(|ch| !matches!(ch, '<' | '>' | '&'))?
+                }
+            };
+            Some((ch, name.len() + 2))
+        });
+    referred.unwrap_or((ch, ch.len_utf8()))
+}
+
+/// `<sequence-list-doc>` 을 뺀 XML. 서안은 최종본을 열 때 이 절을 읽지 않고 보정서도 서열목록을 다루지 않는다 —
+/// 대조에 넣으면 손대지 않은 첨부 줄이 삭제로 나간다.
+fn without_sequence(xml: &str) -> String {
+    match xml.split_once("<sequence-list-doc>") {
+        Some((head, rest)) => {
+            let tail = rest
+                .split_once("</sequence-list-doc>")
+                .map_or("", |(_, tail)| tail);
+            format!("{head}{tail}")
+        }
+        None => xml.to_string(),
+    }
 }
 
 /// 그림 하나를 다시 굽는다: 픽셀이 있으면 JPEG · 없으면(1비트) HLT 의 무압축 TIFF 를 CCITT G4 로
@@ -466,7 +719,12 @@ pub type ElementKey = (usize, usize, String);
 /// KIPO XML 에서 보정 대상 요소의 마크업(여는 태그부터 닫는 태그까지)을 뽑는다. 문단은 `<description>` 안의 것만
 /// (요약서의 `<p num="0001a">` 는 `summary` 통째로 다룬다).
 pub fn amendable_elements(xml: &str) -> BTreeMap<ElementKey, String> {
-    let mut out = BTreeMap::new();
+    element_list(xml).into_iter().collect()
+}
+
+/// [`amendable_elements`] 의 요소 전부 — 같은 번호가 둘이면 둘 다(차례대로).
+fn element_list(xml: &str) -> Vec<(ElementKey, String)> {
+    let mut out = Vec::new();
     let mut take = |rank: usize, text: &str, open: &str, close: &str, numbered: bool| {
         let mut rest = text;
         while let Some(at) = rest.find(open) {
@@ -479,7 +737,7 @@ pub fn amendable_elements(xml: &str) -> BTreeMap<ElementKey, String> {
             } else {
                 ""
             };
-            out.insert((rank, number.len(), number.to_string()), markup.to_string());
+            out.push(((rank, number.len(), number.to_string()), markup.to_string()));
             rest = &rest[at + end + close.len()..];
             if !numbered {
                 break;
@@ -1000,6 +1258,8 @@ pub struct AmendmentExport {
     pub dta: Vec<u8>,
     pub amended: usize,
     pub deleted: usize,
+    /// 바뀌었지만 보정서에 담기지 않은 항목([`FinAmendmentExport::not_included`]).
+    pub not_included: Vec<String>,
 }
 
 /// 보정 전 HLT 와 보정 후 HLT 를 요소(명칭·문단·청구항·요약) 단위로 대조해 보정서 `.dta` 를 만든다.
@@ -1010,20 +1270,23 @@ pub fn export_amendment_path(
     kipo: &KipoExportOptions,
     options: &AmendmentOptions,
 ) -> Result<AmendmentExport, CoreError> {
-    let before = amendable_elements(
-        &crate::export_kipo_xml_path(
-            before,
-            &KipoExportOptions {
-                number_by_id: true,
-                ..kipo.clone()
-            },
-        )?
-        .xml,
-    )
-    .into_iter()
-    .map(|(key, markup)| (key, Some(markup)))
-    .collect();
-    let (after_export, payloads) = export_after(after, kipo)?;
+    let before_xml = crate::export_kipo_xml_path(
+        before,
+        &KipoExportOptions {
+            number_by_id: true,
+            ..kipo.clone()
+        },
+    )?
+    .xml;
+    let before = amendable_elements(&before_xml)
+        .into_iter()
+        .map(|(key, markup)| (key, Some(markup)))
+        .collect();
+    let (after_export, payloads, refusal) = export_after(after, kipo)?;
+    if let Some(error) = refusal {
+        return Err(error);
+    }
+    refuse_repeated(&before_xml, &after_export.xml)?;
     let after = amendable_elements(&after_export.xml);
     let entries = diff_elements(&before, &after);
     let amended = entries.iter().filter(|entry| entry.status == "A").count();
@@ -1036,6 +1299,7 @@ pub fn export_amendment_path(
         dta,
         amended,
         deleted,
+        not_included: not_in_amendment(&before_xml, &after_export),
     })
 }
 
@@ -1048,6 +1312,8 @@ pub struct FinAmendmentExport {
     pub dta: Vec<u8>,
     pub amended: usize,
     pub deleted: usize,
+    /// 바뀌었지만 보정서에 담기지 않은 항목(「대표도」 · 「서열목록」) — 통특기에서 따로 보정한다.
+    pub not_included: Vec<String>,
 }
 
 /// 최종본 `.fin` 읽기: 항목 이름 · `xresult.inf` · 명세서 hlz 의 XML · 그림, 그리고 지금까지의 보정서를
@@ -1326,7 +1592,7 @@ pub fn export_amendment_from_fin(
         xresult,
         mut amendments,
         before_xml,
-        before,
+        mut before,
         stored,
         outside,
     } = read_final_fin(&mut archive, Some(final_fin))?;
@@ -1342,12 +1608,16 @@ pub fn export_amendment_from_fin(
     };
     let app_time = field("APPTIME=")?;
     let appname = field("APPNAME=")?;
-    if !amendable_elements(&before_xml).keys().any(|key| key.0 == 2) {
+    let originals = amendable_elements(&before_xml);
+    if !originals.keys().any(|key| key.0 == 2) {
         return Err(fin_error("before_claims"));
     }
     // 그림을 픽셀째 읽으니 그림마다 jpg/tif 가 갈린다(`export_kipo::image_format` — 풀리면 jpg · 통특기 보정서의 jpg 와 같다).
-    let (after_export, payloads) = export_after(after, kipo)?;
-    let after = amendable_elements(&after_export.xml);
+    let (after_export, payloads, refusal) = export_after(after, kipo)?;
+    let after = amendable_elements(&without_sequence(&after_export.xml));
+    let reopened = before.clone();
+    let compared = amendable_elements(&without_sequence(&before_xml));
+    before.retain(|key, _| compared.contains_key(key) || !originals.contains_key(key));
     // 문단 수가 바뀌어도 통특기는 받는다(문단 삭제 → `p D 0009` 하나 · 뒤 번호 그대로). 번호는 HLT 식별번호가
     // 들고 있다. 식별번호가 없는 문서(최종본 불러오기로 열지 않은 문서)는 차례로 세니 지운 자리부터 뒤가 밀린다 — 그때만 거절한다.
     let live_before = before
@@ -1386,8 +1656,30 @@ pub fn export_amendment_from_fin(
     let mut entries = diff_elements_by(&before, &after, |old, new| {
         comparable(old) == comparable(new) && same_images(old, new)
     });
+    let mut not_included = not_in_amendment(&before_xml, &after_export);
+    if !entries.is_empty() || !not_included.is_empty() {
+        let reread = reread_final(&before_xml, &reopened, &stored)?;
+        // 서안이 다르게 읽은 대표도는 사용자가 바꾼 것이 아니다.
+        let same_figure =
+            representative_figure(&reread) == representative_figure(&after_export.xml);
+        not_included.retain(|name| name != "대표도" || !same_figure);
+        let reread = amendable_elements(&reread);
+        drop_or_refuse_unread(&mut entries, &before, &after, &reread, same_images)?;
+    }
+    if let Some(error) = refusal {
+        return Err(error);
+    }
+    refuse_repeated(&before_xml, &after_export.xml)?;
     if entries.is_empty() {
-        return Err(fin_error("amendment_empty"));
+        if not_included.is_empty() {
+            return Err(fin_error("amendment_empty"));
+        }
+        let place = not_included.join(", ");
+        let mut error = fin_error("amendment_not_included");
+        error.message =
+            format!("바뀐 것이 {place}뿐인데 보정서에 담기지 않습니다. 통특기에서 보정하세요");
+        error.details.insert("where".into(), place);
+        return Err(error);
     }
     // 보정서의 그림 이름: 최종본에 있던 그림은 그 이름 · 새 그림은 최종본 그림 다음 번호
     // (예: hlz pat00001~46 뒤 → 수식 교체도 1비트 추가도 pat00047 · `id` 는 우리 XML 그대로 문서 차례).
@@ -1550,6 +1842,7 @@ pub fn export_amendment_from_fin(
         dta,
         amended,
         deleted,
+        not_included,
     })
 }
 

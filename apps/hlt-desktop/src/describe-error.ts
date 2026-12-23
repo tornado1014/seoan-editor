@@ -39,10 +39,19 @@ export function describe(error: unknown): string {
       'save_verify:structure': '저장한 파일이 검증을 통과하지 못했습니다. 고친 것은 그대로 있으니 다시 저장하세요 — 덮인 판은 「이전 판」에 있습니다',
       'save_verify:read': '저장한 파일을 다시 읽지 못했습니다. 고친 것은 그대로 있으니 다시 저장하세요 — 덮인 판은 「이전 판」에 있습니다',
       'save_verify:text': '저장한 파일의 글이 화면과 다릅니다. 고친 것은 그대로 있으니 다시 저장하세요 — 덮인 판은 「이전 판」에 있습니다',
+      table_without_table: '【표】 표제 아래에 표가 없어 그 내용이 제출파일에서 빠집니다 — 표를 넣거나 표제를 지우세요(그림으로 넣은 표는 통특기에서 마무리하세요)',
+      opinion_image: '의견서의 그림은 제출파일에 실을 수 없습니다 — 그림을 빼거나 통특기에서 제출파일을 만드세요',
+      opinion_table: '의견서의 표는 제출파일에 실을 수 없습니다 — 표를 글로 풀어 쓰거나 통특기에서 제출파일을 만드세요',
+      amendment_not_included: '바뀐 것이 보정서에 담기지 않는 항목뿐이라 보정서를 만들지 않았습니다 — 통특기에서 보정하세요',
+      amendment_unread: '서안이 이 최종본의 이 자리를 그대로 읽지 못했습니다 — 이대로 만들면 고치지 않은 곳까지 보정서에 들어가니 통특기에서 보정서를 만드세요',
+      amendment_repeated_number: '같은 번호의 항목이 둘이라 하나가 보정서에서 빠집니다 — 겹친 청구항 · 도면 번호를 고치고, 새로 넣은 표 · 수식이면 통특기에서 보정서를 만드세요',
+      table_in_section: '이 항목에는 표를 실을 수 없습니다 — 표를 글로 풀어 쓰거나 본문의 【표】로 옮기세요',
     };
-    // 불러오기 거절은 걸린 문단 자리를 함께 준다.
-    const place = value.details?.place ? ` (${value.details.place})` : '';
-    if (reason && plain[reason]) return `${plain[reason]}${place}`;
+    // 어디를 고칠지 아는 오류: 제출파일 · 보정서는 표제 · 번호를 앞에, 불러오기는 걸린 문단을 뒤에 붙인다.
+    if (reason && plain[reason]) {
+      const { where, place } = value.details ?? {};
+      return `${where ? `${where} — ` : ''}${plain[reason]}${place ? ` (${place})` : ''}`;
+    }
     if (value.code === 'cp949_invalid' && value.details?.char) {
       const code = value.details.char;
       const ch = String.fromCodePoint(parseInt(code.slice(2), 16));

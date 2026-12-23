@@ -2607,6 +2607,8 @@ pub struct AmendmentDoneDto {
     /// 보정서 차수(1차 · 2차 …).
     pub order: u32,
     pub items: Vec<hlt_core::AmendmentItem>,
+    /// 바뀌었지만 보정서에 담기지 않은 항목(대표도 등) — 화면이 통특기에서 보정하라고 알린다.
+    pub not_included: Vec<String>,
     /// 보정서 보기(.HLT · dta 옆 · 읽기 전용 새 탭으로 연다). 못 만들었으면 `None`(보정서는 그대로 낸다).
     pub view: Option<String>,
 }
@@ -2757,6 +2759,7 @@ pub async fn editor_export_amendment(
         fin: fin.display().to_string(),
         order: amendment_order(&export.xml),
         items,
+        not_included: export.not_included,
     }))
 }
 

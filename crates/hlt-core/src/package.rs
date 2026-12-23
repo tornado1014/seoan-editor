@@ -43,6 +43,24 @@ pub fn hlt_from_original_fin(
     hlt_from_parts(&xml, &files, true, work, output)
 }
 
+/// 최종본 XML 을 그림만 1×1 로 바꿔 굽는다 — 서안이 이 최종본을 어떻게 읽는지만 볼 때(보정서 안전망 · 크기는 XML 의 mm).
+pub(crate) fn hlt_without_pictures(
+    xml: &str,
+    files: &BTreeMap<String, Vec<u8>>,
+    work: &Path,
+    output: &Path,
+) -> Result<Vec<Option<String>>, CoreError> {
+    let mut dot = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(1, 1, image::Rgb([255, 255, 255]))
+        .write_to(&mut dot, image::ImageFormat::Png)
+        .map_err(|_| package_error("write"))?;
+    let light = files
+        .keys()
+        .map(|name| (name.clone(), dot.get_ref().clone()))
+        .collect();
+    hlt_from_parts(xml, &light, true, work, output)
+}
+
 fn hlt_from_parts(
     xml: &str,
     files: &BTreeMap<String, Vec<u8>>,

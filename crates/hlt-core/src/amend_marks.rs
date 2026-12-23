@@ -70,7 +70,9 @@ pub fn amendment_table(
             .skip_while(|c| !c.is_ascii_digit())
             .take_while(char::is_ascii_digit)
             .collect();
-        (rank, digits.parse().unwrap_or(u64::MAX), at)
+        // 명칭이 맨 앞이다.
+        let last = if unit.key == "title" { 0 } else { u64::MAX };
+        (rank, digits.parse().unwrap_or(last), at)
     };
     for (at, unit) in new_units.iter().enumerate() {
         let after = joined(unit);
@@ -154,6 +156,24 @@ fn units(paragraphs: &[EditorParagraph]) -> Vec<Unit<'_>> {
             label: format!("청구항 {number}"),
             parts: paragraphs[heading + 1..*end].iter().collect(),
         });
+    }
+    // 명칭은 식별번호가 없다 — 표제 뒤 다음 표제 앞까지가 한 요소.
+    if let Some(title) = paragraphs
+        .iter()
+        .position(|p| matches!(p.text.trim(), "【발명의 명칭】" | "【고안의 명칭】"))
+    {
+        let parts: Vec<&EditorParagraph> = paragraphs[title + 1..]
+            .iter()
+            .take_while(|p| !p.text.trim().starts_with('【'))
+            .filter(|p| p.number.is_none())
+            .collect();
+        if !parts.is_empty() {
+            out.push(Unit {
+                key: "title".into(),
+                label: "발명의 명칭".into(),
+                parts,
+            });
+        }
     }
     for (at, paragraph) in paragraphs.iter().enumerate() {
         let Some(number) = paragraph.number.as_deref().filter(|_| !in_claims[at]) else {
@@ -445,6 +465,10 @@ pub fn amendment_marks_with(
             continue;
         }
         marks.changed.push(unit.label.clone());
+        // 표제만 남기고 아래 내용을 다 지운 항목은 표시할 문단이 없다.
+        if unit.parts.is_empty() {
+            continue;
+        }
         // 지금 글의 문단 경계: 문단 k 는 joined 의 [starts[k], starts[k] + 길이).
         let mut starts = Vec::with_capacity(unit.parts.len());
         let mut at = 0usize;

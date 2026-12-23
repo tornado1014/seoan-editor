@@ -1646,6 +1646,7 @@ fn run_edit_as_new(args: &[String], stdout: &mut impl Write) -> u8 {
             return EXIT_USAGE;
         }
     };
+    let mut warnings = Vec::new();
     let result = (|| {
         if flag != "--operations" {
             return Err(CoreError::new(
@@ -1733,9 +1734,10 @@ fn run_edit_as_new(args: &[String], stdout: &mut impl Write) -> u8 {
                 }
             }
         }
-        session.save_as(Path::new(output))?;
         let (mut amendment_items, mut claim_issues, mut marks, mut basis) =
             (None, None, None, None);
+        // 보정서를 먼저 만든다 — 거절되면 고친 HLT 도 쓰지 않는다.
+        let mut amended_fin = None;
         if let Some((fin, dta, date)) = amendment {
             claim_issues = Some(session.claim_citation_issues());
             basis = session.amendment_basis();
@@ -1743,9 +1745,10 @@ fn run_edit_as_new(args: &[String], stdout: &mut impl Write) -> u8 {
                 marks.paragraphs.clear();
                 marks
             });
+            let after = session.materialize()?;
             let export = hlt_core::export_amendment_from_fin(
                 Path::new(input),
-                Path::new(output),
+                &after,
                 dta,
                 date,
                 &hlt_core::KipoExportOptions {
@@ -1757,9 +1760,14 @@ fn run_edit_as_new(args: &[String], stdout: &mut impl Write) -> u8 {
                     ..Default::default()
                 },
             )?;
-            std::fs::write(fin, &export.fin)
-                .map_err(|_| CoreError::new(ErrorCode::IoError, COMMAND, false))?;
             amendment_items = Some(export.amended + export.deleted);
+            warnings = not_included_warnings(&export.not_included);
+            amended_fin = Some((fin, export.fin));
+        }
+        session.save_as(Path::new(output))?;
+        if let Some((fin, bytes)) = amended_fin {
+            std::fs::write(fin, &bytes)
+                .map_err(|_| CoreError::new(ErrorCode::IoError, COMMAND, false))?;
         }
         Ok(EditResult {
             input_source: file_name(input),
@@ -1774,7 +1782,11 @@ fn run_edit_as_new(args: &[String], stdout: &mut impl Write) -> u8 {
     })();
     let failed = result.is_err();
     let envelope = match result {
-        Ok(result) => success_envelope(COMMAND, result),
+        Ok(result) => {
+            let mut envelope = success_envelope(COMMAND, result);
+            envelope.warnings = warnings;
+            envelope
+        }
         Err(error) => error_envelope(COMMAND, error),
     };
     if write_envelope(stdout, &envelope).is_err() || failed {
@@ -2526,7 +2538,11 @@ fn run_export_kipo_xml<O: Write, E: Write>(args: &[String], stdout: &mut O, _std
         figure_count: export.figure_count.to_string(),
         image_count: export.images.len().to_string(),
     };
-    let envelope = success_envelope("export-kipo-xml", result);
+    let mut envelope = success_envelope("export-kipo-xml", result);
+    // 경고를 못 얻는 문서(편집 세션으로 안 열리는 것)여도 XML 은 이미 나갔다.
+    envelope.warnings = hlt_core::EditorSession::open(input_path)
+        .map(|session| misplaced_headings(&session))
+        .unwrap_or_default();
     if write_envelope(stdout, &envelope).is_err() {
         return EXIT_VERIFY_FAILED;
     }
@@ -2588,13 +2604,31 @@ fn required_heading_gate(
         .filter(|a| missing.contains(&a.heading.as_str()))
         .cloned()
         .collect();
-    let warnings = session
+    let mut warnings: Vec<String> = session
         .submission_checks()
         .into_iter()
         .filter(|issue| issue.code == Some("E-249"))
         .map(|issue| format!("E-249 {}", issue.detail))
         .collect();
+    warnings.extend(misplaced_headings(&session));
     Ok((allowed, warnings))
+}
+
+/// 만들어지기는 하지만 표제가 빠지거나 내용이 앞 항목에 붙는 것(제출 전 점검과 같은 문장).
+/// 표 없는 【표 N】 은 내용이 사라지는 것이면 앞서 거절됐다.
+fn misplaced_headings(session: &hlt_core::EditorSession) -> Vec<String> {
+    use hlt_core::SubmitKind::{HeadingDropped, HeadingFolded, TableWithoutTable};
+    session
+        .submission_checks()
+        .into_iter()
+        .filter(|issue| {
+            matches!(
+                issue.kind,
+                HeadingFolded | HeadingDropped | TableWithoutTable
+            )
+        })
+        .map(|issue| issue.detail)
+        .collect()
 }
 
 /// 제출 직전 KIPO 스키마 문(P4-1). `schema_dir` 가 없으면 열어 둔다 — KIPO 스키마는 저장소 밖 자산이라 경로로 받는다.
@@ -2931,8 +2965,22 @@ struct AmendmentExportResult {
     output_source: String,
     output_sha256: String,
     output_bytes: String,
+    /// 바뀐 요소 전부(청구항 · 문단 · 도면 · 명칭 · 요약).
     amended_claims: String,
+    /// 지운 청구항.
     deleted_claims: String,
+    /// 청구항이 아닌 지운 요소(문단 · 도면).
+    deleted_items: String,
+    /// 새로 넣은 요소.
+    inserted_items: String,
+}
+
+/// 보정서에 담기지 않은 변경 안내.
+fn not_included_warnings(names: &[String]) -> Vec<String> {
+    names
+        .iter()
+        .map(|name| format!("{name} 변경은 보정서에 담기지 않았습니다 — 통특기에서 보정하세요"))
+        .collect()
 }
 
 fn export_amendment_usage<O: Write>(stdout: &mut O) -> u8 {
@@ -3000,12 +3048,12 @@ fn run_export_amendment<O: Write, E: Write>(
             &kipo,
             &options,
         )
-        .map(|export| (export.fin, export.amended, export.deleted))
+        .map(|export| (export.fin, export.xml, export.not_included))
     } else {
         hlt_core::export_amendment_path(Path::new(before), Path::new(after), &name, &kipo, &options)
-            .map(|export| (export.dta, export.amended, export.deleted))
+            .map(|export| (export.dta, export.xml, export.not_included))
     };
-    let (bytes, amended, deleted) = match exported {
+    let (bytes, xml, not_included) = match exported {
         Ok(value) => value,
         Err(error) => {
             let envelope: CommandEnvelope<AmendmentExportResult> =
@@ -3024,16 +3072,30 @@ fn run_export_amendment<O: Write, E: Write>(
         let _ = write_envelope(stdout, &envelope);
         return EXIT_VERIFY_FAILED;
     }
+    let items = hlt_core::amendment_items(&xml);
+    let count = |method: &str, claim: Option<bool>| {
+        items
+            .iter()
+            .filter(|item| {
+                item.method == method
+                    && claim.is_none_or(|claim| item.target.starts_with("청구항 ") == claim)
+            })
+            .count()
+            .to_string()
+    };
     let result = AmendmentExportResult {
         before_source: file_label(Path::new(before)),
         after_source: file_label(Path::new(after)),
         output_source: name,
         output_sha256: hlt_core::sha256_hex(&bytes),
         output_bytes: bytes.len().to_string(),
-        amended_claims: amended.to_string(),
-        deleted_claims: deleted.to_string(),
+        amended_claims: count("정정", None),
+        deleted_claims: count("삭제", Some(true)),
+        deleted_items: count("삭제", Some(false)),
+        inserted_items: count("추가", None),
     };
-    let envelope = success_envelope("export-amendment", result);
+    let mut envelope = success_envelope("export-amendment", result);
+    envelope.warnings = not_included_warnings(&not_included);
     if write_envelope(stdout, &envelope).is_err() {
         return EXIT_VERIFY_FAILED;
     }

@@ -239,6 +239,8 @@ export interface AmendmentDoneDto {
   fin: string;
   order: number;
   items: AmendItemDto[];
+  /** 바뀌었지만 보정서에 담기지 않은 항목(「대표도」 · 「서열목록」 · 없으면 빈 배열) — 통특기에서 따로 보정한다. */
+  not_included: string[];
   /** 보정서 보기(.HLT · dta 옆 · 읽기 전용 새 탭으로 열렸다 · 못 만들었으면 `null`). */
   view: string | null;
 }
@@ -414,6 +416,11 @@ export type SubmitKindDto =
   | 'image'
   | 'claim_body'
   | 'table'
+  | 'table_without_table'
+  | 'table_in_section'
+  | 'opinion_object'
+  | 'heading_folded'
+  | 'heading_dropped'
   | 'format';
 /** 제출 전 점검 한 줄(가 볼 문단 · 없으면 문서 전체의 일 · 통특기 매뉴얼 오류코드가 있으면 `code`). */
 export type SubmitIssueDto = { kind: SubmitKindDto; code?: string; paragraph_id: string | null; detail: string };

@@ -515,3 +515,142 @@ fn opens_an_attached_final_with_the_amendment_beside_it() {
         "{after:?}"
     );
 }
+
+/// 보정서에 담기지 않는 대표도 변경은 경고로 알리고(그것뿐이면 거절 · 고친 HLT 도 쓰지 않는다), `export-amendment` 는
+/// 지운 청구항과 그 밖의 지운 요소를 따로 센다.
+#[test]
+fn reports_what_the_amendment_leaves_out_and_counts_deletions_apart() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = |name: &str| temp.path().join(name).to_str().unwrap().to_string();
+    std::fs::write(
+        path("spec.xml"),
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<KIPO><PatentCAFDOC>
+<description><invention-title>시험 장치{TEST APPARATUS}</invention-title>
+<technical-field><p num="0001">첫 문단이다.</p>
+<p num="0002">둘째 문단이다.</p></technical-field>
+</description>
+<claims><claim num="1"><claim-text>몸체를 포함하는 장치.</claim-text></claim>
+<claim num="2"><claim-text>덮개를 포함하는 장치.</claim-text></claim></claims>
+<abstract><summary><p num="0001a">시험 장치.</p></summary><abstract-figure><figref num="1"/></abstract-figure></abstract>
+</PatentCAFDOC></KIPO>"#,
+    )
+    .unwrap();
+    let ok = |args: &[&str]| {
+        let (code, value) = cli(args);
+        assert_eq!(code, Some(0), "{value}");
+        value
+    };
+    ok(&[
+        "generate-hlt",
+        &path("spec.xml"),
+        &path("spec.HLT"),
+        "--dialect",
+        "patent-specification-ko",
+    ]);
+    let mut args = vec!["export-fin".to_string(), path("spec.HLT"), path("spec.fin")];
+    for (flag, value) in [
+        ("--hlz-name", "spec.hlz"),
+        ("--app-date", "2026-10-22"),
+        ("--app-time", "1761100000"),
+        (
+            "--allow-missing-heading",
+            "발명의 배경이 되는 기술=시험용 최소 명세서",
+        ),
+        ("--allow-missing-heading", "발명의 내용=시험용 최소 명세서"),
+        (
+            "--allow-missing-heading",
+            "발명을 실시하기 위한 구체적인 내용=시험용 최소 명세서",
+        ),
+    ] {
+        args.extend([flag.to_string(), value.to_string()]);
+    }
+    ok(&args.iter().map(String::as_str).collect::<Vec<_>>());
+    let paragraphs = hlt_core::EditorSession::open(std::path::Path::new(&path("spec.fin")))
+        .unwrap()
+        .paragraphs();
+    let id = |text: &str| {
+        paragraphs
+            .iter()
+            .find(|p| p.text.trim() == text)
+            .unwrap_or_else(|| panic!("{text}"))
+            .id
+            .clone()
+    };
+    let edit = |operations: serde_json::Value, extra: &[&str]| {
+        std::fs::write(
+            path("ops.json"),
+            serde_json::json!({ "operations": operations }).to_string(),
+        )
+        .unwrap();
+        let (fin, after, ops) = (path("spec.fin"), path("after.HLT"), path("ops.json"));
+        let mut args = vec!["edit-as-new", &fin, &after, "--operations", &ops];
+        args.extend_from_slice(extra);
+        cli(&args)
+    };
+    let amended = path("보정.fin");
+    let amendment = [
+        "--amendment",
+        amended.as_str(),
+        "--dta-name",
+        "spec_1.dta",
+        "--date",
+        "2026-12-23",
+    ];
+
+    let figure = serde_json::json!({"paragraph_id": id("도 1"), "text": "도 2"});
+    let claim = serde_json::json!({"paragraph_id": id("몸체를 포함하는 장치."), "text": "몸체와 바닥을 포함하는 장치."});
+    let (code, value) = edit(serde_json::json!([figure]), &amendment);
+    assert_ne!(code, Some(0), "{value}");
+    assert_eq!(
+        value["error"]["details"]["reason"], "amendment_not_included",
+        "{value}"
+    );
+    for name in ["after.HLT", "보정.fin"] {
+        assert!(!std::path::Path::new(&path(name)).exists(), "{name}");
+    }
+    let (code, value) = edit(serde_json::json!([figure, claim]), &amendment);
+    assert_eq!(code, Some(0), "{value}");
+    assert_eq!(value["result"]["amendment_items"], 1, "{value}");
+    let notice =
+        serde_json::json!(["대표도 변경은 보정서에 담기지 않았습니다 — 통특기에서 보정하세요"]);
+    assert_eq!(value["warnings"], notice);
+    let export = |after: &str| {
+        ok(&[
+            "export-amendment",
+            &path("spec.fin"),
+            after,
+            &path("따로.fin"),
+            "--dta-name",
+            "spec_1.dta",
+            "--date",
+            "2026-12-23",
+            "--overwrite",
+        ])
+    };
+    let value = export(&path("after.HLT"));
+    assert_eq!(value["warnings"], notice);
+    std::fs::remove_file(path("after.HLT")).unwrap();
+
+    // 둘째 문단을 첫 문단에 붙이고(`p D 0002`) 청구항 2 표제를 지운다(`claim D 2`).
+    let (code, value) = edit(
+        serde_json::json!([
+            {"merge": id("둘째 문단이다.")},
+            {"paragraph_id": id("【청구항 2】"), "text": "또는"},
+        ]),
+        &[],
+    );
+    assert_eq!(code, Some(0), "{value}");
+    let value = export(&path("after.HLT"));
+    let result = &value["result"];
+    assert_eq!(
+        [
+            &result["amended_claims"],
+            &result["deleted_claims"],
+            &result["deleted_items"],
+            &result["inserted_items"],
+        ],
+        ["2", "1", "1", "0"],
+        "{value}"
+    );
+}

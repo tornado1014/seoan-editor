@@ -57,6 +57,17 @@ pub enum SubmitKind {
     ClaimBody,
     /// 표 칸 안 【】 · 표 제목 · 그림 표(E-203 · E-215 · E-271).
     Table,
+    /// 【표 N】 아래에 진짜 표가 없다 — 바로 아래가 글 · 그림이면 제출파일 만들기가 거절하고(`table_without_table`),
+    /// 빈 줄이면 표제 글자만 빠진다.
+    TableWithoutTable,
+    /// 표를 실을 수 없는 항목(청구항 · 요약 등) 안의 표 — 제출파일 만들기가 거절한다(`table_in_section`).
+    TableInSection,
+    /// 의견서의 그림 · 표 — 제출파일 만들기가 거절한다(`opinion_image` · `opinion_table`).
+    OpinionObject,
+    /// 제출파일에 제 항목이 없어 내용이 앞 항목에 붙는 표제(산업상 이용가능성 · 수탁번호 · 색인어 · 참고도 · PCT 꼴 표제).
+    HeadingFolded,
+    /// 표제 글자만 빠지고 내용은 제자리에 남는 표제(반응식).
+    HeadingDropped,
     /// 표준서식과 다른 본문 줄 간격(280% 아님) · 글자 크기(12pt 아님) — 「표준서식으로 고침」이 고친다.
     Format,
 }
@@ -162,7 +173,8 @@ pub enum Severity {
     Warning,
 }
 
-/// 오류 = 매뉴얼 오류코드가 붙었고 「확인용」 넷이 아닌 것 · 청구항 인용 문제. 나머지는 경고.
+/// 오류 = 매뉴얼 오류코드가 붙었고 「확인용」 넷이 아닌 것 · 청구항 인용 문제 · 제출파일에서 내용이 빠지거나 자리를 잃는 것.
+/// 나머지는 경고.
 pub fn severity(issue: &SubmitIssue) -> Severity {
     // 앱만 보는 새 규칙은 실물 최종본으로 다시 재기 전까지 경고다.
     if matches!(
@@ -174,7 +186,15 @@ pub fn severity(issue: &SubmitIssue) -> Severity {
     let coded = issue
         .code
         .is_some_and(|code| !crate::kipo_rules::CONFIRM_ONLY.contains(&code));
-    if coded || issue.kind == SubmitKind::Citation {
+    let blocking = matches!(
+        issue.kind,
+        SubmitKind::Citation
+            | SubmitKind::TableWithoutTable
+            | SubmitKind::TableInSection
+            | SubmitKind::OpinionObject
+            | SubmitKind::HeadingFolded
+    );
+    if coded || blocking {
         Severity::Error
     } else {
         Severity::Warning
