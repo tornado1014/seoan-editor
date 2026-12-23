@@ -418,9 +418,11 @@ fn new_tab_with(
     // 창 탭 묶기는 macOS 만 있다(윈도는 창마다 따로 뜬다).
     #[cfg(target_os = "macos")]
     let builder = builder.tabbing_identifier("seoan");
-    let window = builder
-        .build()
-        .map_err(|_| CoreError::new(ErrorCode::IoError, "new_tab", false))?;
+    let window = builder.build().map_err(|_| {
+        // 없는 창이 파일을 쥐고 있으면 그 파일은 다시 켤 때까지 「이미 열려 있다」며 안 열린다.
+        state.forget(&label);
+        CoreError::new(ErrorCode::IoError, "new_tab", false)
+    })?;
     #[cfg(target_os = "macos")]
     if let Some(parent) = parent.and_then(|label| app.get_webview_window(label)) {
         attach_tab(&parent, &window);
@@ -1313,7 +1315,10 @@ fn saved_to(
     state: &State<'_, EditorState>,
     path: &std::path::Path,
 ) {
-    if let Ok(mut slot) = state.slot(window.label()).lock() {
+    // 쓰는 사이 창을 닫았으면 적지 않는다(없는 창이 그 파일을 쥐면 다시 열 수 없다).
+    if let Ok(mut slot) = state.slot(window.label()).lock()
+        && slot.session.is_some()
+    {
         crate::source_pane::retarget_logged(app, &mut slot, path.to_path_buf());
     }
     crate::recovery::discard(app, window.label());
