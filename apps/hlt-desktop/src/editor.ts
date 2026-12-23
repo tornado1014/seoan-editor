@@ -82,6 +82,7 @@ import {
   editorOpen,
   editorImport,
   editorImportFinish,
+  editorImportNotes,
   editorCp949Scan,
   editorNewOpinion,
   editorNewSpecification,
@@ -122,7 +123,7 @@ import {
   type DescriptionNoteDto,
   type ReviewOutcomeDto,
 } from './contracts';
-import { documentStats, htmlRuns, landingOf, nestClaims, outlineTree, repeatedSentences, renderPage, sectionOf } from './editor-view';
+import { documentStats, htmlRuns, landingOf, nestClaims, outlineTree, paragraphAt, repeatedSentences, renderPage, sectionOf } from './editor-view';
 import type { OutlineNode } from './editor-view';
 import { openHelp as openTourList, runTour, TOURS } from './tour';
 import {
@@ -176,7 +177,7 @@ import {
 } from './dialogs';
 import { askBasis, askCitations, askReview, askSubmit, reviewSummary, SUBMIT_GROUPS } from './review-dialogs';
 import { openWindow } from './windows';
-import { openPaletteWindow, openSettingsWindow, openSnippetWindow, openTable, pickKeptVersion } from './tool-windows';
+import { openImportNotes, openPaletteWindow, openSettingsWindow, openSnippetWindow, openTable, pickKeptVersion } from './tool-windows';
 
 const SCALE = 1.3;
 /** 단축키 모음(도움말). */
@@ -897,6 +898,8 @@ export function mountEditor(root: HTMLElement): void {
     setScope(null);
     leftNotes = [];
     leftButton.hidden = true;
+    importNotes?.close();
+    importNotes = null;
   }
 
   /** 이 탭에 다른 문서를 처음부터 보인다(열기 · 불러오기 · 새로 만들기 · 이전 판이 다 이 길로 온다). */
@@ -2655,6 +2658,8 @@ export function mountEditor(root: HTMLElement): void {
   q<HTMLInputElement>('.find-text').addEventListener('input', () => setScope(null));
   /** 걸기 뒤 남은 오기 정정(누를 때마다 다음 것). */
   let leftNotes: DescriptionNoteDto[] = [];
+  /** 떠 있거나 접어 둔 「원고에서 옮기지 못한 것」 창. */
+  let importNotes: { close: () => void } | null = null;
   let leftAt = 0;
   const leftButton = q<HTMLButtonElement>('.review-left');
   leftButton.addEventListener('click', () => {
@@ -2986,6 +2991,7 @@ export function mountEditor(root: HTMLElement): void {
       const opened = await editorOpenPending();
       if (!opened) return;
       showDocument(opened);
+      await showImportNotes();
     } catch (error) {
       fail('열기', error);
     }
@@ -3328,6 +3334,22 @@ export function mountEditor(root: HTMLElement): void {
       fail(`열기`, error);
     }
   }
+  /** 방금 불러온 문서면 원고에서 옮기지 못한 것(각주 · 글상자 · 자동 번호 …)을 보인다. 머리말 · 꼬리말뿐이면 상태 줄로만 — 쪽 번호가 든 원고마다 창이 뜨지 않게. */
+  async function showImportNotes() {
+    const notes = await editorImportNotes().catch(() => []);
+    if (notes.length === 0) return;
+    if (notes.every((note) => note.kind === 'header_footer')) return say(notes.map((note) => note.message).join(' · '));
+    importNotes = openImportNotes(
+      root,
+      notes,
+      (place) => paragraphAt(view?.paragraphs ?? [], place),
+      (id) => {
+        jumpTo(id);
+        focusDocument();
+      },
+      focusDocument,
+    );
+  }
   async function importDocument(pick: () => ReturnType<typeof editorImport>) {
     say('HLT 만드는 중…');
     try {
@@ -3341,6 +3363,7 @@ export function mountEditor(root: HTMLElement): void {
       }
       if (opened) {
         showDocument(opened);
+        await showImportNotes();
       } else say('');
     } catch (error) {
       fail('HLT 만들기', error);

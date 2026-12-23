@@ -95,6 +95,21 @@ export interface OutlineNode {
 }
 
 /**
+ * 불러오기 알림의 자리 글(「앞머리 24자…」 문단 · 「…」 다음 문단)이 가리키는 문단. 못 찾으면 `null`
+ * (표 칸 안이거나, 쓸 수 없는 글자를 바꿨거나, 그 뒤 고친 문단).
+ */
+export function paragraphAt(paragraphs: { id: string; text: string }[], place: string): string | null {
+  const [, quoted, next] = /^「([\s\S]*)」 (다음 )?문단$/.exec(place) ?? [];
+  if (!quoted) return null;
+  const squeeze = (text: string) => text.replace(/\s+/g, '');
+  const cut = quoted.endsWith('…') && Array.from(quoted).length > 24;
+  const head = squeeze(cut ? quoted.slice(0, -1) : quoted);
+  const index = paragraphs.findIndex(({ text }) => (cut ? squeeze(text).startsWith(head) : squeeze(text) === head));
+  if (index < 0) return null;
+  return paragraphs[next ? Math.min(index + 1, paragraphs.length - 1) : index].id;
+}
+
+/**
  * 옆 창(구조 · 고정 · 원문)에서 눌러 갈 커서 자리. 절 표제(【…】)를 누르면 그 뒤 첫 본문 문단 처음 —
  * 다음 문단이 없거나 또 표제 · 표/그림 문단이면 표제 끝. 본문 문단은 그대로.
  */

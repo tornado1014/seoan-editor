@@ -1,8 +1,8 @@
 // 「도구」 · 설정 쪽 창: 보일 값과 할 일만 받아 그린다. 문서 · 커서는 편집기(`editor.ts`)가 갖고 있다.
 import { osKeys } from './keys';
 import { escapeHtml } from './text';
-import { openWindow } from './windows';
-import type { KeptVersionDto, SettingsDto } from './contracts';
+import { foldable, openWindow } from './windows';
+import type { ImportNoteDto, KeptVersionDto, SettingsDto } from './contracts';
 
 type Snippet = SettingsDto['snippets'][number];
 
@@ -41,6 +41,43 @@ export function openTable(
     });
   }
   if (acts.csv) shade.querySelector('.batch-csv')!.addEventListener('click', acts.csv);
+}
+
+/**
+ * 불러온 원고에서 HLT 로 옮기지 못한 것: 종류별 말 · 처음 나온 곳. 「가기」는 창을 접고 그 문단으로 간다(띠를 누르면 다시 보인다).
+ * `find` = 자리 글이 가리키는 문단(없으면 단추를 안 단다). 창을 접은 동안 문단이 늘고 줄 수 있어 누를 때마다 다시 찾는다.
+ */
+export function openImportNotes(
+  root: HTMLElement,
+  notes: ImportNoteDto[],
+  find: (place: string) => string | null,
+  jump: (id: string) => void,
+  closed: () => void,
+): { close: () => void } {
+  const { shade, close } = openWindow(
+    root,
+    'import-notes-shade',
+    `<div class="basis-ask batch-ask"><header><strong>원고에서 옮기지 못한 것</strong><button type="button" class="batch-close">닫기</button></header><div class="batch-body"><p>원고와 견줘, 필요한 내용은 직접 넣으세요.</p><table><thead><tr>${cells('th', ['무엇', '처음 나온 곳', ''])}</tr></thead><tbody>${notes
+      .map(
+        (note, index) =>
+          `<tr>${cells('td', [note.message, note.place])}<td>${find(note.place) ? `<button type="button" class="table-go" data-index="${index}">가기</button>` : ''}</td></tr>`,
+      )
+      .join('')}</tbody></table></div></div>`,
+    () => {
+      strip.drop();
+      closed();
+    },
+  );
+  const strip = foldable(root, shade, '옮기지 못한 것 다시 보기');
+  for (const button of shade.querySelectorAll<HTMLButtonElement>('.table-go')) {
+    button.addEventListener('click', () => {
+      const id = find(notes[Number(button.dataset.index)].place);
+      if (!id) return button.replaceWith('그 문단이 없습니다');
+      strip.fold();
+      jump(id);
+    });
+  }
+  return { close };
 }
 
 /** 설정 창: 숫자 칸 · 켬/끔 → 저장(모든 탭에 바로). */

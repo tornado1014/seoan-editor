@@ -102,11 +102,12 @@ export interface ImportNoteDto {
   place: string;
   message: string;
 }
-/** 불러오기 결과. `notes` 는 확인 표가 먼저 뜰 때(`review`)나 새 탭에서 열 때(`view` 가 `null`)도 온다. 취소면 다 비어 있다. */
+/** 이 탭의 문서가 방금 불러와 만든 것이면 원고에서 옮기지 못한 것(한 번만 온다 · 새 탭에서 열렸으면 그 탭에서). */
+export const editorImportNotes = () => invoke<ImportNoteDto[]>('editor_import_notes');
+/** 불러오기 결과(취소면 다 비어 있다). */
 export interface ImportResultDto {
   view: EditorViewDto | null;
   review: Cp949FindingDto[];
-  notes: ImportNoteDto[];
 }
 /** 불러오기: 연 화면, 또는 CP949 밖 글자 확인 표(`review` — 고른 뒤 `editorImportFinish`). */
 export const editorImport = () => invoke<ImportResultDto>('editor_import');

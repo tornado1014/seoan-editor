@@ -135,6 +135,8 @@ pub struct EditorState {
     pub ready: std::sync::atomic::AtomicBool,
     /// 창 → 확인 표를 기다리는 불러오기(CP949 밖 글자를 고른 뒤 `editor_import_finish` 가 굽는다).
     pending_import: Mutex<HashMap<String, PendingImport>>,
+    /// 불러와 만든 HLT → 원고에서 옮기지 못한 것. 그 파일을 연 탭(새 탭일 수도 있다)이 한 번 가져가 보인다(`editor_import_notes`).
+    import_notes: Mutex<HashMap<PathBuf, Vec<hlt_core::ImportNote>>>,
     /// 일괄 처리 「멈춤」(다음 파일부터 멈춘다).
     batch_stop: std::sync::atomic::AtomicBool,
     /// 창 → 여는 방식(읽기 전용 · 이전 판).
@@ -160,6 +162,7 @@ struct PendingImport {
     input: PathBuf,
     output: PathBuf,
     dialect: hlt_core::GenerationDialect,
+    notes: Vec<hlt_core::ImportNote>,
 }
 
 /// 불러오기 결과: 연 화면, 또는 CP949 밖 글자 확인 표(이때 `editor_import_finish` 로 잇는다).
@@ -167,8 +170,6 @@ struct PendingImport {
 pub struct ImportDto {
     pub view: Option<EditorViewDto>,
     pub review: Vec<hlt_core::Cp949Finding>,
-    /// 원고에서 옮기지 못한 것(각주 · 글상자 · 자동 번호 …). 확인 표가 먼저 뜰 때나 새 탭에서 열 때도 함께 온다.
-    pub notes: Vec<hlt_core::ImportNote>,
 }
 
 impl ImportDto {
@@ -176,7 +177,6 @@ impl ImportDto {
         Self {
             view: None,
             review: Vec::new(),
-            notes: Vec::new(),
         }
     }
 }
@@ -305,6 +305,17 @@ impl EditorState {
 
     fn take_mode(&self, label: &str) -> Option<OpenMode> {
         locked(&self.modes).remove(label)
+    }
+
+    fn keep_import_notes(&self, output: &std::path::Path, notes: Vec<hlt_core::ImportNote>) {
+        // 비었어도 적는다 — 같은 자리에 다시 불러온 것이면 앞 알림이 남지 않게.
+        locked(&self.import_notes).insert(output.to_path_buf(), notes);
+    }
+
+    fn take_import_notes(&self, output: &std::path::Path) -> Vec<hlt_core::ImportNote> {
+        locked(&self.import_notes)
+            .remove(output)
+            .unwrap_or_default()
     }
 
     pub fn set_pending(&self, label: &str, path: PathBuf) {
@@ -757,6 +768,7 @@ async fn import_picked(
         input,
         output,
         dialect,
+        notes,
     };
     // CP949 밖 글자가 있으면 확인 표부터(화면이 고른 뒤 `editor_import_finish`).
     if !review.is_empty() {
@@ -765,17 +777,12 @@ async fn import_picked(
             .lock()
             .map_err(|_| CoreError::new(ErrorCode::VerificationFailed, "import_lock", false))?
             .insert(window.label().to_string(), pending);
-        return Ok(ImportDto {
-            view: None,
-            review,
-            notes,
-        });
+        return Ok(ImportDto { view: None, review });
     }
     let view = bake_import(window, app, state, pending, hlt_core::Cp949Choices::new()).await?;
     Ok(ImportDto {
         view,
-        review: Vec::new(),
-        notes,
+        ..ImportDto::cancelled()
     })
 }
 
@@ -1080,6 +1087,7 @@ async fn bake_import(
     choices: hlt_core::Cp949Choices,
 ) -> Result<Option<EditorViewDto>, CoreError> {
     let output = pending.output.clone();
+    let notes = pending.notes.clone();
     // 있던 문서 자리에 새로 굽는다 — 저장 대화상자의 「대치」를 잘못 눌러도 되찾을 수 있게 이전 판으로 남긴다.
     keep_history(app, &output);
     tauri::async_runtime::spawn_blocking(move || {
@@ -1089,6 +1097,7 @@ async fn bake_import(
             input,
             output,
             dialect,
+            ..
         } = pending;
         hlt_core::apply_cp949(&mut document, &choices)?;
         bake_replacing(&output, |staged| {
@@ -1105,7 +1114,21 @@ async fn bake_import(
     })
     .await
     .map_err(|_| CoreError::new(ErrorCode::VerificationFailed, "worker", false))??;
+    state.keep_import_notes(&output, notes);
     open_here(app, state, window, output, None).await
+}
+
+/// 이 탭의 문서가 방금 불러와 만든 것이면 원고에서 옮기지 못한 것(각주 · 글상자 · 자동 번호 …). 한 번만 준다.
+#[tauri::command]
+pub async fn editor_import_notes(
+    window: Window,
+    state: State<'_, EditorState>,
+) -> Result<Vec<hlt_core::ImportNote>, CoreError> {
+    let slot = state.slot(window.label());
+    let source = locked(&slot).source.clone();
+    Ok(source
+        .map(|path| state.take_import_notes(&path))
+        .unwrap_or_default())
 }
 
 /// 새 의견서: 의견서 서식(빈 문서 + 【의견내용】)으로 새 `.HLT` 를 만들고 연다(이 탭에 문서가 있으면 새 탭).
@@ -3242,6 +3265,30 @@ mod tests {
     }
 
     /// 문서가 든 창에 맡긴 파일은 그 문서를 밀어내지 않는다.
+    #[test]
+    fn import_notes_go_once_to_the_tab_that_opens_the_document() {
+        let state = EditorState::default();
+        let note = hlt_core::ImportNote {
+            kind: hlt_core::ImportNoteKind::Footnote,
+            count: 2,
+            place: String::new(),
+            message: "각주 · 미주 2곳은 옮기지 않았습니다".into(),
+        };
+        let output = PathBuf::from("명세서.HLT");
+        state.keep_import_notes(&output, vec![note.clone()]);
+        assert!(
+            state
+                .take_import_notes(&PathBuf::from("다른.HLT"))
+                .is_empty()
+        );
+        assert_eq!(state.take_import_notes(&output), [note.clone()]);
+        assert!(state.take_import_notes(&output).is_empty());
+        // 같은 자리에 다시 불러왔는데 알릴 것이 없으면 앞 알림도 없어진다.
+        state.keep_import_notes(&output, vec![note]);
+        state.keep_import_notes(&output, Vec::new());
+        assert!(state.take_import_notes(&output).is_empty());
+    }
+
     #[test]
     fn a_pending_file_does_not_replace_an_open_document() {
         let dir = scratch("pending");

@@ -93,6 +93,7 @@ let sourceGate: Promise<void> | null = null;
 let findError: unknown = null;
 let renumberAnswer: unknown[] | Record<string, unknown[]> = [];
 let signAnswer: unknown[] = [];
+let importNotesAnswer: unknown[] = [];
 let keysAnswer: (string | null)[] = [];
 let basisAnswer: unknown = null;
 let submitAnswer: unknown[] = [];
@@ -140,6 +141,7 @@ beforeEach(() => {
   findError = null;
   renumberAnswer = [];
   signAnswer = [];
+  importNotesAnswer = [];
   keysAnswer = [];
   basisAnswer = null;
   submitAnswer = [];
@@ -236,6 +238,10 @@ beforeEach(() => {
         return undefined;
       case 'editor_paragraph_keys':
         return keysAnswer;
+      case 'editor_import':
+        return { view: view(texts), review: [] };
+      case 'editor_import_notes':
+        return importNotesAnswer;
       case 'editor_sign_table':
         return signAnswer;
       case 'editor_renumber_preview':
@@ -2203,6 +2209,41 @@ describe('page editing', () => {
     q(root, '[data-action="import"]').click();
     await settle(10);
     expect(root.querySelector('.editor-error')!.textContent).toContain('서안이 읽지 못하는 그림(EMF 등)');
+  });
+
+  test('불러온 원고에서 옮기지 못한 것: 종류와 자리를 보이고 · 「가기」는 창을 접고 그 문단으로 · 다른 문서를 열면 걷는다', async () => {
+    texts = ['【기술분야】', '받침대에 관한 것이다.', '다리는 둘이다.'];
+    const root = await open();
+    importNotesAnswer = [
+      { kind: 'footnote', count: 2, place: '「다리는 둘이다.」 문단', message: '각주 · 미주 <2>곳은 옮기지 않았습니다' },
+      { kind: 'header_footer', count: 1, place: '', message: '머리말 · 꼬리말 1곳은 옮기지 않았습니다' },
+    ];
+    q(root, '[data-action="import"]').click();
+    await settle(10);
+    const shade = root.querySelector<HTMLElement>('.import-notes-shade')!;
+    const rows = [...shade.querySelectorAll('tbody tr')].map((row) => [...row.querySelectorAll('td')].map((cell) => cell.textContent));
+    expect(rows).toEqual([
+      ['각주 · 미주 <2>곳은 옮기지 않았습니다', '「다리는 둘이다.」 문단', '가기'],
+      ['머리말 · 꼬리말 1곳은 옮기지 않았습니다', '', ''],
+    ]);
+
+    shade.querySelector<HTMLButtonElement>('.table-go')!.click();
+    expect(shade.hidden).toBe(true);
+    type(root, '새 ');
+    await settle(500);
+    expect((last('editor_replace_text')![1] as { paragraphId: string }).paragraphId).toBe('paragraph:2');
+
+    // 접어 둔 사이 그 문단을 고쳤으면 엉뚱한 데로 가지 않는다.
+    q(root, '.review-reopen').click();
+    expect(shade.hidden).toBe(false);
+    shade.querySelector<HTMLButtonElement>('.table-go')!.click();
+    expect([shade.hidden, shade.querySelector('tbody td:last-child')!.textContent]).toEqual([false, '그 문단이 없습니다']);
+
+    importNotesAnswer = [{ kind: 'header_footer', count: 1, place: '', message: '머리말 · 꼬리말 1곳은 옮기지 않았습니다' }];
+    q(root, '[data-action="import"]').click();
+    await settle(10);
+    expect(root.querySelector('.import-notes-shade'), '머리말 · 꼬리말뿐이면 창을 띄우지 않는다').toBeNull();
+    expect(root.querySelector('.editor-status')!.textContent).toBe('머리말 · 꼬리말 1곳은 옮기지 않았습니다');
   });
 
   test('⌘K 명령 찾기: 툴바 · 도구를 이름으로 거르고 ↑↓ Enter 로 실행 · Esc 로 닫기', async () => {

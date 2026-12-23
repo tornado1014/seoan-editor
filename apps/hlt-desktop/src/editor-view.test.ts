@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 
-import { htmlRuns, landingOf, outlineTree, renderPage, richParagraph, repeatedSentences, documentStats, sectionOf } from './editor-view';
+import { htmlRuns, landingOf, outlineTree, renderPage, richParagraph, repeatedSentences, documentStats, paragraphAt, sectionOf } from './editor-view';
 import type { OutlineNode } from './editor-view';
 
 describe('renderPage', () => {
@@ -243,6 +243,27 @@ describe('htmlRuns', () => {
   it('returns null when nothing is formatted (plain paste path)', () => {
     expect(htmlRuns('<p>그냥 글</p><p>둘째 줄</p>')).toBeNull();
     expect(htmlRuns('<p><b> </b></p>')).toBeNull();
+  });
+});
+
+describe('paragraphAt — 불러오기 알림의 자리 글', () => {
+  const long = '본 발명은 접이식 받침대에 관한 것으로, 더 상세하게는 다리에 관한 것이다.';
+  const doc = [
+    { id: 'p0', text: '【기술분야】' },
+    { id: 'p1', text: long },
+    { id: 'p2', text: '「몸체」를 포함한다.' },
+  ];
+
+  it('앞머리 · 전체 글 · 다음 문단으로 찾는다', () => {
+    expect(paragraphAt(doc, `「${long.slice(0, 24)}…」 문단`)).toBe('p1');
+    expect(paragraphAt(doc, '「【기술분야】」 문단')).toBe('p0');
+    expect(paragraphAt(doc, '「【기술분야】」 다음 문단')).toBe('p1');
+    expect(paragraphAt(doc, '「「몸체」를 포함한다.」 다음 문단')).toBe('p2');
+  });
+
+  it('자리가 없거나 그 글이 없으면 null', () => {
+    expect(paragraphAt(doc, '')).toBeNull();
+    expect(paragraphAt(doc, '「본 발명은」 문단')).toBeNull();
   });
 });
 
