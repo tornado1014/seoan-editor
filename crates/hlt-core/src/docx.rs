@@ -1132,13 +1132,12 @@ fn collect_paragraph_runs(
             "ins" | "moveto" if reader.read_only => collect_paragraph_runs(child, inlines, reader)?,
             "del" | "movefrom" if reader.read_only => {}
             "ins" | "del" | "moveto" | "movefrom" => return Err(reader.tracked_changes()),
-            // 분수 · 첨자 · 합 기호는 구조라 글자만 이으면 다른 식이 된다. 글자뿐인 수식(「x=1」)은 보통 글로 받는다
-            // (워드가 마지막 고친 자리에 넣는 책갈피 · 맞춤법 표시는 속이 비어 있다).
-            "omath"
-                if !child.child_elements().all(|part| {
-                    part.name.eq_ignore_ascii_case("r") || part.child_elements().next().is_none()
-                }) =>
-            {
+            // 분수 · 합 기호는 구조라 글자만 이으면 다른 식이 된다. 글자뿐인 수식(「x=1」)은 보통 글로, 글줄 안의 첨자(「T₁」)는
+            // 첨자 서식으로 받는다. 따로 놓인 수식(`oMathPara`)의 첨자는 【수학식 N】 그림감이라 거절한다.
+            "omath" if !node.name.eq_ignore_ascii_case("oMathPara") && has_only_scripts(child) => {
+                collect_equation(child, inlines, reader)?;
+            }
+            "omath" if !is_plain_equation(child) => {
                 if !reader.read_only {
                     return Err(reader.equation());
                 }
@@ -1157,37 +1156,144 @@ fn collect_paragraph_runs(
     Ok(())
 }
 
+/// 글자뿐인 수식(워드가 마지막 고친 자리에 넣는 책갈피 · 맞춤법 표시는 속이 비어 있다).
+fn is_plain_equation(node: &WordNode) -> bool {
+    node.child_elements()
+        .all(|part| part.name.eq_ignore_ascii_case("r") || part.child_elements().next().is_none())
+}
+
+/// 글자와 한 겹 첨자(`sSub` · `sSup` · `sSubSup`)뿐인 수식.
+fn has_only_scripts(equation: &WordNode) -> bool {
+    equation.child_elements().all(|part| {
+        match part.name.to_ascii_lowercase().as_str() {
+            "ssub" | "ssup" | "ssubsup" => part.child_elements().all(|piece| {
+                match piece.name.to_ascii_lowercase().as_str() {
+                    "e" | "sub" | "sup" => is_plain_equation(piece),
+                    _ => true, // 속성(`sSubPr`)
+                }
+            }),
+            "r" => true,
+            _ => part.child_elements().next().is_none(),
+        }
+    })
+}
+
+fn collect_equation(
+    node: &WordNode,
+    inlines: &mut Vec<DocxInlineSeed>,
+    reader: &mut WordReader<'_>,
+) -> Result<(), CoreError> {
+    for child in node.child_elements() {
+        let name = child.name.to_ascii_lowercase();
+        let script = match name.as_str() {
+            "r" => {
+                parse_word_run(child, inlines, reader)?;
+                continue;
+            }
+            "ssub" | "ssup" | "ssubsup" | "e" => None,
+            "sub" => Some(CharacterFormat::Subscript),
+            "sup" => Some(CharacterFormat::Superscript),
+            _ => continue,
+        };
+        let mut found = Vec::new();
+        collect_equation(child, &mut found, reader)?;
+        for mut seed in found {
+            if let (Some(script), DocxInlineSeed::Text { formats, .. }) = (script, &mut seed) {
+                formats.push(script);
+            }
+            inlines.push(seed);
+        }
+    }
+    Ok(())
+}
+
+/// 런의 글자 모양.
+struct RunStyle {
+    formats: Vec<CharacterFormat>,
+    size: Option<u32>,
+    /// 기호 글꼴로 친 글이면 그 글꼴(소문자).
+    symbol_font: Option<String>,
+}
+
 fn parse_word_run(
     run: &WordNode,
     inlines: &mut Vec<DocxInlineSeed>,
     reader: &mut WordReader<'_>,
 ) -> Result<(), CoreError> {
-    let formats = word_run_formats(run);
-    let size = word_run_size(run);
-    collect_word_run_content(run, &formats, size, inlines, reader)
+    let style = RunStyle {
+        formats: word_run_formats(run),
+        size: word_run_size(run),
+        symbol_font: symbol_font(run),
+    };
+    collect_word_run_content(run, &style, inlines, reader)
+}
+
+/// 기호 글꼴이면 글자 「m」이 화면에는 「μ」다. 한글은 `eastAsia` 글꼴로 그리니 `ascii` 만 본다.
+fn symbol_font(run: &WordNode) -> Option<String> {
+    let font = run
+        .first_child("rPr")?
+        .first_child("rFonts")?
+        .attribute("ascii")?
+        .to_ascii_lowercase();
+    matches!(
+        font.as_str(),
+        "symbol" | "wingdings" | "wingdings 2" | "wingdings 3" | "webdings"
+    )
+    .then_some(font)
+}
+
+/// 기호 글꼴로 친 글을 보이는 글자로 — 그대로 읽으면 「10 μm」이 「10 mm」가 된다.
+fn symbol_text(text: &str, font: &str, reader: &WordReader<'_>) -> Result<String, CoreError> {
+    let mut out = String::new();
+    for ch in text.chars() {
+        match ch {
+            '!'..='~' => match symbol_glyph(font, ch as u32) {
+                Some(glyph) => out.push(glyph),
+                None if reader.read_only => out.push_str("[기호]"),
+                None => return Err(reader.unknown_symbol()),
+            },
+            // 모르는 사용자 영역 글자는 그대로 두면 CP949 밖 글자로 물어본다.
+            '\u{f020}'..='\u{f0ff}' => {
+                out.push(symbol_glyph(font, ch as u32 & 0xff).unwrap_or(ch));
+            }
+            _ => out.push(ch),
+        }
+    }
+    Ok(out)
 }
 
 fn collect_word_run_content(
     node: &WordNode,
-    formats: &[CharacterFormat],
-    size: Option<u32>,
+    style: &RunStyle,
     inlines: &mut Vec<DocxInlineSeed>,
     reader: &mut WordReader<'_>,
 ) -> Result<(), CoreError> {
+    let push = |inlines: &mut Vec<DocxInlineSeed>, text: String| {
+        push_docx_text(inlines, text, style.formats.clone(), style.size);
+    };
     for child in node.child_elements() {
         match child.name.to_ascii_lowercase().as_str() {
             // 선택적 하이픈(`softHyphen`)은 줄 끝에서만 보이는 자리라 글이 아니다.
             "rpr" | "lastrenderedpagebreak" | "instrtext" | "softhyphen" => {}
-            "t" => push_docx_text(inlines, child.text(), formats.to_vec(), size),
-            "tab" => push_docx_text(inlines, "\t".to_string(), formats.to_vec(), size),
-            "nobreakhyphen" => push_docx_text(inlines, "-".to_string(), formats.to_vec(), size),
+            "t" => {
+                let text = child.text();
+                push(
+                    inlines,
+                    match &style.symbol_font {
+                        Some(font) => symbol_text(&text, font, reader)?,
+                        None => text,
+                    },
+                );
+            }
+            "tab" => push(inlines, "\t".to_string()),
+            "nobreakhyphen" => push(inlines, "-".to_string()),
             "sym" => {
                 let text = match word_symbol(child) {
                     Some(symbol) => symbol.to_string(),
                     None if reader.read_only => "[기호]".to_string(),
                     None => return Err(reader.unknown_symbol()),
                 };
-                push_docx_text(inlines, text, formats.to_vec(), size);
+                push(inlines, text);
             }
             "br" | "cr" => inlines.push(DocxInlineSeed::Break {
                 page: child
@@ -1222,10 +1328,10 @@ fn collect_word_run_content(
             }
             "alternatecontent" => {
                 collect_alternate(child, inlines, reader, |branch, found, reader| {
-                    collect_word_run_content(branch, formats, size, found, reader)
+                    collect_word_run_content(branch, style, found, reader)
                 })?;
             }
-            _ => collect_word_run_content(child, formats, size, inlines, reader)?,
+            _ => collect_word_run_content(child, style, inlines, reader)?,
         }
     }
     Ok(())
@@ -1329,8 +1435,12 @@ fn word_symbol(node: &WordNode) -> Option<char> {
         return char::from_u32(code)
             .filter(|ch| !ch.is_control() && !matches!(ch, '\u{e000}'..='\u{f8ff}'));
     }
-    let code = code & 0xff;
-    match node.attribute("font")?.to_ascii_lowercase().as_str() {
+    symbol_glyph(&node.attribute("font")?.to_ascii_lowercase(), code & 0xff)
+}
+
+/// 기호 글꼴(소문자 이름)의 부호(0xFF 이하)가 화면에 보이는 글자.
+fn symbol_glyph(font: &str, code: u32) -> Option<char> {
+    match font {
         "symbol" => match code {
             0x20..=0x7e => SYMBOL_LOW.chars().nth(code as usize - 0x20),
             0xa1..=0xe5 => SYMBOL_HIGH.chars().nth(code as usize - 0xa1),

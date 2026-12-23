@@ -1046,6 +1046,53 @@ fn structured_equations_are_refused_and_plain_ones_stay_text() {
     ));
     assert_eq!(read_texts(&plain), ["여기서 n=3이다."]);
 
+    // 글줄 안의 첨자뿐인 수식은 첨자 서식으로 받는다. 첨자 안에 다시 구조가 있거나 따로 놓인 수식이면 거절한다.
+    let script = |tag: &str, inner: &str| {
+        format!("<m:{tag}><m:{tag}Pr><m:ctrlPr><w:rPr/></m:ctrlPr></m:{tag}Pr>{inner}</m:{tag}>")
+    };
+    let part = |tag: &str, inner: &str| format!("<m:{tag}>{inner}</m:{tag}>");
+    let both = script(
+        "sSubSup",
+        &[
+            part("e", &run("T")),
+            part("sub", &run("1")),
+            part("sup", &run("2")),
+        ]
+        .concat(),
+    );
+    let inline = body_docx(&format!(
+        r#"<w:p><w:r><w:t xml:space="preserve">온도 </w:t></w:r><m:oMath>{both}{}</m:oMath><w:r><w:t>이다.</w:t></w:r></w:p>"#,
+        run("=3")
+    ));
+    let document = inspect_docx_path(inline.path()).unwrap().document;
+    let pieces: Vec<(&str, &[CharacterFormat])> = document.paragraphs[0]
+        .inlines
+        .iter()
+        .map(|inline| match inline {
+            HmlInline::Text { text, formats, .. } => (text.as_str(), formats.as_slice()),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        pieces,
+        [
+            ("온도 T", &[][..]),
+            ("1", &[CharacterFormat::Subscript][..]),
+            ("2", &[CharacterFormat::Superscript][..]),
+            ("=3이다.", &[][..]),
+        ]
+    );
+    let nested = script("sSup", &[part("e", &both), part("sup", &run("2"))].concat());
+    for body in [
+        format!("<m:oMath>{nested}</m:oMath>"),
+        format!("<m:oMathPara><m:oMath>{both}</m:oMath></m:oMathPara>"),
+    ] {
+        assert_eq!(
+            refusal(&body_docx(&format!("<w:p>{body}</w:p>"))).0,
+            "equation"
+        );
+    }
+
     // 문단 밖에 놓인 수식도 조용히 빠지지 않는다. 글만 읽는 길은 그대로 넘어간다.
     let outside = body_docx(&format!(
         "<w:p><w:r><w:t>앞 문단</w:t></w:r></w:p><m:oMathPara><m:oMath>{}</m:oMath></m:oMathPara>",
@@ -1124,6 +1171,22 @@ fn hyphens_and_symbols_inside_a_run_are_kept() {
         read_texts(&file),
         ["1-5 mm", "반도체", "25°C, T ≥ 10, αμ∑", "가→나"]
     );
+
+    // 기호 글꼴로 친 글자 — 그대로 읽으면 「10 μm」이 「10 mm」가 된다. 한글은 기호 글꼴로 그리지 않는다.
+    let typed = |font: &str, text: &str| {
+        format!(
+            r#"<w:r><w:rPr><w:rFonts w:ascii="{font}" w:hAnsi="{font}"/></w:rPr><w:t xml:space="preserve">{text}</w:t></w:r>"#
+        )
+    };
+    let file = body_docx(&format!(
+        r#"<w:p><w:r><w:t xml:space="preserve">두께 10 </w:t></w:r>{}<w:r><w:t>m</w:t></w:r></w:p><w:p>{}</w:p><w:p>{}</w:p>"#,
+        typed("Symbol", "m"),
+        typed("Symbol", "\u{f044}T 가"),
+        typed("Arial", "m"),
+    ));
+    assert_eq!(read_texts(&file), ["두께 10 μm", "ΔΤ 가", "m"]);
+    let file = body_docx(&format!("<w:p>{}</w:p>", typed("Wingdings", "l")));
+    assert_eq!(refusal(&file).0, "symbol_unknown");
 
     // 모르는 기호: 굽는 길은 까닭과 자리를 들어 거절하고, 글만 읽는 길은 표시를 남긴다.
     let unknown = body_docx(&format!(
