@@ -270,6 +270,11 @@ impl<'a> WordReader<'a> {
                     self.notes.leave();
                     self.notes.add(ImportNoteKind::OtherObject, 1);
                 }
+                // 문단 밖(본문 바로 아래)에 놓인 수식 — 블록이 아니라 그냥 두면 조용히 빠진다.
+                "omath" | "omathpara" if !self.read_only => {
+                    self.enter(child);
+                    return Err(self.equation());
+                }
                 "ins" | "moveto" if self.read_only => self.collect_blocks(child, blocks)?,
                 "del" | "movefrom" if self.read_only => {}
                 "ins" | "del" | "moveto" | "movefrom" => {
@@ -1098,11 +1103,12 @@ fn collect_paragraph_runs(
             "ins" | "moveto" if reader.read_only => collect_paragraph_runs(child, inlines, reader)?,
             "del" | "movefrom" if reader.read_only => {}
             "ins" | "del" | "moveto" | "movefrom" => return Err(reader.tracked_changes()),
-            // 분수 · 첨자 · 합 기호는 구조라 글자만 이으면 다른 식이 된다. 글자뿐인 수식(「x=1」)은 보통 글로 받는다.
+            // 분수 · 첨자 · 합 기호는 구조라 글자만 이으면 다른 식이 된다. 글자뿐인 수식(「x=1」)은 보통 글로 받는다
+            // (워드가 마지막 고친 자리에 넣는 책갈피 · 맞춤법 표시는 속이 비어 있다).
             "omath"
-                if !child
-                    .child_elements()
-                    .all(|part| part.name.eq_ignore_ascii_case("r")) =>
+                if !child.child_elements().all(|part| {
+                    part.name.eq_ignore_ascii_case("r") || part.child_elements().next().is_none()
+                }) =>
             {
                 if !reader.read_only {
                     return Err(reader.equation());

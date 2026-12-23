@@ -1038,12 +1038,27 @@ fn structured_equations_are_refused_and_plain_ones_stay_text() {
         ["수학식 앞 문단", "[수식]"]
     );
 
+    // 책갈피 · 맞춤법 표시가 끼어도 글자뿐인 수식이다(워드는 마지막 고친 자리에 `_GoBack` 책갈피를 넣는다).
     let plain = body_docx(&format!(
-        r#"<w:p><w:r><w:t xml:space="preserve">여기서 </w:t></w:r><m:oMath>{}{}</m:oMath><w:r><w:t>이다.</w:t></w:r></w:p>"#,
+        r#"<w:p><w:r><w:t xml:space="preserve">여기서 </w:t></w:r><m:oMath>{}<w:bookmarkStart w:id="0" w:name="_GoBack"/><w:bookmarkEnd w:id="0"/><w:proofErr w:type="spellStart"/>{}</m:oMath><w:r><w:t>이다.</w:t></w:r></w:p>"#,
         run("n="),
         run("3")
     ));
     assert_eq!(read_texts(&plain), ["여기서 n=3이다."]);
+
+    // 문단 밖에 놓인 수식도 조용히 빠지지 않는다. 글만 읽는 길은 그대로 넘어간다.
+    let outside = body_docx(&format!(
+        "<w:p><w:r><w:t>앞 문단</w:t></w:r></w:p><m:oMathPara><m:oMath>{}</m:oMath></m:oMathPara>",
+        run("a=b")
+    ));
+    assert_eq!(
+        refusal(&outside),
+        ("equation".to_string(), "「a=b」 문단".to_string())
+    );
+    assert_eq!(
+        hlt_core::docx_paragraph_texts(outside.path()).unwrap(),
+        ["앞 문단"]
+    );
 }
 
 /// 표 한 칸(`cell` = 칸 안 문단들)짜리 문서.
