@@ -196,6 +196,35 @@ fn a_blank_form_is_filled_checked_and_exported_without_the_app() {
     // 아직 안 채운 표제들은 점검에 걸린다.
     let envelope = ok(&["check-submission", &path("spec.HLT")]);
     assert!(!issues(&envelope, "empty_heading").is_empty(), "{envelope}");
+
+    // 도면 아래 글은 제출 XML 에 실리지 않는다 — 점검을 따로 돌리지 않아도 만들 때 알린다.
+    let picture = format!("paragraph:{}", at(&figure.1) + 1);
+    std::fs::write(
+        path("ops.json"),
+        json!({"operations": [{"paragraph_id": picture, "text": "_\n빠질 글"}]}).to_string(),
+    )
+    .unwrap();
+    ok(&[
+        "edit-as-new",
+        &path("spec.HLT"),
+        &path("caption.HLT"),
+        "--operations",
+        &path("ops.json"),
+    ]);
+    let envelope = ok(&[
+        "export-kipo-xml",
+        &path("caption.HLT"),
+        &path("caption.xml"),
+    ]);
+    let xml = std::fs::read_to_string(path("caption.xml")).unwrap();
+    assert!(!xml.contains("빠질 글"));
+    let warnings = envelope["warnings"].as_array().unwrap();
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.as_str().unwrap().starts_with("E-240 【도 1】")),
+        "{envelope}"
+    );
 }
 
 /// 표 칸 글도 같은 요청에서 고친다.

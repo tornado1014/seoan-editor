@@ -2635,7 +2635,7 @@ fn run_export_kipo_xml<O: Write, E: Write>(args: &[String], stdout: &mut O, _std
     let mut envelope = success_envelope("export-kipo-xml", result);
     // 경고를 못 얻는 문서(편집 세션으로 안 열리는 것)여도 XML 은 이미 나갔다.
     envelope.warnings = hlt_core::EditorSession::open(input_path)
-        .map(|session| misplaced_headings(&session))
+        .map(|mut session| remaining_errors(&mut session))
         .unwrap_or_default();
     if write_envelope(stdout, &envelope).is_err() {
         return EXIT_VERIFY_FAILED;
@@ -2678,7 +2678,7 @@ fn required_heading_gate(
     input: &Path,
     allow: &[AllowedMissing],
 ) -> Result<(Vec<AllowedMissing>, Vec<String>), CoreError> {
-    let session = hlt_core::EditorSession::open(input)?;
+    let mut session = hlt_core::EditorSession::open(input)?;
     let missing = hlt_core::missing_required_headings(&session.paragraphs());
     let refused: Vec<&str> = missing
         .iter()
@@ -2698,30 +2698,28 @@ fn required_heading_gate(
         .filter(|a| missing.contains(&a.heading.as_str()))
         .cloned()
         .collect();
-    let mut warnings: Vec<String> = session
-        .submission_checks()
-        .into_iter()
-        .filter(|issue| issue.code == Some("E-249"))
-        .map(|issue| format!("E-249 {}", issue.detail))
-        .collect();
-    warnings.extend(misplaced_headings(&session));
+    let mut warnings = remaining_errors(&mut session);
+    // 사유를 받고 지나간 표제는 `allowed_missing` 에 있다.
+    warnings.retain(|warning| !warning.starts_with("E-245 "));
     Ok((allowed, warnings))
 }
 
-/// 만들어지기는 하지만 표제가 빠지거나 내용이 앞 항목에 붙는 것(제출 전 점검과 같은 문장).
-/// 표 없는 【표 N】 은 내용이 사라지는 것이면 앞서 거절됐다.
-fn misplaced_headings(session: &hlt_core::EditorSession) -> Vec<String> {
-    use hlt_core::SubmitKind::{HeadingDropped, HeadingFolded, TableWithoutTable};
+/// 제출파일은 만들어지지만 남아 있는 점검 오류 — 접수에서 걸리거나 내용이 빠지거나 앞 항목에 섞인다. 점검을 따로 돌리지 않았어도
+/// 알게 한다(문장은 `check-submission` 과 같다). 필수 표제의 빈 내용(E-249) · 빠지는 표제 글자는 경고 등급이지만 함께 알린다.
+fn remaining_errors(session: &mut hlt_core::EditorSession) -> Vec<String> {
+    session.wait_ready().ok();
     session
         .submission_checks()
         .into_iter()
         .filter(|issue| {
-            matches!(
-                issue.kind,
-                HeadingFolded | HeadingDropped | TableWithoutTable
-            )
+            hlt_core::severity(issue) == hlt_core::Severity::Error
+                || issue.kind == hlt_core::SubmitKind::HeadingDropped
+                || issue.code == Some("E-249")
         })
-        .map(|issue| issue.detail)
+        .map(|issue| match issue.code {
+            Some(code) => format!("{code} {}", issue.detail),
+            None => issue.detail,
+        })
         .collect()
 }
 

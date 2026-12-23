@@ -136,6 +136,7 @@ hlt-cli check-submission doc.HLT                  # 앱의 「제출 전 점검�
 ```
 `errors` = 접수 전에 고칠 것 · `warnings` = 눈으로 확인할 것. `issues[]` 마다 `severity` · `kind` · `code`(통특기 오류코드 · 있는 것만) · `paragraph_id` · `detail` 이 온다.
 점검을 마치면 걸린 것이 있어도 `ok: true` 다 — `errors` 를 보고 판단한다. **제출파일을 만들기 전에 돌리고, 남은 오류는 사용자에게 보여 준다.**
+`export-fin` · `export-kipo-xml` 도 오류가 남은 채 만들면 그 오류를 `warnings` 에 적는다 — 비어 있지 않으면 접수하기 전에 사용자에게 알린다.
 ```bash
 hlt-cli print-pdf doc.HLT doc.pdf --font <바탕 .ttc/.ttf> [--font-index 1]
 hlt-cli render doc.HLT shots --font <바탕 .ttc/.ttf> [--font-index 1] [--page 3] [--grid]   # 쪽마다 PNG(인쇄 PDF 와 같은 그림) — 고친 결과를 눈으로 본다
