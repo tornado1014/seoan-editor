@@ -2198,7 +2198,17 @@ describe('page editing', () => {
     saveError = { code: 'verification_failed', phase: 'save_verify', details: { reason: 'save_verify:text' } };
     q(root, '[data-action="save"]').click();
     await settle(10);
-    expect(root.querySelector('.editor-error')!.textContent).toContain('저장한 파일의 글이 화면과 다릅니다');
+    const line = root.querySelector<HTMLElement>('.editor-error')!;
+    expect(line.textContent).toContain('저장한 파일의 글이 화면과 다릅니다');
+    // 다른 일이 된 것은 이 실패와 상관없다 · 같은 일이 되면 옛 실패 줄을 걷는다.
+    q(root, '[data-action="fin"]').click();
+    await settle(10);
+    expect(last('editor_export_fin')).toBeDefined();
+    expect(line.hidden).toBe(false);
+    saveError = null;
+    q(root, '[data-action="save"]').click();
+    await settle(10);
+    expect(line.hidden).toBe(true);
   });
 
   test('HLT 만들기가 읽지 못하는 그림으로 멈추면 그 까닭을 사람 말로 알린다(코드 · phase 만 내지 않는다)', async () => {

@@ -558,11 +558,19 @@ export function mountEditor(root: HTMLElement): void {
   errorBox.addEventListener('click', () => (errorBox.hidden = true));
   /** 끝까지 보여야 하는 알림(눌러서 닫기). */
   const warn = (text: string) => {
+    failed = '';
     say(text);
     errorBox.textContent = text;
     errorBox.hidden = false;
   };
+  /** 「실패」 줄에 남은 일(다른 알림이면 빈 글). */
+  let failed = '';
+  /** 실패했던 일이 이번에는 됐다 — 옛 실패 줄이 남아 있으면 된 것인지 아닌지 알 수 없다. */
+  const succeeded = (label: string) => {
+    if (failed === label) errorBox.hidden = true;
+  };
   const fail = (label: string, error: unknown) => {
+    failed = label;
     const text = `${label} 실패: ${describe(error)}`;
     say(text);
     errorBox.textContent = text;
@@ -1044,6 +1052,7 @@ export function mountEditor(root: HTMLElement): void {
     try {
       await editorAutosave();
       autosaveFailed = false;
+      succeeded('자동 저장(복구본)');
       autosaveTook = Date.now() - started;
       // 굽는 동안 더 고쳤으면 그때부터 다시 센다.
       if (unsavedSince === since) unsavedSince = view === shown ? 0 : started;
@@ -3650,6 +3659,7 @@ export function mountEditor(root: HTMLElement): void {
             unsavedSince = 0;
             say(`저장함: ${path}`);
             stamp();
+            succeeded('저장');
           }
         } catch (error) {
           fail(`저장`, error);
@@ -3668,6 +3678,7 @@ export function mountEditor(root: HTMLElement): void {
         try {
           const path = await editorPrintPdf();
           if (path) say(`PDF: ${path}`);
+          if (path) succeeded('PDF');
         } catch (error) {
           fail(`PDF`, error);
         }
@@ -3677,6 +3688,7 @@ export function mountEditor(root: HTMLElement): void {
         try {
           const path = await editorExportDocx();
           if (path) say(`Word: ${path}`);
+          if (path) succeeded('Word');
         } catch (error) {
           fail(`Word`, error);
         }
@@ -3707,6 +3719,7 @@ export function mountEditor(root: HTMLElement): void {
           const path = await editorExportFin();
           say(path ? `제출파일: ${path}${notice}` : '');
           if (path) stamp();
+          if (path) succeeded('제출파일');
         } catch (error) {
           fail('제출파일', error);
         }
@@ -3766,6 +3779,7 @@ export function mountEditor(root: HTMLElement): void {
           const done = await editorExportAmendment();
           if (done) {
             stamp();
+            succeeded('보정서');
             say(`보정서(${done.order}차) 생성작업을 완료하였습니다. 보정서 ${done.dta} · 최종본 갱신 ${done.fin}${done.view ? ` · 보기 ${done.view}` : ''} · 다시 만들려면 「보정서 상태…」에서 이 보정서를 제외하거나 삭제하세요${done.not_included.length ? ` · ${done.not_included.join(' · ')} 변경은 이 보정서에 담기지 않았습니다 — 통특기에서 보정하세요` : ''}`);
           } else say('');
         } catch (error) {
