@@ -1076,3 +1076,129 @@ fn paragraphs_of_one_cell_are_joined_with_one_space() {
         assert_eq!(cell.image_ids.len(), usize::from(text == "앞뒤"));
     }
 }
+
+/// 줄 안 요소: 붙임표 · 기호는 글자로, 선택적 하이픈은 없는 것으로.
+#[test]
+fn hyphens_and_symbols_inside_a_run_are_kept() {
+    let sym = |font: &str, code: &str| format!(r#"<w:sym w:font="{font}" w:char="{code}"/>"#);
+    let file = body_docx(&format!(
+        r#"<w:p><w:r><w:t>1</w:t><w:noBreakHyphen/><w:t>5 mm</w:t></w:r></w:p>
+<w:p><w:r><w:t>반도</w:t><w:softHyphen/><w:t>체</w:t></w:r></w:p>
+<w:p><w:r><w:t>25</w:t>{}<w:t xml:space="preserve">C, T </w:t>{}<w:t> 10, </w:t>{}{}{}</w:r></w:p>
+<w:p><w:r><w:t>가</w:t>{}<w:t>나</w:t></w:r></w:p>"#,
+        sym("Symbol", "F0B0"),
+        sym("Symbol", "F0B3"),
+        sym("Symbol", "F061"),
+        sym("Symbol", "F06D"),
+        sym("Symbol", "F0E5"),
+        sym("Wingdings", "F0E0"),
+    ));
+    assert_eq!(
+        read_texts(&file),
+        ["1-5 mm", "반도체", "25°C, T ≥ 10, αμ∑", "가→나"]
+    );
+
+    // 모르는 기호: 굽는 길은 까닭과 자리를 들어 거절하고, 글만 읽는 길은 표시를 남긴다.
+    let unknown = body_docx(&format!(
+        r#"<w:p><w:r><w:t>확인</w:t>{}<w:t>란</w:t></w:r></w:p>"#,
+        sym("Wingdings", "F0FC")
+    ));
+    assert_eq!(
+        refusal(&unknown),
+        ("symbol_unknown".to_string(), "「확인란」 문단".to_string())
+    );
+    assert_eq!(
+        hlt_core::docx_paragraph_texts(unknown.path()).unwrap(),
+        ["확인[기호]란"]
+    );
+}
+
+/// 문단 안 줄바꿈: 이어 붙이지 않고 문단을 나눈다(한글 입력과 같다). 앞뒤 줄바꿈은 빈 문단을 만들지 않는다.
+#[test]
+fn soft_line_breaks_split_the_paragraph() {
+    let file = body_docx(
+        r#"<w:p><w:r><w:t>【청구범위】</w:t></w:r></w:p>
+<w:p><w:pPr><w:jc w:val="center"/><w:ind w:firstLine="800"/></w:pPr><w:r><w:br/><w:t>【청구항 1】</w:t><w:br/><w:br/><w:t>A;</w:t></w:r><w:r><w:cr/><w:t>B</w:t><w:br w:type="textWrapping"/></w:r></w:p>
+<w:p><w:r><w:br/></w:r></w:p>
+<w:p><w:r><w:t>【발명을 실시하기 위한</w:t><w:br/><w:t>구체적인 내용】</w:t></w:r></w:p>"#,
+    );
+    let result = inspect_docx_path(file.path()).unwrap();
+    let document = &result.document;
+    let texts: Vec<&str> = document
+        .paragraphs
+        .iter()
+        .map(|p| p.text.as_str())
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "【청구범위】",
+            "【청구항 1】",
+            "A;",
+            "B",
+            "",
+            "【발명을 실시하기 위한 구체적인 내용】"
+        ]
+    );
+    assert_eq!(document.sections[1].title, "【청구항 1】");
+    assert_eq!(document.sections[1].paragraph_ids.len(), 4);
+    for paragraph in &document.paragraphs[1..4] {
+        assert_eq!(
+            (paragraph.align.as_str(), paragraph.indent_raw),
+            ("center", 1000)
+        );
+    }
+}
+
+/// 쪽 나누기는 글 한가운데 있을 때만 문단을 나눈다. 쪽 나눔 기록은 워드 문단 차례로 센다.
+#[test]
+fn a_page_break_splits_only_between_text() {
+    let file = body_docx(
+        r#"<w:p><w:r><w:t>하나</w:t><w:br/><w:t>둘</w:t></w:r></w:p>
+<w:p><w:r><w:t>앞</w:t><w:br w:type="page"/><w:t>뒤</w:t></w:r></w:p>
+<w:p><w:r><w:br w:type="page"/><w:t>【청구범위】</w:t></w:r></w:p>
+<w:p><w:r><w:t>끝</w:t><w:br w:type="page"/></w:r></w:p>"#,
+    );
+    let result = inspect_docx_path(file.path()).unwrap();
+    let texts: Vec<&str> = result
+        .document
+        .paragraphs
+        .iter()
+        .map(|p| p.text.as_str())
+        .collect();
+    assert_eq!(texts, ["하나", "둘", "앞", "뒤", "【청구범위】", "끝"]);
+    let breaks: Vec<(u32, &str)> = result
+        .page_breaks
+        .iter()
+        .map(|at| {
+            (
+                at.body_paragraph_index,
+                at.semantic_paragraph_id.as_deref().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        breaks,
+        [(2, "paragraph:3"), (3, "paragraph:5"), (4, "paragraph:6")]
+    );
+}
+
+/// 칸 안 줄바꿈은 빈칸 하나 · 표 꼬리의 줄바꿈은 첫 줄만 꼬리로 두고 나머지는 보통 문단.
+#[test]
+fn line_breaks_in_a_cell_and_in_a_table_tail() {
+    let cell = only_cell(&one_cell_docx(
+        "<w:p><w:r><w:t>10</w:t><w:br/><w:t>20</w:t><w:br/></w:r></w:p>",
+    ));
+    assert_eq!(cell.text, "10 20");
+
+    let file = body_docx(
+        r#"<w:p><w:r><w:t>【발명의 설명】</w:t></w:r></w:p><w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>
+<w:p><w:r><w:t>【표 2】</w:t><w:br/><w:t>표 2 제목</w:t></w:r></w:p>"#,
+    );
+    let document = inspect_docx_path(file.path()).unwrap().document;
+    assert_eq!(document.paragraphs.len(), 3);
+    assert_eq!(document.paragraphs[1].tail_text, "【표 2】");
+    assert!(document.paragraphs[1].table_id.is_some());
+    assert_eq!(document.paragraphs[2].text, "표 2 제목");
+    assert_eq!(document.paragraphs[2].table_id, None);
+}

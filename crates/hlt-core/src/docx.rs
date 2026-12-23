@@ -166,11 +166,14 @@ enum DocxInlineSeed {
         /// Word 가 그리는 크기(mm · `wp:extent`). 없으면 화소 비율로 쪽에 맞춘다.
         extent_mm: Option<(f64, f64)>,
     },
+    /// 문단 안 줄바꿈(`page` = 쪽 · 단 나누기). [`split_at_breaks`] 가 문단을 나누며 없앤다.
+    Break { page: bool },
 }
 
 #[derive(Debug)]
 struct ParagraphDraft {
-    inlines: Vec<DocxInlineSeed>,
+    /// 문단 안 줄바꿈으로 나눈 조각(늘 하나 이상).
+    pieces: Vec<Vec<DocxInlineSeed>>,
     align: String,
     indent_raw: i32,
     lmargin_raw: i32,
@@ -229,6 +232,14 @@ impl<'a> WordReader<'a> {
             "tracked_changes",
             "이 워드에는 반영하지 않은 변경 내용(추적)이 있어 HLT 로 만들 수 없습니다. \
              워드의 「검토」에서 변경 내용을 모두 적용하거나 취소하고 저장한 뒤 다시 시도하세요.",
+        )
+    }
+
+    fn unknown_symbol(&self) -> CoreError {
+        self.refuse(
+            "symbol_unknown",
+            "이 워드에는 서안이 어떤 글자인지 모르는 기호(「기호」 삽입)가 있어 HLT 로 만들 수 없습니다. \
+             그 기호를 지우고 같은 글자를 직접 넣은 뒤 다시 시도하세요.",
         )
     }
 
@@ -505,7 +516,7 @@ fn normalize_word_document(
                 body_paragraph_index += 1;
                 body_index += 1;
             }
-            append_word_table(
+            let rest = append_word_table(
                 &mut document,
                 &mut image_sources,
                 media_by_relationship,
@@ -513,6 +524,16 @@ fn normalize_word_document(
                 tail,
                 reader,
             )?;
+            if let Some(rest) = rest {
+                append_word_draft(
+                    &mut document,
+                    &mut current_section,
+                    &mut image_sources,
+                    media_by_relationship,
+                    rest,
+                    reader,
+                )?;
+            }
         }
         body_index += 1;
     }
@@ -549,78 +570,103 @@ fn append_word_paragraph(
     reader: &mut WordReader<'_>,
 ) -> Result<(), CoreError> {
     let draft = parse_word_paragraph(paragraph, reader)?;
-    let paragraph_id = format!("paragraph:{}", document.paragraphs.len() + 1);
-    let (mut inlines, image_ids) = materialize_docx_inlines(
+    let page_break = draft.page_break;
+    let first = document.paragraphs.len();
+    append_word_draft(
         document,
+        current_section,
         image_sources,
         media,
-        &paragraph_id,
-        None,
-        draft.inlines,
+        draft,
         reader,
     )?;
-    let mut text = hml_inline_text(&inlines);
-    // 통특기 2026.11.05 판부터 이 표제는 【해결하려는 과제】다. 옛 이름으로 쓴 원고도 새 이름으로 굽는다.
-    if section_marker(&text).as_deref() == Some("【해결하고자 하는 과제】") {
-        let (formats, size) = match inlines.first() {
-            Some(HmlInline::Text { formats, size, .. }) => (formats.clone(), *size),
-            _ => (Vec::new(), None),
-        };
-        text = "【해결하려는 과제】".to_string();
-        inlines = vec![HmlInline::Text {
-            text: text.clone(),
-            formats,
-            size,
-        }];
-    }
-    let marker = section_marker(&text);
-    let section_id = if let Some(title) = marker.as_ref() {
-        let index = document.sections.len() as u32 + 1;
-        let id = format!("section:{index}");
-        document.sections.push(HmlSection {
-            id: id.clone(),
-            index,
-            title: title.clone(),
-            kind: section_kind(title).to_string(),
-            level: section_level(title),
-            paragraph_ids: vec![paragraph_id.clone()],
-        });
-        *current_section = Some(id.clone());
-        Some(id)
-    } else {
-        if let Some(section) = document.sections.last_mut() {
-            section.paragraph_ids.push(paragraph_id.clone());
-        }
-        current_section.clone()
-    };
-    let lspace = paragraph_lspace(&draft.align, draft.indent_raw);
-    document.paragraphs.push(HmlParagraph {
-        id: paragraph_id.clone(),
-        section_id,
-        marker,
-        text,
-        tail_text: String::new(),
-        align: draft.align,
-        indent_raw: draft.indent_raw,
-        lmargin_raw: draft.lmargin_raw,
-        rmargin_raw: 0,
-        lspace,
-        page_break: false,
-        table_id: None,
-        image_ids,
-        inlines,
-        source_line_bytes: Vec::new(),
-        number: None,
-    });
-    if draft.page_break {
+    if page_break {
         page_breaks.push(DocxPageBreak {
             body_paragraph_index,
-            semantic_paragraph_id: Some(paragraph_id),
+            semantic_paragraph_id: Some(document.paragraphs[first].id.clone()),
         });
     }
     Ok(())
 }
 
+/// 읽은 문단을 의미 모델로 — 조각마다 문단 하나(정렬 · 들여쓰기는 같다).
+fn append_word_draft(
+    document: &mut HmlDocument,
+    current_section: &mut Option<String>,
+    image_sources: &mut Vec<DocxImageSource>,
+    media: &BTreeMap<&str, &DocxMediaAsset>,
+    draft: ParagraphDraft,
+    reader: &WordReader<'_>,
+) -> Result<(), CoreError> {
+    for piece in draft.pieces {
+        let paragraph_id = format!("paragraph:{}", document.paragraphs.len() + 1);
+        let (mut inlines, image_ids) = materialize_docx_inlines(
+            document,
+            image_sources,
+            media,
+            &paragraph_id,
+            None,
+            piece,
+            reader,
+        )?;
+        let mut text = hml_inline_text(&inlines);
+        // 통특기 2026.11.05 판부터 이 표제는 【해결하려는 과제】다. 옛 이름으로 쓴 원고도 새 이름으로 굽는다.
+        if section_marker(&text).as_deref() == Some("【해결하고자 하는 과제】") {
+            let (formats, size) = match inlines.first() {
+                Some(HmlInline::Text { formats, size, .. }) => (formats.clone(), *size),
+                _ => (Vec::new(), None),
+            };
+            text = "【해결하려는 과제】".to_string();
+            inlines = vec![HmlInline::Text {
+                text: text.clone(),
+                formats,
+                size,
+            }];
+        }
+        let marker = section_marker(&text);
+        let section_id = if let Some(title) = marker.as_ref() {
+            let index = document.sections.len() as u32 + 1;
+            let id = format!("section:{index}");
+            document.sections.push(HmlSection {
+                id: id.clone(),
+                index,
+                title: title.clone(),
+                kind: section_kind(title).to_string(),
+                level: section_level(title),
+                paragraph_ids: vec![paragraph_id.clone()],
+            });
+            *current_section = Some(id.clone());
+            Some(id)
+        } else {
+            if let Some(section) = document.sections.last_mut() {
+                section.paragraph_ids.push(paragraph_id.clone());
+            }
+            current_section.clone()
+        };
+        let lspace = paragraph_lspace(&draft.align, draft.indent_raw);
+        document.paragraphs.push(HmlParagraph {
+            id: paragraph_id,
+            section_id,
+            marker,
+            text,
+            tail_text: String::new(),
+            align: draft.align.clone(),
+            indent_raw: draft.indent_raw,
+            lmargin_raw: draft.lmargin_raw,
+            rmargin_raw: 0,
+            lspace,
+            page_break: false,
+            table_id: None,
+            image_ids,
+            inlines,
+            source_line_bytes: Vec::new(),
+            number: None,
+        });
+    }
+    Ok(())
+}
+
+/// 표 문단을 붙인다. `tail` = 표 바로 뒤 문단 — 첫 조각만 표의 꼬리가 되고 남은 조각은 돌려준다(보통 문단).
 fn append_word_table(
     document: &mut HmlDocument,
     image_sources: &mut Vec<DocxImageSource>,
@@ -628,7 +674,7 @@ fn append_word_table(
     table: &WordNode,
     tail: Option<&WordNode>,
     reader: &mut WordReader<'_>,
-) -> Result<(), CoreError> {
+) -> Result<Option<ParagraphDraft>, CoreError> {
     let source = reader.source;
     let grid = table
         .first_child("tblGrid")
@@ -697,7 +743,9 @@ fn append_word_table(
                 if draft.align != "justified" {
                     align = draft.align;
                 }
-                join_in_line(&mut seeds, draft.inlines);
+                for piece in draft.pieces {
+                    join_in_line(&mut seeds, piece);
+                }
             }
             let (inlines, image_ids) = materialize_docx_inlines(
                 document,
@@ -756,16 +804,17 @@ fn append_word_table(
         }
     }
 
-    let tail_draft = tail
+    let mut rest = tail
         .map(|paragraph| parse_word_paragraph(paragraph, reader))
         .transpose()?;
+    let tail_inlines = rest.as_mut().map(|draft| draft.pieces.remove(0));
     let (tail_inlines, tail_image_ids) = materialize_docx_inlines(
         document,
         image_sources,
         media,
         &table_paragraph_id,
         None,
-        tail_draft.map(|draft| draft.inlines).unwrap_or_default(),
+        tail_inlines.unwrap_or_default(),
         reader,
     )?;
     let tail_text = hml_inline_text(&tail_inlines);
@@ -806,7 +855,7 @@ fn append_word_table(
         row_count: u32::try_from(rows.len()).map_err(|_| table_error(source))?,
         cell_ids,
     });
-    Ok(())
+    Ok(rest)
 }
 
 /// 문단 줄간격. 원본 저장본에서 유도한 규칙이며 문단 제목을 이름으로 보지 않는다.
@@ -853,7 +902,7 @@ fn parse_word_paragraph(
     let mut inlines = Vec::new();
     collect_paragraph_runs(paragraph, &mut inlines, reader)?;
     Ok(ParagraphDraft {
-        inlines,
+        pieces: split_at_breaks(inlines),
         align,
         indent_raw,
         lmargin_raw,
@@ -910,9 +959,24 @@ fn collect_word_run_content(
 ) -> Result<(), CoreError> {
     for child in node.child_elements() {
         match child.name.to_ascii_lowercase().as_str() {
-            "rpr" | "br" | "lastrenderedpagebreak" | "instrtext" => {}
+            // 선택적 하이픈(`softHyphen`)은 줄 끝에서만 보이는 자리라 글이 아니다.
+            "rpr" | "lastrenderedpagebreak" | "instrtext" | "softhyphen" => {}
             "t" => push_docx_text(inlines, child.text(), formats.to_vec(), size),
             "tab" => push_docx_text(inlines, "\t".to_string(), formats.to_vec(), size),
+            "nobreakhyphen" => push_docx_text(inlines, "-".to_string(), formats.to_vec(), size),
+            "sym" => {
+                let text = match word_symbol(child) {
+                    Some(symbol) => symbol.to_string(),
+                    None if reader.read_only => "[기호]".to_string(),
+                    None => return Err(reader.unknown_symbol()),
+                };
+                push_docx_text(inlines, text, formats.to_vec(), size);
+            }
+            "br" | "cr" => inlines.push(DocxInlineSeed::Break {
+                page: child
+                    .attribute("type")
+                    .is_some_and(|value| !value.eq_ignore_ascii_case("textWrapping")),
+            }),
             "pict" | "drawing" | "object" => {
                 // ponytail: VML(`pict` · `object`)의 style 크기는 안 읽는다 — 그런 Word 가 오면 그때.
                 let extent_mm = child.first_descendant("extent").and_then(|extent| {
@@ -937,6 +1001,41 @@ fn collect_word_run_content(
         }
     }
     Ok(())
+}
+
+/// Symbol 글꼴의 0x20 부터 0x7E 까지(Adobe Symbol 부호 · `\0` = 대응 없는 자리).
+const SYMBOL_LOW: &str = " !∀#∃%&∋()∗+,−./0123456789:;<=>?≅ΑΒΧΔΕΦΓΗΙϑΚΛΜΝΟΠΘΡΣΤΥςΩΞΨΖ[∴]⊥_\0αβχδεφγηιϕκλμνοπθρστυϖωξψζ{|}∼";
+/// Symbol 글꼴의 0xA1 부터 0xE5 까지.
+const SYMBOL_HIGH: &str =
+    "ϒ′≤⁄∞ƒ♣♦♥♠↔←↑→↓°±″≥×∝∂•÷≠≡≈…\0\0\0ℵℑℜ℘⊗⊕∅∩∪⊃⊇⊄⊂⊆∈∉∠∇®©™∏√⋅¬∧∨⇔⇐⇑⇒⇓◊〈®©™∑";
+
+/// 「기호」 삽입(`w:sym`)의 글자. 기호 글꼴의 부호(0xF000 대 · 0xFF 이하)는 아는 것만 옮기고, 그 밖은 유니코드 그대로다.
+fn word_symbol(node: &WordNode) -> Option<char> {
+    let code = u32::from_str_radix(node.attribute("char")?, 16).ok()?;
+    if !matches!(code, 0..=0xff | 0xf000..=0xf0ff) {
+        return char::from_u32(code)
+            .filter(|ch| !ch.is_control() && !matches!(ch, '\u{e000}'..='\u{f8ff}'));
+    }
+    let code = code & 0xff;
+    match node.attribute("font")?.to_ascii_lowercase().as_str() {
+        "symbol" => match code {
+            0x20..=0x7e => SYMBOL_LOW.chars().nth(code as usize - 0x20),
+            0xa1..=0xe5 => SYMBOL_HIGH.chars().nth(code as usize - 0xa1),
+            0xf1 => Some('〉'),
+            0xf2 => Some('∫'),
+            _ => None,
+        }
+        .filter(|ch| *ch != '\0'),
+        // 「-->」를 치면 워드가 바꿔 넣는 화살표들.
+        "wingdings" => match code {
+            0xdf => Some('←'),
+            0xe0 => Some('→'),
+            0xe1 => Some('↑'),
+            0xe2 => Some('↓'),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 fn word_run_formats(run: &WordNode) -> Vec<CharacterFormat> {
@@ -1028,6 +1127,7 @@ fn materialize_docx_inlines(
             } => {
                 push_hml_text(&mut inlines, text, formats, size);
             }
+            DocxInlineSeed::Break { .. } => {}
             DocxInlineSeed::Image {
                 relationship_id,
                 extent_mm,
@@ -1142,7 +1242,66 @@ fn push_docx_text(
     });
 }
 
-/// 칸은 글 한 줄이라 문단 사이에 빈칸 하나를 둔다(한글 입력의 칸 줄바꿈과 같다) — 「10」「20」이 「1020」이 되지 않게.
+fn seed_text(seeds: &[DocxInlineSeed]) -> String {
+    seeds
+        .iter()
+        .filter_map(|seed| match seed {
+            DocxInlineSeed::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// 문단 안 줄바꿈 자리에서 문단을 나눈다(한글 입력과 같다 — 이어 붙이면 「A;」「B」가 「A;B」가 된다).
+/// 쪽 · 단 나누기는 앞뒤에 다 글이 있을 때만 나눈다. 빈 조각은 버린다 — 앞뒤 줄바꿈이 빈 문단을 만들지 않게.
+fn split_at_breaks(seeds: Vec<DocxInlineSeed>) -> Vec<Vec<DocxInlineSeed>> {
+    if !seeds
+        .iter()
+        .any(|seed| matches!(seed, DocxInlineSeed::Break { .. }))
+    {
+        return vec![seeds];
+    }
+    let blank = |piece: &[DocxInlineSeed]| seed_text(piece).trim().is_empty();
+    let mut pieces = vec![Vec::new()];
+    let mut line = Vec::new();
+    let mut page = true;
+    let mut close = |line: Vec<DocxInlineSeed>, page: bool| {
+        let last: &mut Vec<DocxInlineSeed> = pieces.last_mut().expect("하나 이상");
+        let before = seed_text(last);
+        if page && (blank(last) || blank(&line)) {
+            last.extend(line);
+        } else if before.rfind('【') > before.rfind('】') && seed_text(&line).contains('】') {
+            // 두 줄로 나눠 쓴 표제 하나 — 쪼개면 표제가 사라진다.
+            join_in_line(last, line);
+        } else {
+            pieces.push(line);
+        }
+    };
+    for seed in seeds {
+        if let DocxInlineSeed::Break { page: next } = seed {
+            close(std::mem::take(&mut line), page);
+            page = next;
+        } else {
+            line.push(seed);
+        }
+    }
+    close(line, page);
+    let has_picture = |piece: &[DocxInlineSeed]| {
+        piece
+            .iter()
+            .any(|seed| matches!(seed, DocxInlineSeed::Image { .. }))
+    };
+    if pieces
+        .iter()
+        .all(|piece| blank(piece) && !has_picture(piece))
+    {
+        return vec![pieces.into_iter().flatten().collect()];
+    }
+    pieces.retain(|piece| !blank(piece) || has_picture(piece));
+    pieces
+}
+
+/// 칸은 글 한 줄이라 문단 · 줄바꿈 사이에 빈칸 하나를 둔다(한글 입력의 칸 줄바꿈과 같다) — 「10」「20」이 「1020」이 되지 않게.
 /// 그림 옆이나 이미 빈칸이 있는 자리에는 넣지 않는다.
 fn join_in_line(line: &mut Vec<DocxInlineSeed>, next: Vec<DocxInlineSeed>) {
     if let (
