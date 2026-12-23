@@ -1293,7 +1293,7 @@ fn save_current(
             app,
             window,
             opened.as_deref(),
-            &format!("{name}.HLT"),
+            &free_name(opened.as_deref(), &name, false, "_사본", "HLT"),
             "HLT",
         )
     };
@@ -2345,18 +2345,45 @@ fn file_name_from_title(name: &str) -> String {
     name.replace(':', "")
 }
 
-/// 저장 대화상자의 기본 이름: 이 탭의 파일과 같은 이름(파일이 없는 문서면 `fallback`).
-/// 읽기 전용 문서의 새 HLT 는 `_사본` 을 붙인다 — 지키려고 연 원본의 이름을 그대로 권하지 않는다.
-fn default_name(
-    source: Option<&std::path::Path>,
-    fallback: &str,
+/// 저장 대화상자의 기본 이름의 앞부분: 이 탭의 파일 이름(파일이 없는 문서면 `fallback`).
+fn source_stem(source: Option<&std::path::Path>, fallback: &str) -> String {
+    source
+        .and_then(std::path::Path::file_stem)
+        .map_or(fallback.into(), |stem| stem.to_string_lossy())
+        .into_owned()
+}
+
+/// 저장 대화상자에 권할 이름: `beside`(이 탭의 파일)의 폴더에 같은 이름이 없으면 `<stem>.<확장자>`, 이미 있거나 사본(`copy`)이면
+/// `mark` 를 붙인 빈 이름(`명세서_사본` · `명세서_사본 2` …). 있는 이름을 권하면 Enter 두 번에 원본 · 앞 사본 · 원고가 덮인다.
+fn free_name(
+    beside: Option<&std::path::Path>,
+    stem: &str,
     copy: bool,
+    mark: &str,
     extension: &str,
 ) -> String {
-    let stem = source
-        .and_then(std::path::Path::file_stem)
-        .map_or(fallback.into(), |stem| stem.to_string_lossy());
-    format!("{stem}{}.{extension}", if copy { "_사본" } else { "" })
+    let folder = beside.and_then(std::path::Path::parent);
+    let free = |name: &String| folder.is_none_or(|folder| !folder.join(name).exists());
+    let plain = file_name_from_title(&format!("{stem}.{extension}"));
+    if !copy && free(&plain) {
+        return plain;
+    }
+    // 사본의 사본은 번호만 올린다(「명세서_사본_사본」이 되지 않게).
+    let base = stem
+        .rsplit_once(mark)
+        .filter(|(_, rest)| {
+            rest.is_empty()
+                || rest
+                    .strip_prefix(' ')
+                    .is_some_and(|n| n.parse::<u32>().is_ok())
+        })
+        .map_or(stem, |(base, _)| base);
+    let first = format!("{base}{mark}.{extension}");
+    std::iter::once(first)
+        .chain((2..1000).map(|n| format!("{base}{mark} {n}.{extension}")))
+        .map(|name| file_name_from_title(&name))
+        .find(free)
+        .unwrap_or(plain)
 }
 
 /// 다른 이름으로 저장 — 덮어쓰기는 저장 대화상자가 이미 물었다(`save_over` = 옆 임시 파일에 쓴 뒤 바꿔 끼운다).
@@ -2380,11 +2407,9 @@ pub async fn editor_save_as(
             )
         })
         .unwrap_or_default();
-    // 원본과 같은 이름을 권하면 Enter 두 번에 원본이 덮인다 — 그 이름의 HLT 가 이미 있으면 「_사본」을 권한다.
-    let taken = source
-        .as_deref()
-        .is_some_and(|path| path.with_extension("HLT").exists());
-    let name = default_name(source.as_deref(), "편집본", read_only || taken, "HLT");
+    // 읽기 전용(원본 보호)이면 원본 이름이 비어 있어도 사본 이름을 권한다.
+    let stem = source_stem(source.as_deref(), "편집본");
+    let name = free_name(source.as_deref(), &stem, read_only, "_사본", "HLT");
     let Some(path) = pick_save_beside(&app, &window, source.as_deref(), &name, "HLT") else {
         return Ok(None);
     };
@@ -2421,7 +2446,7 @@ pub async fn editor_print_pdf(
         .lock()
         .ok()
         .and_then(|slot| slot.source.clone());
-    let name = default_name(source.as_deref(), "인쇄", false, "pdf");
+    let name = format!("{}.pdf", source_stem(source.as_deref(), "인쇄"));
     let Some(path) = pick_save_beside(&app, &window, source.as_deref(), &name, "pdf") else {
         return Ok(None);
     };
@@ -2443,13 +2468,14 @@ pub async fn editor_export_docx(
     state: State<'_, EditorState>,
 ) -> Result<Option<String>, CoreError> {
     let asked = document_id(&state, &window);
-    // 기본 이름 · 자리 = 연 HLT 와 같게(이름.docx).
+    // 기본 이름 · 자리 = 연 HLT 와 같게(이름.docx). 그 이름의 Word 가 이미 있으면(HLT 를 만든 원고일 수 있다) 「_편집본」을 붙인다.
     let source = state
         .slot(window.label())
         .lock()
         .ok()
         .and_then(|slot| slot.source.clone());
-    let name = default_name(source.as_deref(), "편집본", false, "docx");
+    let stem = source_stem(source.as_deref(), "편집본");
+    let name = free_name(source.as_deref(), &stem, false, "_편집본", "docx");
     let Some(path) = pick_save_beside(&app, &window, source.as_deref(), &name, "docx") else {
         return Ok(None);
     };
@@ -3176,32 +3202,54 @@ mod tests {
     }
 
     #[test]
-    fn save_dialogs_suggest_the_name_of_the_open_file() {
-        let source = std::path::Path::new("/a/명세서 1.2.HLT");
+    fn save_dialogs_suggest_a_name_that_is_not_taken() {
+        let dir = scratch("names");
+        let source = dir.join("명세서 1.2.HLT");
+        let suggest = |copy, mark, extension| {
+            free_name(
+                Some(&source),
+                &source_stem(Some(&source), "편집본"),
+                copy,
+                mark,
+                extension,
+            )
+        };
+        // 최종본(.fin)만 있는 폴더처럼 그 이름이 비어 있으면 그대로 · 읽기 전용(원본 보호)이면 사본 이름.
+        assert_eq!(suggest(false, "_사본", "HLT"), "명세서 1.2.HLT");
+        assert_eq!(suggest(true, "_사본", "HLT"), "명세서 1.2_사본.HLT");
+        assert_eq!(suggest(false, "_편집본", "docx"), "명세서 1.2.docx");
+        // 있는 이름은 권하지 않는다: 원본 · 앞서 만든 사본 · HLT 를 만든 원고.
+        for name in [
+            "명세서 1.2.HLT",
+            "명세서 1.2_사본.HLT",
+            "명세서 1.2.docx",
+            "명세서 1.2_편집본.docx",
+        ] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        assert_eq!(suggest(false, "_사본", "HLT"), "명세서 1.2_사본 2.HLT");
+        assert_eq!(suggest(true, "_사본", "HLT"), "명세서 1.2_사본 2.HLT");
         assert_eq!(
-            default_name(Some(source), "편집본", false, "HLT"),
-            "명세서 1.2.HLT"
+            suggest(false, "_편집본", "docx"),
+            "명세서 1.2_편집본 2.docx"
         );
+        // 사본에서 다시 만들면 번호만 올린다.
+        for stem in ["명세서 1.2_사본", "명세서 1.2_사본 7"] {
+            assert_eq!(
+                free_name(Some(&source), stem, true, "_사본", "HLT"),
+                "명세서 1.2_사본 2.HLT"
+            );
+        }
+        // 파일이 없는 문서는 정한 이름.
         assert_eq!(
-            default_name(Some(source), "인쇄", false, "pdf"),
-            "명세서 1.2.pdf"
+            free_name(None, &source_stem(None, "편집본"), false, "_사본", "HLT"),
+            "편집본.HLT"
         );
-        assert_eq!(
-            default_name(
-                Some(std::path::Path::new("/a/최종본.fin")),
-                "편집본",
-                false,
-                "HLT"
-            ),
-            "최종본.HLT"
-        );
-        // 읽기 전용(원본 보호)이면 원본 이름을 그대로 권하지 않는다 · 파일이 없는 문서는 정한 이름.
-        assert_eq!(
-            default_name(Some(source), "편집본", true, "HLT"),
-            "명세서 1.2_사본.HLT"
-        );
-        assert_eq!(default_name(None, "편집본", false, "HLT"), "편집본.HLT");
-        assert_eq!(default_name(None, "인쇄", false, "pdf"), "인쇄.pdf");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn suggested_names_drop_what_windows_refuses() {
         // 복구본 · 이전 판은 탭 이름에서 온다 — 윈도가 못 쓰는 쌍점을 뺀다.
         for (title, name) in [
             ("복구: 명세서.HLT", "복구 명세서.HLT"),
