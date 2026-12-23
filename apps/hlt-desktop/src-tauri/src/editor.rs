@@ -262,11 +262,12 @@ impl EditorState {
             .collect()
     }
 
+    /// 고친 것이 있는가. 일하다 죽은 스레드가 잠금을 망가뜨린 문서도 그대로 본다 — 「없다」고 하면 묻지 않고 닫히며
+    /// 고친 글과 복구본이 함께 사라진다.
     fn is_dirty(&self, label: &str) -> bool {
-        self.slot(label)
-            .lock()
-            .map(|slot| slot.session.as_ref().is_some_and(EditorSession::is_dirty))
-            .unwrap_or(false)
+        let slot = self.slot(label);
+        let slot = locked(&slot);
+        slot.session.as_ref().is_some_and(EditorSession::is_dirty)
     }
 
     /// 그 파일을 든 창(열려고 맡긴 파일 · 여는 중인 파일 · 열린 문서). 다른 일로 바쁜 탭(긴 다시 굽기)도 찾는다.
@@ -2974,6 +2975,32 @@ mod tests {
             slot.set_source(None);
         }
         assert_eq!(look(&state), (Vec::new(), Vec::new(), false, None));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 고치다 죽은 일(패닉)이 문서 잠금을 망가뜨려도 고친 문서로 친다 — 닫을 때 묻지 않고 버리지 않는다.
+    #[test]
+    fn a_document_whose_worker_crashed_is_still_unsaved() {
+        let dir = scratch("poison");
+        let path = dir.join("고치던 글.HLT");
+        hlt_core::save_new_opinion_as_new(&path, hlt_core::WriteOptions::default()).unwrap();
+        let state = EditorState::default();
+        assert!(!state.is_dirty("main"));
+        let slot = state.slot("main");
+        let mut session = EditorSession::open(&path).unwrap();
+        let body = session.paragraphs()[1].id.clone();
+        session.replace_text(&body, "고친 글").unwrap();
+        slot.lock().unwrap().swap_session(Some(session));
+        assert!(state.is_dirty("main"));
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                let _held = slot.lock().unwrap();
+                std::panic::resume_unwind(Box::new("고치다 죽음"));
+            });
+            assert!(worker.join().is_err());
+        });
+        assert!(slot.is_poisoned());
+        assert!(state.is_dirty("main"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
