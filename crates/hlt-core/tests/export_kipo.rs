@@ -425,3 +425,37 @@ fn a_table_heading_over_a_blank_line_loses_only_its_label() {
         issue.detail
     );
 }
+
+/// 청구항 · 요약 안의 【화학식 N】 · 【표 N】: 그 표제부터의 내용이 청구항 · 요약에서 빠져 발명의 설명 끝에 붙는다 —
+/// 글은 남으니 거절하지 않고 오류로 알린다. 본문의 같은 표제는 알리지 않는다.
+#[test]
+fn a_formula_heading_inside_a_claim_or_the_abstract_is_reported() {
+    let formula = "하기 화학식 1의 화합물:\n【화학식 1】\nR은 수소이다.";
+    for (heading, item, count) in [
+        ("【청구항 1】", "【청구항 1】", 1),
+        ("【요약】", "【요약】", 1),
+        ("【발명을 실시하기 위한 구체적인 내용】", "", 0),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let mut session = filled_spec(temp.path());
+        let text = below(&session, heading);
+        session.replace_text(&text, formula).unwrap();
+        let xml = export(&mut session).unwrap();
+        let description = xml.split("</description>").next().unwrap();
+        assert!(description.contains("R은 수소이다."), "{xml}");
+        let found: Vec<_> = session
+            .submission_checks()
+            .into_iter()
+            .filter(|issue| issue.kind == SubmitKind::HeadingFolded)
+            .collect();
+        assert_eq!(found.len(), count, "{heading} {found:?}");
+        assert_eq!(errors_of(&session, SubmitKind::HeadingFolded), count);
+        for issue in found {
+            assert!(
+                issue.detail.starts_with("【화학식 1】") && issue.detail.contains(item),
+                "{}",
+                issue.detail
+            );
+        }
+    }
+}

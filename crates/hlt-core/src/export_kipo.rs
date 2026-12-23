@@ -785,6 +785,11 @@ pub(crate) fn drops_table(marker: &str, text: &str) -> bool {
     text_only(marker) && !(marker.starts_with("【도 ") && pictures_only())
 }
 
+/// 【표 N】 · 식 표제가 들어갈 절이 없는 표제인가(청구항 · 요약 · 도면 …) — 그 표제부터의 내용은 발명의 설명 마지막 절로 간다.
+pub(crate) fn holds_no_headings(marker: &str) -> bool {
+    text_only(marker) && container_element(marker).is_none()
+}
+
 /// 표를 담을 자리가 없는 표제인가(글이나 도면만 싣는 절).
 fn text_only(marker: &str) -> bool {
     [
