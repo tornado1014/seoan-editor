@@ -6,7 +6,8 @@
 //!
 //! 옮기는 것: 문단 글 · 정렬 · 첫 줄 들여쓰기/내어쓰기 · 왼쪽 여백 · 쪽 나누기 · 굵게/기울임/밑줄/위·아래 첨자 ·
 //! 표(가로 · 세로 병합, 칸 너비) · 글자처럼 놓인 그림과 묶음 안 그림.
-//! 옮기지 않는 것: 머리말/꼬리말 · 각주/미주 · 수식 개체 · 글상자 · 도형(그림이 아닌 것) · 표 안의 표(글만 남긴다).
+//! 옮기지 않는 것: 머리말/꼬리말 · 각주/미주 · 수식 개체 · 글상자 · 도형(그림이 아닌 것) · 캡션 · 문단 번호 ·
+//! 표 안의 표(글만 남긴다). 종류별 수와 처음 나온 자리를 알림([`ImportNote`])으로 낸다.
 
 use std::fmt::Write as _;
 use std::io::{Cursor, Write};
@@ -17,11 +18,13 @@ use rhwp::model::document::Document;
 use rhwp::model::image::Picture;
 use rhwp::model::paragraph::{ColumnBreakType, Paragraph};
 use rhwp::model::shape::ShapeObject;
-use rhwp::model::style::{Alignment, UnderlineType};
+use rhwp::model::style::{Alignment, HeadType, UnderlineType};
 use rhwp::model::table::Table;
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 use crate::error::{CoreError, ErrorCode, io_error, safe_source};
+use crate::import_notes::NoteTaker;
+use crate::{ImportNote, ImportNoteKind};
 
 const MAX_HWP_BYTES: u64 = 256 * 1024 * 1024;
 /// 1 HWPUNIT = 1/7200 in, 1 dxa = 1/1440 in.
@@ -31,11 +34,11 @@ const EMU_PER_HU: i64 = 127;
 /// 「글자」 단위 여백(홀수 저장값)의 한 글자 폭 — 10pt 반각(500 HU)으로 본다.
 const CHAR_UNIT_HU: i64 = 500;
 
-/// 바꾼 결과: 워드 패키지 바이트와, 옮기지 못해 버린 개체 수.
+/// 바꾼 결과: 워드 패키지 바이트와, 옮기지 못한 것의 목록.
 #[derive(Debug, Default)]
 pub struct HwpDocxConversion {
     pub docx: Vec<u8>,
-    pub skipped_objects: usize,
+    pub notes: Vec<ImportNote>,
 }
 
 /// 한글 파일(.hwp · .hwpx · 옛 한글 3.0)을 읽어 최소 워드 패키지로 바꾼다.
@@ -89,7 +92,7 @@ struct DocxWriter<'a> {
     document: &'a Document,
     body: String,
     media: Vec<Media>,
-    skipped: usize,
+    notes: NoteTaker,
     /// 첫 【…】 표제를 지났는가. 그 앞(표지 · 서지 표 등)의 표는 생성기가 받지 않으므로 글 문단으로 푼다.
     seen_heading: bool,
 }
@@ -108,13 +111,14 @@ impl<'a> DocxWriter<'a> {
             document,
             body: String::new(),
             media: Vec::new(),
-            skipped: 0,
+            notes: NoteTaker::default(),
             seen_heading: false,
         }
     }
 
     /// 본문 문단: 표가 들어 있으면 표 앞 글 · 표 · 표 뒤 글로 나눠 블록을 차례로 낸다.
     fn body_paragraph(&mut self, paragraph: &'a Paragraph) {
+        self.enter(paragraph);
         let properties = self.paragraph_properties(paragraph);
         let trimmed = paragraph.text.trim();
         if trimmed.starts_with('【') && trimmed.ends_with('】') {
@@ -147,6 +151,21 @@ impl<'a> DocxWriter<'a> {
         self.emit_paragraph(&properties, &runs, page_break);
     }
 
+    /// 이제 읽을 문단. 한글이 달아 보이는 문단 번호(개요 · 번호)는 글에 없으므로 알린다.
+    fn enter(&mut self, paragraph: &Paragraph) {
+        self.notes.enter(&paragraph.text);
+        let shape = self
+            .document
+            .doc_info
+            .para_shapes
+            .get(usize::from(paragraph.para_shape_id));
+        if shape
+            .is_some_and(|shape| matches!(shape.head_type, HeadType::Outline | HeadType::Number))
+        {
+            self.notes.add(ImportNoteKind::Numbering, 1);
+        }
+    }
+
     fn emit_paragraph(&mut self, properties: &str, runs: &str, page_break: bool) {
         self.body.push_str("<w:p>");
         self.body.push_str(properties);
@@ -163,12 +182,15 @@ impl<'a> DocxWriter<'a> {
         let mut anchored: Vec<(usize, Piece<'a>)> = Vec::new();
         for (index, control) in paragraph.controls.iter().enumerate() {
             let at = positions.get(index).copied().unwrap_or(usize::MAX);
+            if has_caption(control) {
+                self.notes.add(ImportNoteKind::Caption, 1);
+            }
             match control {
                 Control::Picture(picture) => anchored.push((at, Piece::Picture(picture))),
                 Control::Table(table) if allow_tables => anchored.push((at, Piece::Table(table))),
                 Control::Table(table) => {
                     // 표 안의 표: 글만 남긴다.
-                    self.skipped += 1;
+                    self.notes.add(ImportNoteKind::NestedTable, 1);
                     let text: Vec<String> = table
                         .cells
                         .iter()
@@ -182,17 +204,12 @@ impl<'a> DocxWriter<'a> {
                 Control::Shape(shape) => {
                     let mut pictures = Vec::new();
                     collect_shape_pictures(shape, &mut pictures);
-                    if pictures.is_empty() {
-                        self.skipped += 1;
-                    }
+                    self.note_shape(shape);
                     for picture in pictures {
                         anchored.push((at, Piece::Picture(picture)));
                     }
                 }
-                Control::Equation(_) | Control::Footnote(_) | Control::Endnote(_) => {
-                    self.skipped += 1;
-                }
-                _ => {}
+                other => self.note_control(other),
             }
         }
         let chars: Vec<char> = paragraph.text.chars().collect();
@@ -230,6 +247,31 @@ impl<'a> DocxWriter<'a> {
             pieces.pop();
         }
         pieces
+    }
+
+    /// 옮기지 않는 컨트롤. 글과 무관한 것(구역 · 단 · 쪽 번호 자리 · 책갈피 · 필드 …)은 세지 않는다.
+    fn note_control(&mut self, control: &Control) {
+        let kind = match control {
+            Control::Equation(_) => ImportNoteKind::Equation,
+            Control::Footnote(_) | Control::Endnote(_) => ImportNoteKind::Footnote,
+            Control::Header(_) | Control::Footer(_) => ImportNoteKind::HeaderFooter,
+            Control::AutoNumber(_) => ImportNoteKind::Numbering,
+            Control::CharOverlap(_) | Control::Ruby(_) => ImportNoteKind::CharOverlap,
+            Control::HiddenComment(_) => ImportNoteKind::Comment,
+            Control::Form(_) => ImportNoteKind::Form,
+            Control::Unknown(_) => ImportNoteKind::OtherObject,
+            _ => return,
+        };
+        self.notes.add(kind, 1);
+    }
+
+    /// 그리기 개체에서 그림 말고 버리는 것: 글상자의 글 · 차트 · 도형(개체마다 한 번).
+    fn note_shape(&mut self, shape: &ShapeObject) {
+        let mut lost = Vec::new();
+        collect_shape_losses(shape, &mut lost);
+        for kind in lost {
+            self.notes.add(kind, 1);
+        }
     }
 
     fn run(&mut self, piece: Piece<'a>) -> String {
@@ -287,12 +329,12 @@ impl<'a> DocxWriter<'a> {
             .filter(|index| *index < contents.len())
             .or_else(|| contents.iter().position(|content| content.id == id));
         let Some(content) = found.map(|index| &contents[index]) else {
-            self.skipped += 1;
+            self.notes.add(ImportNoteKind::Picture, 1);
             return String::new();
         };
         let bytes = content.data.load();
         if bytes.is_empty() {
-            self.skipped += 1;
+            self.notes.add(ImportNoteKind::Picture, 1);
             return String::new();
         }
         let number = self.media.len() + 1;
@@ -368,6 +410,23 @@ impl<'a> DocxWriter<'a> {
                         .join(" ")
                 })
                 .collect();
+            for paragraph in cells.iter().flat_map(|cell| &cell.paragraphs) {
+                self.enter(paragraph);
+                for control in &paragraph.controls {
+                    match control {
+                        Control::Picture(_) => self.notes.add(ImportNoteKind::Picture, 1),
+                        Control::Shape(shape) => {
+                            let mut pictures = Vec::new();
+                            collect_shape_pictures(shape, &mut pictures);
+                            self.notes
+                                .add(ImportNoteKind::Picture, pictures.len() as u32);
+                            self.note_shape(shape);
+                        }
+                        Control::Table(_) => self.notes.add(ImportNoteKind::OtherObject, 1),
+                        other => self.note_control(other),
+                    }
+                }
+            }
             if text.iter().all(String::is_empty) {
                 continue;
             }
@@ -380,7 +439,7 @@ impl<'a> DocxWriter<'a> {
         let rows = usize::from(table.row_count);
         let columns = usize::from(table.col_count);
         if rows == 0 || columns == 0 || table.cells.is_empty() {
-            self.skipped += 1;
+            self.notes.add(ImportNoteKind::OtherObject, 1);
             return;
         }
         // 칸 너비: 한 칸짜리 셀의 너비를 먼저, 없으면 걸친 셀 너비를 고르게 나눈다.
@@ -437,6 +496,7 @@ impl<'a> DocxWriter<'a> {
                     xml.push_str("</w:tcPr>");
                     let mut wrote = false;
                     for paragraph in &cell.paragraphs {
+                        self.enter(paragraph);
                         let properties = self.paragraph_properties(paragraph);
                         let mut runs = String::new();
                         for piece in self.pieces(paragraph, false) {
@@ -530,7 +590,7 @@ impl<'a> DocxWriter<'a> {
         }
         Ok(HwpDocxConversion {
             docx: bytes.into_inner(),
-            skipped_objects: self.skipped,
+            notes: self.notes.finish(),
         })
     }
 }
@@ -545,6 +605,48 @@ fn collect_shape_pictures<'s>(shape: &'s ShapeObject, out: &mut Vec<&'s Picture>
         }
         _ => {}
     }
+}
+
+/// 표 · 그림 · 도형에 글이 든 캡션이 달려 있는가.
+fn has_caption(control: &Control) -> bool {
+    let caption = match control {
+        Control::Table(table) => table.caption.as_ref(),
+        Control::Picture(picture) => picture.caption.as_ref(),
+        Control::Shape(shape) => match shape.as_ref() {
+            ShapeObject::Group(group) => group.caption.as_ref(),
+            other => other.drawing().and_then(|drawing| drawing.caption.as_ref()),
+        },
+        _ => None,
+    };
+    caption.is_some_and(|caption| caption.paragraphs.iter().any(|p| !p.text.trim().is_empty()))
+}
+
+fn collect_shape_losses(shape: &ShapeObject, lost: &mut Vec<ImportNoteKind>) {
+    let kind = match shape {
+        ShapeObject::Picture(_) => return,
+        ShapeObject::Group(group) => {
+            for child in &group.children {
+                collect_shape_losses(child, lost);
+            }
+            return;
+        }
+        ShapeObject::Chart(_) => ImportNoteKind::Chart,
+        ShapeObject::Ole(_) => ImportNoteKind::OtherObject,
+        drawn => {
+            let written = drawn
+                .drawing()
+                .and_then(|drawing| drawing.text_box.as_ref())
+                .is_some_and(|text| text.paragraphs.iter().any(|p| !p.text.trim().is_empty()));
+            if written {
+                ImportNoteKind::TextBox
+            } else if lost.contains(&ImportNoteKind::Shape) {
+                return;
+            } else {
+                ImportNoteKind::Shape
+            }
+        }
+    };
+    lost.push(kind);
 }
 
 /// 문단 여백 저장값 → dxa. 짝수 = HWPUNIT × 2, 홀수 = 「글자」 단위(HWP 5.0 사양 · rhwp `para_margin_hwpunit`).

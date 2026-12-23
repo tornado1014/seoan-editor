@@ -2,14 +2,12 @@
 
 use std::path::Path;
 
-use crate::{CoreError, EditorParagraph, inspect_docx_path};
+use crate::{CoreError, EditorParagraph, docx::read_docx_text};
 
 /// 워드를 비교 기준 문단으로 — 글머리의 `[0001]` · `【0001】` 은 떼어 `number` 로(청구항 번호는 글 그대로).
-/// 그림 서명은 없다(워드는 그림 바이트를 HLT 와 같은 길로 못 견준다).
+/// 그림 서명은 없다(워드는 그림 바이트를 HLT 와 같은 길로 못 견준다). 추적된 변경은 모두 적용한 글로 견준다.
 pub fn docx_baseline(path: &Path) -> Result<Vec<EditorParagraph>, CoreError> {
-    let document = inspect_docx_path(path)?;
-    Ok(document
-        .document
+    Ok(read_docx_text(path)?
         .paragraphs
         .iter()
         .enumerate()

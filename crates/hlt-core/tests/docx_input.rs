@@ -929,3 +929,603 @@ fn docx_without_kipo_headings_keeps_its_own_layout() {
         .unwrap();
     assert_eq!((plain.align.as_str(), plain.indent_raw), ("left", 0));
 }
+
+/// 본문 조각을 최소 워드 한 벌로 — 그림 관계 `rId4` 하나(8×8 PNG).
+fn body_docx(body: &str) -> tempfile::NamedTempFile {
+    body_docx_with(body, &[])
+}
+
+fn body_docx_with(body: &str, extra: &[(&str, &str)]) -> tempfile::NamedTempFile {
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+ xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+ xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"
+ xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+ xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+ xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"
+ xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"
+ xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+ xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"
+ xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"
+ xmlns:v="urn:schemas-microsoft-com:vml"><w:body>{body}</w:body></w:document>"#
+    );
+    let (_, png) = bare_docx(&xml);
+    let mut parts = vec![
+        ("[Content_Types].xml", b"<Types/>".as_slice()),
+        ("word/document.xml", xml.as_bytes()),
+        ("word/_rels/document.xml.rels", RELS_XML.as_bytes()),
+        ("word/media/image1.png", png.as_slice()),
+    ];
+    parts.extend(extra.iter().map(|(name, xml)| (*name, xml.as_bytes())));
+    write_docx(&parts)
+}
+
+fn read_texts(file: &tempfile::NamedTempFile) -> Vec<String> {
+    inspect_docx_path(file.path())
+        .unwrap()
+        .document
+        .paragraphs
+        .into_iter()
+        .map(|paragraph| paragraph.text)
+        .collect()
+}
+
+/// 거절한 까닭 · 문단 자리.
+fn refusal(file: &tempfile::NamedTempFile) -> (String, String) {
+    let error = inspect_docx_path(file.path()).unwrap_err();
+    assert_eq!(error.code, ErrorCode::StructureInvalid);
+    assert_eq!(error.phase, "docx_document");
+    assert!(
+        error.message.contains(&error.details["place"]),
+        "{}",
+        error.message
+    );
+    (
+        error.details["reason"].clone(),
+        error.details["place"].clone(),
+    )
+}
+
+/// 추적된 변경: HLT 로는 까닭을 들어 거절하고(옮긴 글은 두 번 들어왔다), 글만 견주는 길은 적용한 마지막 모습으로 읽는다.
+#[test]
+fn tracked_changes_are_refused_with_a_reason_but_read_only_uses_see_the_final_text() {
+    let moved = r#"<w:p><w:r><w:t>첫 문단</w:t></w:r></w:p>
+<w:p><w:moveFrom w:id="1"><w:r><w:t>옮긴 문장.</w:t></w:r></w:moveFrom><w:r><w:t>사이 글.</w:t></w:r><w:moveTo w:id="2"><w:r><w:t>옮긴 문장.</w:t></w:r></w:moveTo></w:p>"#;
+    let edited = r#"<w:p><w:r><w:t xml:space="preserve">길이는 </w:t></w:r><w:del w:id="1"><w:r><w:delText>1</w:delText></w:r></w:del><w:ins w:id="2"><w:r><w:t>2</w:t></w:r></w:ins><w:r><w:t> mm</w:t></w:r></w:p>"#;
+    for (body, place, last) in [
+        (moved, "옮긴 문장.사이 글.옮긴 문장.", "사이 글.옮긴 문장."),
+        (edited, "길이는 2 mm", "길이는 2 mm"),
+    ] {
+        let file = body_docx(body);
+        assert_eq!(
+            refusal(&file),
+            ("tracked_changes".to_string(), format!("「{place}」 문단"))
+        );
+        let texts = hlt_core::docx_paragraph_texts(file.path()).unwrap();
+        assert_eq!(texts.last().unwrap(), last);
+        let baseline = hlt_core::docx_baseline(file.path()).unwrap();
+        assert_eq!(baseline.last().unwrap().text, last);
+        let source = hlt_core::source_paragraphs(file.path()).unwrap();
+        assert_eq!(source.last().unwrap().text, last);
+    }
+
+    // 문단 기호만 추적된 문서(`pPr/rPr/ins`)는 글이 온전하므로 그대로 받는다.
+    let mark = body_docx(
+        r#"<w:p><w:pPr><w:rPr><w:ins w:id="1"/></w:rPr></w:pPr><w:r><w:t>온전한 문단</w:t></w:r></w:p>"#,
+    );
+    assert_eq!(read_texts(&mark), ["온전한 문단"]);
+}
+
+/// 구조가 있는 수식은 글자만 이으면 다른 식이 된다 — 거절한다. 글자뿐인 수식은 글로 받고, 글만 읽는 길은 표시를 남긴다.
+#[test]
+fn structured_equations_are_refused_and_plain_ones_stay_text() {
+    let run = |text: &str| format!("<m:r><m:t>{text}</m:t></m:r>");
+    let fraction = format!(
+        "<w:p><w:r><w:t>수학식 앞 문단</w:t></w:r></w:p>\
+         <w:p><m:oMathPara><m:oMath>{}<m:f><m:num>{}</m:num><m:den>{}</m:den></m:f></m:oMath></m:oMathPara></w:p>",
+        run("x="),
+        run("a+1"),
+        run("b")
+    );
+    let file = body_docx(&fraction);
+    assert_eq!(
+        refusal(&file),
+        ("equation".to_string(), "「x=a+1b」 문단".to_string())
+    );
+    assert_eq!(
+        hlt_core::docx_paragraph_texts(file.path()).unwrap(),
+        ["수학식 앞 문단", "[수식]"]
+    );
+
+    let plain = body_docx(&format!(
+        r#"<w:p><w:r><w:t xml:space="preserve">여기서 </w:t></w:r><m:oMath>{}{}</m:oMath><w:r><w:t>이다.</w:t></w:r></w:p>"#,
+        run("n="),
+        run("3")
+    ));
+    assert_eq!(read_texts(&plain), ["여기서 n=3이다."]);
+}
+
+/// 표 한 칸(`cell` = 칸 안 문단들)짜리 문서.
+fn one_cell_docx(cell: &str) -> tempfile::NamedTempFile {
+    body_docx(&format!(
+        r#"<w:p><w:r><w:t>【발명의 설명】</w:t></w:r></w:p><w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>{cell}</w:tc></w:tr></w:tbl><w:p/>"#
+    ))
+}
+
+fn only_cell(file: &tempfile::NamedTempFile) -> hlt_core::HmlCell {
+    let mut cells = inspect_docx_path(file.path()).unwrap().document.cells;
+    assert_eq!(cells.len(), 1);
+    cells.remove(0)
+}
+
+/// 칸 안의 여러 문단은 빈칸 하나로 잇는다 — 붙여 쓰면 「10」「20」이 「1020」이 된다.
+#[test]
+fn paragraphs_of_one_cell_are_joined_with_one_space() {
+    let p = |text: &str| {
+        format!(
+            r#"<w:p><w:r><w:rPr><w:sz w:val="20"/></w:rPr><w:t xml:space="preserve">{text}</w:t></w:r></w:p>"#
+        )
+    };
+    let picture =
+        r#"<w:p><w:r><w:pict><v:shape><v:imagedata r:id="rId4"/></v:shape></w:pict></w:r></w:p>"#;
+    let cell = only_cell(&one_cell_docx(&[p("10"), p("20")].concat()));
+    assert_eq!(cell.text, "10 20");
+    assert!(
+        matches!(&cell.inlines[..], [HmlInline::Text { size: Some(10), .. }]),
+        "빈칸도 앞 글자 크기: {:?}",
+        cell.inlines
+    );
+    // 이미 빈칸이 있거나 빈 문단이면 더 넣지 않는다 · 그림 옆에도 넣지 않는다.
+    for (paragraphs, text) in [
+        (vec![p("하나 "), p("둘")], "하나 둘"),
+        (vec![p("하나"), "<w:p/>".to_string(), p("둘")], "하나 둘"),
+        (vec![p("하나"), "<w:p/>".to_string()], "하나"),
+        (vec![p("앞"), picture.to_string(), p("뒤")], "앞뒤"),
+    ] {
+        let cell = only_cell(&one_cell_docx(&paragraphs.concat()));
+        assert_eq!(cell.text, text);
+        assert_eq!(cell.image_ids.len(), usize::from(text == "앞뒤"));
+    }
+}
+
+/// 줄 안 요소: 붙임표 · 기호는 글자로, 선택적 하이픈은 없는 것으로.
+#[test]
+fn hyphens_and_symbols_inside_a_run_are_kept() {
+    let sym = |font: &str, code: &str| format!(r#"<w:sym w:font="{font}" w:char="{code}"/>"#);
+    let file = body_docx(&format!(
+        r#"<w:p><w:r><w:t>1</w:t><w:noBreakHyphen/><w:t>5 mm</w:t></w:r></w:p>
+<w:p><w:r><w:t>반도</w:t><w:softHyphen/><w:t>체</w:t></w:r></w:p>
+<w:p><w:r><w:t>25</w:t>{}<w:t xml:space="preserve">C, T </w:t>{}<w:t> 10, </w:t>{}{}{}</w:r></w:p>
+<w:p><w:r><w:t>가</w:t>{}<w:t>나</w:t></w:r></w:p>"#,
+        sym("Symbol", "F0B0"),
+        sym("Symbol", "F0B3"),
+        sym("Symbol", "F061"),
+        sym("Symbol", "F06D"),
+        sym("Symbol", "F0E5"),
+        sym("Wingdings", "F0E0"),
+    ));
+    assert_eq!(
+        read_texts(&file),
+        ["1-5 mm", "반도체", "25°C, T ≥ 10, αμ∑", "가→나"]
+    );
+
+    // 모르는 기호: 굽는 길은 까닭과 자리를 들어 거절하고, 글만 읽는 길은 표시를 남긴다.
+    let unknown = body_docx(&format!(
+        r#"<w:p><w:r><w:t>확인</w:t>{}<w:t>란</w:t></w:r></w:p>"#,
+        sym("Wingdings", "F0FC")
+    ));
+    assert_eq!(
+        refusal(&unknown),
+        ("symbol_unknown".to_string(), "「확인란」 문단".to_string())
+    );
+    assert_eq!(
+        hlt_core::docx_paragraph_texts(unknown.path()).unwrap(),
+        ["확인[기호]란"]
+    );
+}
+
+/// 문단 안 줄바꿈: 이어 붙이지 않고 문단을 나눈다(한글 입력과 같다). 앞뒤 줄바꿈은 빈 문단을 만들지 않는다.
+#[test]
+fn soft_line_breaks_split_the_paragraph() {
+    let file = body_docx(
+        r#"<w:p><w:r><w:t>【청구범위】</w:t></w:r></w:p>
+<w:p><w:pPr><w:jc w:val="center"/><w:ind w:firstLine="800"/></w:pPr><w:r><w:br/><w:t>【청구항 1】</w:t><w:br/><w:br/><w:t>A;</w:t></w:r><w:r><w:cr/><w:t>B</w:t><w:br w:type="textWrapping"/></w:r></w:p>
+<w:p><w:r><w:br/></w:r></w:p>
+<w:p><w:r><w:t>【발명을 실시하기 위한</w:t><w:br/><w:t>구체적인 내용】</w:t></w:r></w:p>"#,
+    );
+    let result = inspect_docx_path(file.path()).unwrap();
+    let document = &result.document;
+    let texts: Vec<&str> = document
+        .paragraphs
+        .iter()
+        .map(|p| p.text.as_str())
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "【청구범위】",
+            "【청구항 1】",
+            "A;",
+            "B",
+            "",
+            "【발명을 실시하기 위한 구체적인 내용】"
+        ]
+    );
+    assert_eq!(document.sections[1].title, "【청구항 1】");
+    assert_eq!(document.sections[1].paragraph_ids.len(), 4);
+    for paragraph in &document.paragraphs[1..4] {
+        assert_eq!(
+            (paragraph.align.as_str(), paragraph.indent_raw),
+            ("center", 1000)
+        );
+    }
+}
+
+/// 쪽 나누기는 글 한가운데 있을 때만 문단을 나눈다. 쪽 나눔 기록은 워드 문단 차례로 센다.
+#[test]
+fn a_page_break_splits_only_between_text() {
+    let file = body_docx(
+        r#"<w:p><w:r><w:t>하나</w:t><w:br/><w:t>둘</w:t></w:r></w:p>
+<w:p><w:r><w:t>앞</w:t><w:br w:type="page"/><w:t>뒤</w:t></w:r></w:p>
+<w:p><w:r><w:br w:type="page"/><w:t>【청구범위】</w:t></w:r></w:p>
+<w:p><w:r><w:t>끝</w:t><w:br w:type="page"/></w:r></w:p>"#,
+    );
+    let result = inspect_docx_path(file.path()).unwrap();
+    let texts: Vec<&str> = result
+        .document
+        .paragraphs
+        .iter()
+        .map(|p| p.text.as_str())
+        .collect();
+    assert_eq!(texts, ["하나", "둘", "앞", "뒤", "【청구범위】", "끝"]);
+    let breaks: Vec<(u32, &str)> = result
+        .page_breaks
+        .iter()
+        .map(|at| {
+            (
+                at.body_paragraph_index,
+                at.semantic_paragraph_id.as_deref().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        breaks,
+        [(2, "paragraph:3"), (3, "paragraph:5"), (4, "paragraph:6")]
+    );
+}
+
+/// 칸 안 줄바꿈은 빈칸 하나 · 표 꼬리의 줄바꿈은 첫 줄만 꼬리로 두고 나머지는 보통 문단.
+#[test]
+fn line_breaks_in_a_cell_and_in_a_table_tail() {
+    let cell = only_cell(&one_cell_docx(
+        "<w:p><w:r><w:t>10</w:t><w:br/><w:t>20</w:t><w:br/></w:r></w:p>",
+    ));
+    assert_eq!(cell.text, "10 20");
+
+    let file = body_docx(
+        r#"<w:p><w:r><w:t>【발명의 설명】</w:t></w:r></w:p><w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>
+<w:p><w:r><w:t>【표 2】</w:t><w:br/><w:t>표 2 제목</w:t></w:r></w:p>"#,
+    );
+    let document = inspect_docx_path(file.path()).unwrap().document;
+    assert_eq!(document.paragraphs.len(), 3);
+    assert_eq!(document.paragraphs[1].tail_text, "【표 2】");
+    assert!(document.paragraphs[1].table_id.is_some());
+    assert_eq!(document.paragraphs[2].text, "표 2 제목");
+    assert_eq!(document.paragraphs[2].table_id, None);
+}
+
+/// 콘텐츠 컨트롤 · customXml 그릇 안의 문단 · 표 · 행 · 칸도 읽는다. 차례(목차)는 본문이 아니라 뺀다.
+#[test]
+fn content_control_containers_are_unwrapped_at_every_level() {
+    let p = |text: &str| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
+    let sdt = |content: &str| {
+        format!(
+            "<w:sdt><w:sdtPr><w:id w:val=\"1\"/></w:sdtPr><w:sdtContent>{content}</w:sdtContent></w:sdt>"
+        )
+    };
+    let cell = |content: &str| format!("<w:tc>{content}</w:tc>");
+    let toc = r#"<w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val="Table of Contents"/></w:docPartObj></w:sdtPr><w:sdtContent><w:p><w:r><w:t>차례 1</w:t></w:r></w:p></w:sdtContent></w:sdt>"#;
+    let table = format!(
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr>{}{}</w:tr>{}</w:tbl>"#,
+        cell(&sdt(&p("칸 안"))),
+        sdt(&cell(&p("칸째"))),
+        sdt(&format!(
+            "<w:tr>{}{}</w:tr>",
+            cell(&p("행째 1")),
+            cell(&p("행째 2"))
+        )),
+    );
+    let file = body_docx(&format!(
+        "{}{toc}{}<w:customXml>{}</w:customXml><mc:AlternateContent><mc:Choice/><mc:Fallback>{}</mc:Fallback></mc:AlternateContent>{}{}",
+        p("【발명의 설명】"),
+        sdt(&sdt(&p("콘텐츠 컨트롤 안 문단."))),
+        p("customXml 안 문단."),
+        p("두 벌 가운데 하나."),
+        sdt(&table),
+        sdt(&p("표 뒤 글.")),
+    ));
+    let document = inspect_docx_path(file.path()).unwrap().document;
+    let texts: Vec<&str> = document
+        .paragraphs
+        .iter()
+        .map(|p| p.text.as_str())
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "【발명의 설명】",
+            "콘텐츠 컨트롤 안 문단.",
+            "customXml 안 문단.",
+            "두 벌 가운데 하나.",
+            "표 뒤 글."
+        ]
+    );
+    assert_eq!(document.paragraphs[4].tail_text, "표 뒤 글.");
+    let cells: Vec<&str> = document.cells.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(cells, ["칸 안", "칸째", "행째 1", "행째 2"]);
+}
+
+/// 표 안의 표는 글(과 그림)을 바깥 칸에 빈칸으로 이어 남긴다.
+#[test]
+fn a_nested_table_keeps_its_text_in_the_outer_cell() {
+    let p = |text: &str| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
+    let nested = format!(
+        r#"{}<w:tbl><w:tblGrid><w:gridCol w:w="1000"/><w:gridCol w:w="1000"/></w:tblGrid><w:tr><w:tc>{}</w:tc><w:tc>{}</w:tc></w:tr><w:tr><w:tc>{}</w:tc><w:tc><w:p><w:r><w:pict><v:shape><v:imagedata r:id="rId4"/></v:shape></w:pict></w:r></w:p></w:tc></w:tr></w:tbl><w:p/>"#,
+        p("x"),
+        p("10"),
+        p("20"),
+        p("30")
+    );
+    let cell = only_cell(&one_cell_docx(&nested));
+    assert_eq!(cell.text, "x 10 20 30");
+    assert_eq!(cell.image_ids.len(), 1);
+}
+
+/// 블록 자리의 추적된 변경도 거절한다. 글만 읽는 길은 새로 읽게 된 그릇 안의 낯선 표 · 모양 값으로 실패하지 않는다.
+#[test]
+fn block_level_changes_are_refused_and_read_only_uses_never_start_failing() {
+    let tracked = body_docx("<w:ins w:id=\"1\"><w:p><w:r><w:t>넣은 문단</w:t></w:r></w:p></w:ins>");
+    assert_eq!(
+        refusal(&tracked),
+        (
+            "tracked_changes".to_string(),
+            "「넣은 문단」 문단".to_string()
+        )
+    );
+    assert_eq!(
+        hlt_core::docx_paragraph_texts(tracked.path()).unwrap(),
+        ["넣은 문단"]
+    );
+
+    let odd = body_docx(
+        r#"<w:sdt><w:sdtContent><w:p><w:pPr><w:ind w:firstLine="1.5cm"/></w:pPr><w:r><w:t>모양 값이 낯선 문단</w:t></w:r></w:p>
+<w:tbl><w:tblPr><w:tblInd w:w="5%"/></w:tblPr><w:tblGrid><w:gridCol w:w="1000"/></w:tblGrid><w:tr><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr></w:tbl>
+<w:p><w:r><w:t>꼬리</w:t></w:r></w:p>
+<w:p><w:r><w:drawing><a:blip r:link="rId77"/></w:drawing></w:r></w:p></w:sdtContent></w:sdt>"#,
+    );
+    assert!(inspect_docx_path(odd.path()).is_err());
+    assert_eq!(
+        hlt_core::docx_paragraph_texts(odd.path()).unwrap(),
+        ["모양 값이 낯선 문단", "꼬리", ""]
+    );
+    let baseline = hlt_core::docx_baseline(odd.path()).unwrap();
+    let objects: Vec<bool> = baseline.iter().map(|p| p.has_objects).collect();
+    assert_eq!(objects, [false, true, true]);
+}
+
+/// 묶은 그림은 같은 그림이 두 벌(Choice · Fallback) 들어 있다 — 한 번만 가져온다. Choice 에 그림이 없으면 Fallback 을 쓴다.
+#[test]
+fn grouped_pictures_are_imported_once() {
+    let drawing = |inside: &str| {
+        format!(
+            r#"<w:drawing><wp:inline><wp:extent cx="1800000" cy="3600000"/><a:graphic><a:graphicData>{inside}</a:graphicData></a:graphic></wp:inline></w:drawing>"#
+        )
+    };
+    let blip = r#"<pic:pic><pic:blipFill><a:blip r:embed="rId4"/></pic:blipFill></pic:pic>"#;
+    let vml =
+        r#"<w:pict><v:group><v:shape><v:imagedata r:id="rId4"/></v:shape></v:group></w:pict>"#;
+    let alternate = |choice: &str, fallback: &str| {
+        format!(
+            r#"<mc:AlternateContent><mc:Choice Requires="wpg">{choice}</mc:Choice><mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent>"#
+        )
+    };
+    let group = alternate(&drawing(&format!("<wpg:wgp>{blip}</wpg:wgp>")), vml);
+    let ink = alternate(&drawing("<w14:contentPart xmlns:w14=\"x\"/>"), vml);
+    let inside = drawing(&alternate(blip, blip));
+    for (name, body, width) in [
+        ("런 안", format!("<w:p><w:r>{group}</w:r></w:p>"), 177),
+        (
+            "런 밖",
+            format!(
+                "<w:p>{}</w:p>",
+                alternate(
+                    &format!("<w:r>{}</w:r>", drawing(blip)),
+                    &format!("<w:r>{vml}</w:r>")
+                )
+            ),
+            177,
+        ),
+        (
+            "그림 개체 안",
+            format!("<w:p><w:r>{inside}</w:r></w:p>"),
+            177,
+        ),
+        // 잉크: Choice 에는 그림이 없다(크기는 Fallback 의 화소 비율로).
+        ("잉크", format!("<w:p><w:r>{ink}</w:r></w:p>"), 539),
+    ] {
+        let document = inspect_docx_path(body_docx(&body).path()).unwrap().document;
+        assert_eq!(document.paragraphs[0].image_ids, ["image:0"], "{name}");
+        assert_eq!(document.images.len(), 1, "{name}");
+        assert_eq!(document.images[0].width, Some(width), "{name}");
+    }
+}
+
+/// 표 바로 뒤의 표제는 표의 꼬리로 삼키지 않는다. 【표 N】과 본문 글은 종전대로 꼬리다.
+#[test]
+fn a_heading_right_after_a_table_stays_a_heading() {
+    let table = r#"<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>"#;
+    let p = |text: &str| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
+    let read = |after: &str| {
+        let file =
+            body_docx(&[p("【발명의 설명】"), table.to_string(), after.to_string()].concat());
+        inspect_docx_path(file.path()).unwrap().document
+    };
+    for heading in ["【청구범위】", "【발명을 실시하기 위한 구체적인 내용】"]
+    {
+        let direct = read(&[p(heading), p("다음 글")].concat());
+        assert_eq!(direct.paragraphs[1].tail_text, "");
+        assert_eq!(direct.paragraphs[2].marker.as_deref(), Some(heading));
+        assert_eq!(direct.sections[1].title, heading);
+        // 빈 줄을 사이에 둔 것과 같은 문서다.
+        let spaced = read(&["<w:p/>".to_string(), p(heading), p("다음 글")].concat());
+        assert_eq!(direct.paragraphs, spaced.paragraphs);
+        assert_eq!(direct.sections, spaced.sections);
+    }
+    for tail in ["【표 2】", "표 뒤 문단"] {
+        let document = read(&[p(tail), p("다음 글")].concat());
+        assert_eq!(document.paragraphs[1].tail_text, tail);
+        assert_eq!(document.sections.len(), 1);
+    }
+
+    // 만든 HLT 에서도 필수 표제로 선다.
+    let heading = "【발명을 실시하기 위한 구체적인 내용】";
+    let file = body_docx(
+        &[
+            p("【발명의 설명】"),
+            table.to_string(),
+            p(heading),
+            p("다음 글"),
+        ]
+        .concat(),
+    );
+    let (document, payloads, _) = hlt_core::load_generation_input(file.path()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let hlt = dir.path().join("표제.HLT");
+    hlt_core::save_generated_hlt_as_new(
+        file.path(),
+        &document,
+        hlt_core::GenerationDialect::PatentSpecificationKo,
+        &payloads,
+        &hlt,
+        hlt_core::WriteOptions::default(),
+    )
+    .unwrap();
+    let paragraphs = hlt_core::EditorSession::open(&hlt).unwrap().paragraphs();
+    assert!(paragraphs.iter().any(|p| p.text == heading));
+    assert!(
+        !hlt_core::missing_required_headings(&paragraphs)
+            .iter()
+            .any(|name| heading.contains(name))
+    );
+}
+
+/// 옮기지 못한 것은 종류별 수와 처음 나온 자리로 알린다. 알림은 글을 바꾸지 않는다.
+#[test]
+fn losses_are_noted_with_a_count_and_the_first_place() {
+    use hlt_core::ImportNoteKind::*;
+    let run = |inside: &str| format!("<w:r>{inside}</w:r>");
+    let text = |text: &str| run(&format!("<w:t>{text}</w:t>"));
+    let p = |inside: &str| format!("<w:p>{inside}</w:p>");
+    let drawing = |inside: &str| {
+        format!(
+            "<w:drawing><wp:anchor><a:graphic><a:graphicData>{inside}</a:graphicData></a:graphic></wp:anchor></w:drawing>"
+        )
+    };
+    let text_box = |inside: &str| {
+        format!("<wps:wsp><wps:txbx><w:txbxContent>{inside}</w:txbxContent></wps:txbx></wps:wsp>")
+    };
+    let file = body_docx(
+        &[
+            p(&text("【발명의 설명】")),
+            "<w:altChunk r:id=\"rId8\"/>".to_string(),
+            p(&format!(
+                "{}{}{}",
+                text("각주가 달린 문단"),
+                run("<w:footnoteReference w:id=\"2\"/>"),
+                run("<w:endnoteReference w:id=\"3\"/>")
+            )),
+            // 글상자: 같은 것이 두 벌(Choice · Fallback) 있어도 한 개.
+            p(&format!(
+                "<w:r><mc:AlternateContent><mc:Choice>{}</mc:Choice><mc:Fallback><w:pict><v:shape><v:textbox><w:txbxContent>{}</w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r>",
+                drawing(&text_box(&p(&text("글상자 글")))),
+                p(&text("글상자 글"))
+            )),
+            p(&(text("메모 문단") + &run("<w:commentReference w:id=\"1\"/>"))),
+            p(&run(&drawing("<c:chart r:id=\"rId9\"/>"))),
+            // 지시선 두 가닥을 묶은 도형 하나.
+            p(&run(&drawing("<wpg:wgp><wps:wsp/><wps:wsp/></wpg:wgp>"))),
+            "<w:sdt><w:sdtPr><w:showingPlcHdr/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>여기를 누르세요</w:t></w:r></w:p></w:sdtContent></w:sdt>".to_string(),
+            "<w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val=\"Table of Contents\"/></w:docPartObj></w:sdtPr><w:sdtContent><w:p><w:r><w:t>차례</w:t></w:r></w:p></w:sdtContent></w:sdt>".to_string(),
+            "<w:tbl><w:tblGrid><w:gridCol w:w=\"4000\"/></w:tblGrid><w:tr><w:tc><w:p/><w:tbl><w:tr><w:tc><w:p><w:r><w:t>안쪽</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p/></w:tc></w:tr></w:tbl><w:p/>".to_string(),
+        ]
+        .concat(),
+    );
+    let result = inspect_docx_path(file.path()).unwrap();
+    let notes: Vec<_> = result
+        .notes
+        .iter()
+        .map(|note| (note.kind, note.count, note.place.as_str()))
+        .collect();
+    assert_eq!(
+        notes,
+        [
+            (OtherObject, 1, ""),
+            (Placeholder, 1, "「여기를 누르세요」 문단"),
+            (TableOfContents, 1, "「차례」 문단"),
+            (Footnote, 2, "「각주가 달린 문단」 문단"),
+            (TextBox, 1, "「각주가 달린 문단」 다음 문단"),
+            (Comment, 1, "「메모 문단」 문단"),
+            (Chart, 1, "「메모 문단」 다음 문단"),
+            (Shape, 1, "「메모 문단」 다음 문단"),
+            (NestedTable, 1, "「안쪽」 문단"),
+        ]
+    );
+    assert_eq!(
+        result.notes[3].line(),
+        "각주 · 미주 2곳은 옮기지 않았습니다(처음 나온 곳: 「각주가 달린 문단」 문단)"
+    );
+    assert!(!read_texts(&file).iter().any(|text| text.contains("글상자")));
+
+    // 그림 · 표 · 서식 · 쪽 나눔만 든 보통 문서에는 알림이 없다.
+    for xml in [PARAGRAPH_DOCUMENT_XML, TABLE_DOCUMENT_XML] {
+        let (file, _) = bare_docx(xml);
+        assert_eq!(inspect_docx_path(file.path()).unwrap().notes, []);
+    }
+}
+
+/// 자동 번호는 글에 없으므로 알린다: 문단의 `numPr` · 번호 스타일(물려받은 것까지). `numId` 0 은 번호를 끈 것이다.
+#[test]
+fn automatic_numbers_are_noted() {
+    let number =
+        |id: &str| format!(r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="{id}"/></w:numPr>"#);
+    let p = |properties: &str, text: &str| {
+        format!("<w:p><w:pPr>{properties}</w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>")
+    };
+    let body = [
+        p("", "보통"),
+        p(&number("3"), "직접"),
+        p(r#"<w:pStyle w:val="Child"/>"#, "스타일"),
+        p(
+            &format!(r#"<w:pStyle w:val="Child"/>{}"#, number("0")),
+            "끔",
+        ),
+        p(r#"<w:pStyle w:val="Off"/>"#, "스타일에서 끔"),
+    ]
+    .concat();
+    let styles = format!(
+        r#"<w:styles xmlns:w="w"><w:style w:type="paragraph" w:styleId="Child"><w:basedOn w:val="Base"/></w:style><w:style w:type="paragraph" w:styleId="Base"><w:pPr>{}</w:pPr></w:style><w:style w:type="paragraph" w:styleId="Off"><w:basedOn w:val="Base"/><w:pPr>{}</w:pPr></w:style></w:styles>"#,
+        number("1"),
+        number("0")
+    );
+    let file = body_docx_with(&body, &[("word/styles.xml", &styles)]);
+    let notes = inspect_docx_path(file.path()).unwrap().notes;
+    assert_eq!(notes.len(), 1);
+    assert_eq!(
+        notes[0].line(),
+        "자동 번호 2곳은 글로 옮기지 않았습니다(처음 나온 곳: 「직접」 문단)"
+    );
+    // 스타일 파일이 깨져 있어도 불러오기는 그대로 간다.
+    let broken = body_docx_with(&body, &[("word/styles.xml", "<w:styles")]);
+    assert_eq!(inspect_docx_path(broken.path()).unwrap().notes[0].count, 1);
+}
