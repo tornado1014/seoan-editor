@@ -678,7 +678,7 @@ fn figure_issues(
     } else {
         out.extend(missing.into_iter().map(|name| {
             unlisted(format!(
-                "【도 {name}】이 【도면의 간단한 설명】에 없습니다(본문에는 나옵니다)"
+                "【도 {name}】 — 【도면의 간단한 설명】에 없습니다(본문에는 나옵니다)"
             ))
         }));
     }
@@ -1629,7 +1629,7 @@ mod tests {
             (
                 SubmitKind::FigureUnlisted,
                 Some("p1".to_string()),
-                format!("【도 {name}】이 【도면의 간단한 설명】에 없습니다(본문에는 나옵니다)"),
+                format!("【도 {name}】 — 【도면의 간단한 설명】에 없습니다(본문에는 나옵니다)"),
             )
         };
         assert_eq!(found(&["도 1은 사시도이다."], &["1", "2"]), [missing("2")]);
