@@ -1049,6 +1049,8 @@ async fn bake_import(
     choices: hlt_core::Cp949Choices,
 ) -> Result<Option<EditorViewDto>, CoreError> {
     let output = pending.output.clone();
+    // 있던 문서 자리에 새로 굽는다 — 저장 대화상자의 「대치」를 잘못 눌러도 되찾을 수 있게 이전 판으로 남긴다.
+    keep_history(app, &output);
     tauri::async_runtime::spawn_blocking(move || {
         let PendingImport {
             mut document,
@@ -1088,6 +1090,7 @@ pub async fn editor_new_opinion(
         return Ok(None);
     };
     refuse_if_open_elsewhere(&state, &window, &output)?;
+    keep_history(&app, &output);
     let target = output.clone();
     tauri::async_runtime::spawn_blocking(move || {
         bake_replacing(&target, |staged| match body {
@@ -1114,6 +1117,7 @@ pub async fn editor_new_specification(
         return Ok(None);
     };
     refuse_if_open_elsewhere(&state, &window, &output)?;
+    keep_history(&app, &output);
     let target = output.clone();
     tauri::async_runtime::spawn_blocking(move || {
         bake_replacing(&target, |staged| {
@@ -2465,11 +2469,14 @@ pub async fn editor_export_fin(
             amendments: Vec::new(),
         },
     )?;
+    // 있던 제출파일 · 최종본(보정서가 들어 있을 수 있다 — 다시 만들 수 없다)은 이전 판으로 남긴다.
+    keep_history(&app, &hlz_path);
     write_replacing(&hlz_path, &export.hlz)
         .map_err(|_| CoreError::new(ErrorCode::IoError, "export_hlz", false))?;
     if opinion {
         return Ok(Some(hlz_path.display().to_string()));
     }
+    keep_history(&app, &path);
     write_replacing(&path, &export.fin)
         .map_err(|_| CoreError::new(ErrorCode::IoError, "export_fin", false))?;
     Ok(Some(path.display().to_string()))
