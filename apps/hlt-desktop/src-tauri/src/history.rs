@@ -45,7 +45,7 @@ pub fn folder(root: &Path, path: &Path) -> PathBuf {
 }
 
 /// 보관하는 형식(여는 쪽이 아는 것) — 폴더의 `source.txt` 는 뺀다.
-const KINDS: [&str; 3] = ["hlt", "fin", "hlz"];
+const KINDS: [&str; 4] = ["hlt", "fin", "hlz", "dta"];
 
 /// 이 파일의 보관본 확장자 = 그 파일의 것(대소문자 그대로). 모르는 형식이면 옛 그대로 `HLT`.
 fn kind(path: &Path) -> &str {

@@ -2673,7 +2673,14 @@ pub async fn editor_export_amendment(
     }
     let mut dialog = file_dialog(&app, &window)
         .set_title("보정서 파일이름 입력")
-        .set_file_name(format!("{}.dta", stem(&window.title().unwrap_or_default())))
+        // 앞 차수 보정서가 그 이름으로 있기 쉽다 — 권한 이름 그대로 Enter 를 누르면 그 파일이 덮인다.
+        .set_file_name(free_name(
+            Some(&fin),
+            &stem(&window.title().unwrap_or_default()),
+            false,
+            "_보정",
+            "dta",
+        ))
         .add_filter("DTA", &["dta"]);
     if let Some(folder) = fin.parent() {
         dialog = dialog.set_directory(folder);
@@ -2711,6 +2718,7 @@ pub async fn editor_export_amendment(
         },
     )?;
     let io = |_| CoreError::new(ErrorCode::IoError, "export_amendment", false);
+    keep_history(&app, &dta_path);
     write_replacing(&dta_path, &export.dta).map_err(io)?;
     // 연 fin 을 그 자리에서 바꾼다(통특기 보정서생성도 그렇다) — 바꾸기 전 최종본은 이전 판으로 남긴다.
     keep_history(&app, &fin);
