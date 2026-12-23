@@ -175,6 +175,7 @@ import {
 } from './dialogs';
 import { askBasis, askCitations, askReview, askSubmit, reviewSummary, SUBMIT_GROUPS } from './review-dialogs';
 import { openWindow } from './windows';
+import { openPaletteWindow, openSettingsWindow, openSnippetWindow, openTable, pickKeptVersion } from './tool-windows';
 
 const SCALE = 1.3;
 /** 단축키 모음(도움말). */
@@ -2859,40 +2860,9 @@ export function mountEditor(root: HTMLElement): void {
     say(`문서 배율 ${Math.round(zoom * 100)}%`);
   }
 
-  /** 설정 창: 숫자 칸 · 켬/끔 → 저장(모든 탭에 바로). */
   function openSettings() {
-    const current = settings;
-    if (!current) return say('설정을 읽는 중입니다 — 잠시 뒤 다시 여세요.');
-    const { shade, close } = openWindow(
-      root,
-      'settings-shade',
-      `<form class="basis-ask settings-ask"><header><strong>설정</strong></header>
-      <label>자동 저장 간격 <input name="autosave" type="number" min="1" max="60" value="${current.autosave_minutes}"> 분 — 고친 뒤 손을 멈추면 복구본을 둡니다(쉬지 않고 쳐도 5분에 한 번은 둡니다)</label>
-      <label>이전 판 보관 <input name="keep" type="number" min="1" max="100" value="${current.history_keep}"> 개 — 파일마다 최근 판만</label>
-      <label>이전 판 보관 기간 <input name="days" type="number" min="1" max="365" value="${current.history_days}"> 일 — 지난 판은 지웁니다</label>
-      <label>문서 배율 <input name="zoom" type="number" min="50" max="200" step="10" value="${Math.round(current.zoom * 100)}"> % — ${osKeys('⌘+ · ⌘− · ⌘0')}</label>
-      <label><input name="marks" type="checkbox"${current.marks_default ? ' checked' : ''}> 문단부호(↵)를 기본으로 보이기</label>
-      <div class="settings-buttons"><button type="submit">저장</button><button type="button" class="settings-cancel">취소</button></div></form>`,
-      focusDocument,
-    );
-    const form = shade.querySelector<HTMLFormElement>('form')!;
-    const number = (name: string, fallback: number) => {
-      const value = Number(form.querySelector<HTMLInputElement>(`[name="${name}"]`)!.value);
-      return Number.isFinite(value) && value > 0 ? value : fallback;
-    };
-    form.addEventListener('submit', (event) => {
-      event.preventDefault();
-      void saveSettings({
-        autosave_minutes: Math.round(number('autosave', current.autosave_minutes)),
-        history_keep: Math.round(number('keep', current.history_keep)),
-        history_days: Math.round(number('days', current.history_days)),
-        zoom: number('zoom', current.zoom * 100) / 100,
-        marks_default: form.querySelector<HTMLInputElement>('[name="marks"]')!.checked,
-      }).then(() => say('설정을 저장했습니다.'));
-      close();
-    });
-    shade.querySelector('.settings-cancel')!.addEventListener('click', close);
-    form.querySelector<HTMLInputElement>('input')!.focus();
+    if (!settings) return say('설정을 읽는 중입니다 — 잠시 뒤 다시 여세요.');
+    openSettingsWindow(root, settings, (change) => void saveSettings(change).then(() => say('설정을 저장했습니다.')), focusDocument);
   }
 
   /** 상용구를 커서 자리에 — 붙여넣기와 같은 길(CP949 밖 글자 확인 · 여러 줄 = 문단 나누기). */
@@ -2905,103 +2875,40 @@ export function mountEditor(root: HTMLElement): void {
 
   /** 상용구 창: 넣기 · 고치기 · 지우기 · 새로(설정에 저장 — 모든 탭이 같은 목록). */
   function openSnippets() {
-    const list = settings?.snippets ?? [];
-    const { shade, close } = openWindow(
+    openSnippetWindow(
       root,
-      'snippet-shade',
-      `<div class="basis-ask batch-ask"><header><strong>상용구</strong><button type="button" class="snippet-new">새 상용구</button><button type="button" class="batch-close">닫기</button></header><div class="batch-body"><table><tbody>${list
-      .map(
-        (snippet, index) =>
-          `<tr><td><strong>${escapeHtml(snippet.name)}</strong></td><td class="snippet-text">${escapeHtml(snippet.text)}</td><td><button type="button" class="snippet-insert" data-index="${index}">넣기</button><button type="button" class="snippet-edit" data-index="${index}">고치기</button><button type="button" class="snippet-delete" data-index="${index}">지우기</button></td></tr>`,
-      )
-      .join('')}</tbody></table>${list.length ? '' : '<p>상용구가 없습니다 — 「새 상용구」로 만드세요.</p>'}</div></div>`,
+      settings?.snippets ?? [],
+      { insert: insertSnippet, save: (snippets) => void saveSettings({ snippets }).then(openSnippets) },
       focusDocument,
     );
-    const at = (button: Element) => Number((button as HTMLElement).dataset.index);
-    for (const button of shade.querySelectorAll('.snippet-insert')) {
-      button.addEventListener('click', () => {
-        close();
-        insertSnippet(list[at(button)].text);
-      });
-    }
-    for (const button of shade.querySelectorAll('.snippet-delete')) {
-      button.addEventListener('click', () => {
-        void saveSettings({ snippets: list.filter((_, index) => index !== at(button)) }).then(openSnippets);
-      });
-    }
-    const edit = (index: number | null) => {
-      const old = index === null ? { name: '', text: '' } : list[index];
-      const form = document.createElement('form');
-      form.className = 'snippet-form';
-      form.innerHTML = `<label>이름 <input name="name" value="${escapeHtml(old.name)}" required></label><label>문구 <textarea name="text" rows="5" required>${escapeHtml(old.text)}</textarea></label><div class="settings-buttons"><button type="submit">저장</button><button type="button" class="snippet-cancel">취소</button></div>`;
-      form.addEventListener('submit', (event) => {
-        event.preventDefault();
-        const name = form.querySelector<HTMLInputElement>('[name="name"]')!.value.trim();
-        const text = form.querySelector<HTMLTextAreaElement>('[name="text"]')!.value;
-        if (!name || !text) return;
-        const next = index === null ? [...list, { name, text }] : list.map((snippet, k) => (k === index ? { name, text } : snippet));
-        void saveSettings({ snippets: next }).then(openSnippets);
-      });
-      form.querySelector('.snippet-cancel')!.addEventListener('click', () => form.remove());
-      shade.querySelector('.batch-body')!.prepend(form);
-      form.querySelector<HTMLInputElement>('input')!.focus();
-    };
-    shade.querySelector('.snippet-new')!.addEventListener('click', () => edit(null));
-    for (const button of shade.querySelectorAll('.snippet-edit')) button.addEventListener('click', () => edit(at(button)));
   }
 
-  /** 이전 판 창: 저장이 덮기 전에 남긴 판(새것부터) → 고른 판을 새 탭에서 이름 없는 문서로. */
-  async function openHistory(pick?: { done: (index: number | null) => void }) {
-    let kept;
-    try {
-      kept = await editorHistoryList();
-    } catch (error) {
-      pick?.done(null);
-      return fail('이전 판', error);
-    }
+  /** 이전 판 창에서 하나 고른다(`compare` = 견줄 판 · 아니면 열 판). 남긴 판이 없거나 그냥 닫으면 `null`. */
+  async function pickKept(compare: boolean): Promise<number | null> {
+    const kept = await editorHistoryList().catch((error) => (fail('이전 판', error), null));
+    if (!kept) return null;
     if (!kept.length) {
-      pick?.done(null);
-      return say(`이전 판이 없습니다 — 저장할 때마다 덮기 전 판을 남깁니다(파일마다 최근 ${settings?.history_keep ?? 10}개 · ${settings?.history_days ?? 30}일).`);
+      say(`이전 판이 없습니다 — 저장할 때마다 덮기 전 판을 남깁니다(파일마다 최근 ${settings?.history_keep ?? 10}개 · ${settings?.history_days ?? 30}일).`);
+      return null;
     }
-    let picked: number | null = null;
-    const { shade, close } = openWindow(
-      root,
-      'history-shade',
-      `<div class="basis-ask batch-ask"><header><strong>이전 판</strong><button type="button" class="batch-close">닫기</button></header><div class="batch-body"><p>${pick ? '저장할 때 덮인 판입니다. 「이 판에 견주기」를 누르면 보정 표시가 그 판에 견준 바뀐 글을 보입니다 — 문서는 그대로입니다.' : '저장할 때 덮인 판입니다. 「열기」는 새 탭에 이름 없는 문서로 엽니다 — 원본은 그대로이고, 저장하면 이름을 묻습니다.'}</p><table><thead><tr><th>저장한 때</th><th>크기</th><th></th></tr></thead><tbody>${kept
-      .map(
-        (item, index) =>
-          `<tr><td>${escapeHtml(item.saved)}</td><td>${Math.max(1, Math.round(item.size / 1024)).toLocaleString()} KB</td><td>${pick ? `<button type="button" class="history-pick" data-index="${index}">이 판에 견주기</button>` : `<button type="button" class="history-open" data-index="${index}">열기</button>`}</td></tr>`,
-      )
-      .join('')}</tbody></table></div></div>`,
-      () => {
-        focusDocument();
-        pick?.done(picked);
-      },
-    );
-    for (const button of shade.querySelectorAll<HTMLButtonElement>('.history-pick')) {
-      button.addEventListener('click', () => {
-        picked = Number(button.dataset.index);
-        close();
-      });
-    }
-    for (const button of shade.querySelectorAll<HTMLButtonElement>('.history-open')) {
-      button.addEventListener('click', async () => {
-        close();
-        try {
-          const opened = await editorHistoryOpen(Number(button.dataset.index));
-          if (opened) {
-            showDocument(opened);
-          }
-        } catch (error) {
-          fail('이전 판 열기', error);
-        }
-      });
+    return pickKeptVersion(root, kept, compare, focusDocument);
+  }
+
+  /** 「이전 판」: 고른 판을 새 탭에서 이름 없는 문서로. */
+  async function openHistory() {
+    const index = await pickKept(false);
+    if (index === null) return;
+    try {
+      const opened = await editorHistoryOpen(index);
+      if (opened) showDocument(opened);
+    } catch (error) {
+      fail('이전 판 열기', error);
     }
   }
 
   /** 「이전 판…」 기준: 이전 판 창에서 하나 골라 백엔드가 그 판을 견줄 기준으로 푼다(고른 판 이름 · 취소 = `null`). */
   async function pickHistory(): Promise<string | null> {
-    const index = await new Promise<number | null>((done) => void openHistory({ done }));
+    const index = await pickKept(true);
     if (index === null) return null;
     say('이전 판 여는 중…');
     const name = await editorCompareHistory(index).catch((error) => (fail('이전 판', error), null));
@@ -3027,62 +2934,7 @@ export function mountEditor(root: HTMLElement): void {
         run: () => insertSnippet(snippet.text),
       })),
     ].filter((command) => command.label);
-    const { shade, close } = openWindow(
-      root,
-      'palette-shade',
-      '<div class="palette"><input class="palette-text" type="text" placeholder="명령 이름 · 설명(예: 대비표, 일괄, 원문)" aria-label="명령 찾기"><ul class="palette-list"></ul></div>',
-      focusDocument,
-    );
-    const field = shade.querySelector<HTMLInputElement>('.palette-text')!;
-    const list = shade.querySelector<HTMLUListElement>('.palette-list')!;
-    let shown: typeof commands = [];
-    let active = 0;
-    const runAt = (index: number) => {
-      const command = shown[index];
-      if (!command) return;
-      if (!command.enabled) {
-        say(`「${command.label}」: 지금은 쓸 수 없습니다(문서를 먼저 여세요).`);
-        return;
-      }
-      close();
-      command.run();
-    };
-    const render = () => {
-      const query = field.value.trim().toLowerCase();
-      // 이름에 든 것을 먼저, 설명에만 든 것은 뒤에(「통계」 → 「문서 통계」가 「도구」보다 앞).
-      const named = commands.filter((command) => command.label.toLowerCase().includes(query));
-      shown = [...named, ...commands.filter((command) => !named.includes(command) && command.hint.toLowerCase().includes(query))];
-      active = Math.min(active, Math.max(0, shown.length - 1));
-      list.replaceChildren(
-        ...shown.map((command, index) => {
-          const item = document.createElement('li');
-          item.className = `${index === active ? 'active' : ''}${command.enabled ? '' : ' off'}`.trim();
-          item.textContent = command.label;
-          item.title = command.hint;
-          item.addEventListener('click', () => runAt(index));
-          return item;
-        }),
-      );
-    };
-    field.addEventListener('input', () => {
-      active = 0;
-      render();
-    });
-    field.addEventListener('keydown', (event) => {
-      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-        event.preventDefault();
-        active = (active + (event.key === 'ArrowDown' ? 1 : shown.length - 1)) % Math.max(1, shown.length);
-        render();
-      } else if (event.key === 'Enter') {
-        event.preventDefault();
-        runAt(active);
-      }
-    });
-    shade.addEventListener('click', (event) => {
-      if (event.target === shade) close();
-    });
-    render();
-    field.focus();
+    openPaletteWindow(root, commands, (command) => say(`「${command.label}」: 지금은 쓸 수 없습니다(문서를 먼저 여세요).`), focusDocument);
   }
 
   /** 고친 곳 사이 이동(⌘] 다음 · ⌘[ 앞): 고른 기준(기본 「연 뒤 고친 것」)에 견줘 바뀐 문단을 문서 차례로 · 끝에서는 처음으로. */
@@ -3145,20 +2997,11 @@ export function mountEditor(root: HTMLElement): void {
 
   /** 일괄 처리 결과 창: 표 · CSV 로 저장 · 닫기. */
   function showBatch(title: string, header: string[], rows: string[][], csvName: string) {
-    const { shade } = openWindow(
-      root,
-      'batch-shade',
-      `<div class="basis-ask batch-ask"><header><strong>${escapeHtml(title)}</strong><button type="button" class="batch-csv">CSV 로 저장</button><button type="button" class="batch-close">닫기</button></header><div class="batch-body"><table><thead><tr>${header
-      .map((cell) => `<th>${escapeHtml(cell)}</th>`)
-      .join('')}</tr></thead><tbody>${rows
-      .map((row) => `<tr>${row.map((cell) => `<td>${escapeHtml(cell)}</td>`).join('')}</tr>`)
-      .join('')}</tbody></table></div></div>`,
-      focusDocument,
-    );
-    shade.querySelector('.batch-csv')!.addEventListener('click', async () => {
+    const csv = async () => {
       const path = await editorSaveCsv(csvName, toCsv([header, ...rows])).catch((error) => (fail('CSV 저장', error), null));
       if (path) say(`저장함: ${path}`);
-    });
+    };
+    openTable(root, { title, header, rows: rows.map((cells) => ({ cells })), className: 'batch-shade' }, { csv: () => void csv() }, focusDocument);
   }
 
   /** 번호 다시 매기기: 미리 보기 → 적용(되돌리기 한 번). */
@@ -3200,28 +3043,7 @@ export function mountEditor(root: HTMLElement): void {
 
   /** 표 창(부호 목록 · 되풀이 문장 · 문서 통계): 제목 · 머리 · 줄(마지막 칸이 문단 id 면 「가기」). */
   function showTable(title: string, header: string[], rows: { cells: string[]; go?: string | null }[], className: string) {
-    const withGo = rows.some((row) => row.go);
-    const { shade, close } = openWindow(
-      root,
-      className,
-      `<div class="basis-ask batch-ask"><header><strong>${escapeHtml(title)}</strong><button type="button" class="batch-close">닫기</button></header><div class="batch-body"><table><thead><tr>${header
-      .map((cell) => `<th>${escapeHtml(cell)}</th>`)
-      .join('')}${withGo ? '<th></th>' : ''}</tr></thead><tbody>${rows
-      .map(
-        (row, index) =>
-          `<tr>${row.cells.map((cell) => `<td>${escapeHtml(cell)}</td>`).join('')}${
-            withGo ? `<td>${row.go ? `<button type="button" class="table-go" data-index="${index}">가기</button>` : ''}</td>` : ''
-          }</tr>`,
-      )
-      .join('')}</tbody></table></div></div>`,
-      focusDocument,
-    );
-    for (const button of shade.querySelectorAll<HTMLButtonElement>('.table-go')) {
-      button.addEventListener('click', () => {
-        close();
-        jumpTo(rows[Number(button.dataset.index)].go!);
-      });
-    }
+    openTable(root, { title, header, rows, className }, { jump: (id) => jumpTo(id) }, focusDocument);
   }
 
   async function signList() {
