@@ -148,8 +148,7 @@ fn offer_recovery(app: &tauri::AppHandle) {
             }
             let state = app.state::<EditorState>();
             for entry in entries {
-                let main_taken = state.is_taken("main");
-                if main_taken {
+                if state.has_document("main") {
                     let _ = editor::new_tab(&app, Some("main"), Some(entry.hlt));
                 } else {
                     state.set_pending("main", entry.hlt);
@@ -505,6 +504,7 @@ fn main() {
                         );
                     }
                     restore_tabs(app);
+                    recovery::hold(app);
                     offer_recovery(app);
                     #[cfg(target_os = "macos")]
                     dock_quit::install(app);

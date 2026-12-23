@@ -1,4 +1,5 @@
-//! 이전 판 보관: 저장이 있는 파일을 덮기 직전에 그 파일을 앱 자료 폴더 `history/<이름>-<경로 표>/<시각>.HLT` 로 복사한다.
+//! 이전 판 보관: 저장이 있는 파일을 덮기 직전에 그 파일을 앱 자료 폴더 `history/<이름>-<경로 표>/<시각>.<원래 확장자>` 로 복사한다.
+//! 확장자를 지키는 까닭: 여는 쪽(`EditorSession::open`)이 확장자로 형식을 가른다 — 최종본(.fin)을 `.HLT` 로 두면 못 연다.
 //! 파일마다 최근 N개(설정 `history_keep`)만, 그리고 `history_days`(기본 30일)가 지난 판은 지운다. 「파일 › 이전 판…」이 목록을 보이고, 고른 판은 새 탭에 이름 없는 문서로 연다.
 
 use std::path::{Path, PathBuf};
@@ -43,7 +44,19 @@ pub fn folder(root: &Path, path: &Path) -> PathBuf {
     root.join(format!("{stem}-{}", path_tag(&absolute)))
 }
 
+/// 보관하는 형식(여는 쪽이 아는 것) — 폴더의 `source.txt` 는 뺀다.
+const KINDS: [&str; 3] = ["hlt", "fin", "hlz"];
+
+/// 이 파일의 보관본 확장자 = 그 파일의 것(대소문자 그대로). 모르는 형식이면 옛 그대로 `HLT`.
+fn kind(path: &Path) -> &str {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .filter(|ext| KINDS.iter().any(|known| ext.eq_ignore_ascii_case(known)))
+        .unwrap_or("HLT")
+}
+
 /// 덮기 직전: `path` 가 있으면 보관하고 `keep` 개를 넘는 오래된 판을 지운다. 없는 파일이면 아무것도 안 한다.
+/// 가장 새 보관본과 내용이 같으면 복사하지 않고 그 이름(시각)만 새로 고친다 — 고치지 않고 거듭 저장해도 옛 판이 밀려나지 않게.
 pub fn keep(root: &Path, path: &Path, keep: usize, stamp: &str) -> std::io::Result<()> {
     if !path.is_file() {
         return Ok(());
@@ -51,16 +64,46 @@ pub fn keep(root: &Path, path: &Path, keep: usize, stamp: &str) -> std::io::Resu
     let folder = folder(root, path);
     std::fs::create_dir_all(&folder)?;
     std::fs::write(folder.join("source.txt"), path.to_string_lossy().as_bytes())?;
-    // 같은 초에 두 번 저장해도 덮지 않는다 — 번호를 늘 붙여 글자 차례 = 시간 차례를 지킨다.
+    // 같은 초에 두 번 저장해도 덮지 않는다 — 번호를 늘 붙여 글자 차례 = 시간 차례를 지킨다(번호는 확장자가 달라도 겹치지 않게).
+    let kept = versions(&folder);
+    let taken: Vec<PathBuf> = kept.iter().map(|kept| kept.with_extension("")).collect();
     let target = (0..)
-        .map(|n| folder.join(format!("{stamp}-{n:03}.HLT")))
-        .find(|candidate| !candidate.exists())
-        .expect("unbounded");
-    std::fs::copy(path, target)?;
+        .map(|n| folder.join(format!("{stamp}-{n:03}")))
+        .find(|name| !taken.contains(name))
+        .expect("unbounded")
+        .with_extension(kind(path));
+    match kept.first() {
+        Some(newest) if same_bytes(newest, path).unwrap_or(false) => {
+            std::fs::rename(newest, target)?
+        }
+        _ => {
+            std::fs::copy(path, target)?;
+        }
+    }
     for old in versions(&folder).into_iter().skip(keep.max(1)) {
         let _ = std::fs::remove_file(old);
     }
     Ok(())
+}
+
+/// 두 파일의 내용이 같은가(크기부터 본다 · 큰 문서도 조금씩 읽는다).
+fn same_bytes(a: &Path, b: &Path) -> std::io::Result<bool> {
+    use std::io::Read;
+    let (mut a, mut b) = (std::fs::File::open(a)?, std::fs::File::open(b)?);
+    if a.metadata()?.len() != b.metadata()?.len() {
+        return Ok(false);
+    }
+    let (mut left, mut right) = (vec![0; 1 << 16], vec![0; 1 << 16]);
+    loop {
+        let read = a.read(&mut left)?;
+        if read == 0 {
+            return Ok(true);
+        }
+        b.read_exact(&mut right[..read])?;
+        if left[..read] != right[..read] {
+            return Ok(false);
+        }
+    }
 }
 
 /// `days` 일이 지난 판을 모든 파일 폴더에서 지운다(이름의 시각으로 잰다 · 빈 폴더도 치운다). 앱을 켤 때와 저장할 때 부른다.
@@ -97,7 +140,11 @@ fn versions(folder: &Path) -> Vec<PathBuf> {
         .flatten()
         .flatten()
         .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "HLT"))
+        .filter(|path| {
+            path.extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| KINDS.iter().any(|known| ext.eq_ignore_ascii_case(known)))
+        })
         .collect();
     found.sort();
     found.reverse();
@@ -108,6 +155,19 @@ fn versions(folder: &Path) -> Vec<PathBuf> {
 pub fn list(root: &Path, path: &Path) -> Vec<Kept> {
     versions(&folder(root, path))
         .into_iter()
+        .map(|kept| {
+            // 옛 앱은 최종본도 `.HLT` 로 두어 열 수 없었다 — 폴더 하나는 파일 하나의 것이라 그 파일의 확장자로 바로잡는다.
+            let named = kept.with_extension(kind(path));
+            if !kept
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case(kind(path)))
+                && std::fs::rename(&kept, &named).is_ok()
+            {
+                named
+            } else {
+                kept
+            }
+        })
         .map(|kept| {
             let stem = kept
                 .file_stem()
@@ -223,6 +283,119 @@ mod tests {
         keep(&root, &b, 10, "20260924-120000").unwrap();
         prune_older_than(&root, 30, now);
         assert_eq!(list(&root, &b).len(), 1);
+    }
+
+    /// 고치지 않고 거듭 저장해도 서로 다른 옛 판이 밀려나지 않는다 — 같은 내용은 한 판으로 두고 시각만 새로 적는다.
+    #[test]
+    fn saving_the_same_content_again_does_not_push_out_earlier_versions() {
+        let dir = scratch("repeat");
+        let file = dir.join("명세서.HLT");
+        let root = dir.join("history");
+        for n in 0..10 {
+            std::fs::write(&file, format!("고친 판 {n}")).unwrap();
+            keep(&root, &file, 10, &format!("20261024-1{n}0000")).unwrap();
+        }
+        for n in 0..10 {
+            keep(&root, &file, 10, &format!("20261025-1{n}0000")).unwrap();
+        }
+        // 같은 초에 한 번 더.
+        keep(&root, &file, 10, "20261025-190000").unwrap();
+        let kept = list(&root, &file);
+        let texts: Vec<String> = kept
+            .iter()
+            .map(|kept| std::fs::read_to_string(&kept.path).unwrap())
+            .collect();
+        let expected: Vec<String> = (0..10).rev().map(|n| format!("고친 판 {n}")).collect();
+        assert_eq!(texts, expected);
+        assert_eq!(kept[0].saved, "2026-10-25 19:00:00");
+        assert_eq!(kept[1].saved, "2026-10-24 18:00:00");
+        // 크기가 같아도 내용이 다르면 새 판이다.
+        std::fs::write(&file, "고친 판 X").unwrap();
+        keep(&root, &file, 10, "20261026-100000").unwrap();
+        assert_eq!(list(&root, &file)[1].saved, "2026-10-25 19:00:00");
+    }
+
+    /// 실제 저장 차례(남기고 덮기)로: 고친 문서를 거듭 저장해도 쓴 바이트가 같아 이전 판은 둘(고치기 전 · 고친 뒤)뿐이다.
+    #[test]
+    fn repeated_saves_of_an_edited_document_keep_one_copy_of_it() {
+        let dir = scratch("resave");
+        let root = dir.join("history");
+        let file = dir.join("의견서.HLT");
+        hlt_core::save_new_opinion_as_new(&file, hlt_core::WriteOptions::default()).unwrap();
+        let original = std::fs::read(&file).unwrap();
+        let mut session = hlt_core::EditorSession::open(&file).unwrap();
+        let body = session.paragraphs()[1].id.clone();
+        session.replace_text(&body, "고친 글").unwrap();
+        for n in 0..4 {
+            keep(&root, &file, 10, &format!("20261024-1{n}0000")).unwrap();
+            session.save_over(&file).unwrap();
+        }
+        let kept = list(&root, &file);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(std::fs::read(&kept[1].path).unwrap(), original);
+    }
+
+    /// 최종본의 이전 판은 `.fin` 으로 두고 그대로 연다 · 옛 앱이 `.HLT` 로 둔 것도 목록을 볼 때 바로잡는다.
+    #[test]
+    fn a_final_version_keeps_its_own_extension_and_opens() {
+        let dir = scratch("fin");
+        let root = dir.join("history");
+        let hlt = dir.join("명세서.HLT");
+        hlt_core::save_new_specification(&hlt, hlt_core::SpecKind::Patent, Default::default())
+            .unwrap();
+        let export = |app_time: &str| {
+            hlt_core::export_fin_path(
+                &hlt,
+                &hlt_core::KipoExportOptions::default(),
+                &hlt_core::FinExportOptions {
+                    hlz_name: "명세서.hlz".into(),
+                    app_date: "2026-10-24".into(),
+                    app_time: app_time.into(),
+                    image_time: "2026:10:24 10:00:00".into(),
+                    amendments: Vec::new(),
+                },
+            )
+            .unwrap()
+            .fin
+        };
+        let finals = ["1792800000", "1792800001", "1792800002"].map(export);
+        let fin = dir.join("최종본.fin");
+        // 옛 앱이 남긴 보관본: 최종본인데 이름은 `.HLT`.
+        let folder = folder(&root, &fin);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("20261024-100000-000.HLT"), &finals[0]).unwrap();
+        // 같은 초에 새로 남겨도 번호가 겹치지 않는다.
+        std::fs::write(&fin, &finals[1]).unwrap();
+        keep(&root, &fin, 10, "20261024-100000").unwrap();
+        std::fs::write(&fin, &finals[2]).unwrap();
+        keep(&root, &fin, 10, "20261024-110000").unwrap();
+        let names: Vec<String> = list(&root, &fin)
+            .iter()
+            .map(|kept| {
+                kept.path
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "20261024-110000-000.fin",
+                "20261024-100000-001.fin",
+                "20261024-100000-000.fin"
+            ]
+        );
+        for (kept, bytes) in list(&root, &fin).iter().zip(finals.iter().rev()) {
+            assert_eq!(&std::fs::read(&kept.path).unwrap(), bytes);
+            assert!(hlt_core::EditorSession::open(&kept.path).is_ok());
+        }
+        // 날수로 치우기도 `.fin` 을 본다.
+        let now =
+            chrono::NaiveDateTime::parse_from_str("20261224-120000", "%Y%m%d-%H%M%S").unwrap();
+        prune_older_than(&root, 30, now);
+        assert!(!folder.exists());
     }
 
     #[test]
