@@ -2309,7 +2309,11 @@ pub async fn editor_save_as(
             )
         })
         .unwrap_or_default();
-    let name = default_name(source.as_deref(), "편집본", read_only, "HLT");
+    // 원본과 같은 이름을 권하면 Enter 두 번에 원본이 덮인다 — 그 이름의 HLT 가 이미 있으면 「_사본」을 권한다.
+    let taken = source
+        .as_deref()
+        .is_some_and(|path| path.with_extension("HLT").exists());
+    let name = default_name(source.as_deref(), "편집본", read_only || taken, "HLT");
     let Some(path) = pick_save_beside(&app, source.as_deref(), &name, "HLT") else {
         return Ok(None);
     };
