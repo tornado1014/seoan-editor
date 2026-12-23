@@ -99,12 +99,13 @@ export interface Cp949FindingDto {
 export interface ImportNoteDto {
   kind:
     | 'footnote' | 'comment' | 'text_box' | 'shape' | 'chart' | 'picture' | 'equation' | 'caption' | 'numbering'
-    | 'nested_table' | 'header_footer' | 'char_overlap' | 'form' | 'table_of_contents' | 'placeholder' | 'other_object';
+    | 'nested_table' | 'header_footer' | 'char_overlap' | 'form' | 'table_of_contents' | 'placeholder' | 'unread_paragraph'
+    | 'sequence_list' | 'other_object';
   count: number;
   place: string;
   message: string;
 }
-/** 이 탭의 문서가 방금 불러와 만든 것이면 원고에서 옮기지 못한 것(한 번만 온다 · 새 탭에서 열렸으면 그 탭에서). */
+/** 이 탭의 문서가 방금 불러와 만든 것이면 원고에서, 연 제출파일이면 거기서 옮기지 못한 것(한 번만 온다 · 새 탭에서 열렸으면 그 탭에서). */
 export const editorImportNotes = () => invoke<ImportNoteDto[]>('editor_import_notes');
 /** 불러오기 결과(취소면 다 비어 있다). */
 export interface ImportResultDto {

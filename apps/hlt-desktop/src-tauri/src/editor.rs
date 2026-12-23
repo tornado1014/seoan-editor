@@ -1118,17 +1118,28 @@ async fn bake_import(
     open_here(app, state, window, output, None).await
 }
 
-/// 이 탭의 문서가 방금 불러와 만든 것이면 원고에서 옮기지 못한 것(각주 · 글상자 · 자동 번호 …). 한 번만 준다.
+/// 이 탭의 문서가 방금 불러와 만든 것이면 원고에서, 연 제출파일(.fin · .hlz)이면 거기서 옮기지 못한 것(각주 · 글상자 · 못 읽은
+/// 번호 문단 …). 한 번만 준다.
 #[tauri::command]
 pub async fn editor_import_notes(
     window: Window,
     state: State<'_, EditorState>,
 ) -> Result<Vec<hlt_core::ImportNote>, CoreError> {
     let slot = state.slot(window.label());
-    let source = locked(&slot).source.clone();
-    Ok(source
+    let (source, opened) = {
+        let mut slot = locked(&slot);
+        let opened = slot
+            .session
+            .as_mut()
+            .map(EditorSession::take_opened_notes)
+            .unwrap_or_default();
+        (slot.source.clone(), opened)
+    };
+    let mut notes = source
         .map(|path| state.take_import_notes(&path))
-        .unwrap_or_default())
+        .unwrap_or_default();
+    notes.extend(opened);
+    Ok(notes)
 }
 
 /// 새 의견서: 의견서 서식(빈 문서 + 【의견내용】)으로 새 `.HLT` 를 만들고 연다(이 탭에 문서가 있으면 새 탭).

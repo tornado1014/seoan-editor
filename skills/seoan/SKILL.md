@@ -118,6 +118,8 @@ hlt-cli open-package final.fin current.HLT        # 최종본(.fin) · 제출파
 hlt-cli export-amendment final.fin amended.HLT amended.fin --dta-name amend.dta --date 2026-10-19   # 보정서가 붙은 새 .fin
 hlt-cli export-amendment before.HLT amended.HLT amend.dta                                            # 보정서 .dta 만
 ```
+`open-package` 의 `warnings` = 읽지 못한 번호 문단 · 서열목록. HLT 와 거기서 만든 파일에는 그 내용이 없다 — 사용자에게 번호를 알린다(보정서에는 고친 곳만 담기니 새로 써 넣지 않는다).
+
 문단을 나누거나 붙인 보정은 고침과 보정서를 한 번에 낸다(식별번호가 이어진다):
 ```bash
 hlt-cli edit-as-new final.fin amended.HLT --operations ops.json --amendment amended.fin --dta-name amend.dta --date 2026-10-19

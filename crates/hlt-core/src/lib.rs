@@ -183,7 +183,7 @@ pub use kipo_rules::{CheckImage, CheckObjects, format_checks, missing_required_h
 pub use kipo_xml::{KipoXmlDialect, KipoXmlDocument, inspect_kipo_xml_path};
 pub use new_specification::{SpecKind, SpecOptions, save_new_specification};
 pub use numbering::{number_paragraphs_as_new, plan_paragraph_numbers};
-pub use package::{hlt_from_original_fin, hlt_from_package};
+pub use package::{hlt_from_original_fin, hlt_from_package, hlt_from_package_with_notes};
 pub use paginate::{page_count, page_layout};
 #[cfg(feature = "pdf")]
 pub use pdf::write_pdf;

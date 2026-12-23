@@ -3047,7 +3047,9 @@ export function mountEditor(root: HTMLElement): void {
     if (index === null) return;
     try {
       const opened = await editorHistoryOpen(index);
-      if (opened) showDocument(opened);
+      if (!opened) return;
+      showDocument(opened);
+      await showImportNotes();
     } catch (error) {
       fail('이전 판 열기', error);
     }
@@ -3459,16 +3461,21 @@ export function mountEditor(root: HTMLElement): void {
       const opened = await pick();
       if (opened) {
         showDocument(opened);
+        await showImportNotes();
       } else say('');
     } catch (error) {
       fail(`열기`, error);
     }
   }
-  /** 방금 불러온 문서면 원고에서 옮기지 못한 것(각주 · 글상자 · 자동 번호 …)을 보인다. 머리말 · 꼬리말뿐이면 상태 줄로만 — 쪽 번호가 든 원고마다 창이 뜨지 않게. */
+  /**
+   * 방금 불러온 문서면 원고에서, 연 제출파일이면 거기서 옮기지 못한 것(각주 · 글상자 · 못 읽은 번호 문단 …)을 보인다.
+   * 머리말 · 꼬리말이나 서열목록뿐이면 상태 줄로만 — 쪽 번호가 든 원고 · 서열목록이 든 최종본마다 창이 뜨지 않게.
+   */
   async function showImportNotes() {
+    const asked = documentSerial;
     const notes = await editorImportNotes().catch(() => []);
-    if (notes.length === 0) return;
-    if (notes.every((note) => note.kind === 'header_footer')) {
+    if (notes.length === 0 || asked !== documentSerial) return;
+    if (notes.every((note) => note.kind === 'header_footer' || note.kind === 'sequence_list')) {
       importLine = notes.map((note) => note.message).join(' · ');
       return say(importLine);
     }
@@ -3616,6 +3623,7 @@ export function mountEditor(root: HTMLElement): void {
           const opened = await editorOpenReadOnly();
           if (opened) {
             showDocument(opened);
+            await showImportNotes();
           }
         } catch (error) {
           fail('읽기 전용으로 열기', error);

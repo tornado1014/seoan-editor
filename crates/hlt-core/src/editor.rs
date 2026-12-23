@@ -54,6 +54,8 @@ pub struct EditorSession {
     from_final: bool,
     /// 연 제출파일에 서열목록 파일(st26sdosl.xml)이 들어 있었다 — 판독기는 【서열목록】을 되살리지 않으니 제출 전 점검이 알린다.
     package_sequence: bool,
+    /// 연 제출파일에서 HLT 로 옮기지 못한 것(한 번 보이면 비운다).
+    opened_notes: Vec<crate::ImportNote>,
     baseline: Option<Vec<EditorParagraph>>,
     /// 첫 판의 그림 서명(도면 교체를 보정 표시에 — 화면 판은 그림을 1×1 로 구워 정체를 모른다).
     baseline_figures: crate::FigureSignatures,
@@ -232,11 +234,13 @@ impl EditorSession {
                 value.eq_ignore_ascii_case("fin") || value.eq_ignore_ascii_case("hlz")
             });
         let mut opened_numbers = Vec::new();
+        let mut opened_notes = Vec::new();
         let mut package_sequence = false;
         if package {
             let work = dir.path().join("package");
             std::fs::create_dir(&work).map_err(|_| editor_error("workdir"))?;
-            opened_numbers = crate::hlt_from_package(source, &work, &first)?;
+            (opened_numbers, opened_notes) =
+                crate::hlt_from_package_with_notes(source, &work, &first)?;
             package_sequence = work.join(crate::sequence_listing::HLZ_NAME).exists();
         } else {
             std::fs::copy(source, &first).map_err(|_| editor_error("copy"))?;
@@ -303,6 +307,7 @@ impl EditorSession {
             cp949_substitutions: Vec::new(),
             from_final: package,
             package_sequence,
+            opened_notes,
             baseline: None,
             baseline_figures: Default::default(),
             source: package.then(|| source.to_path_buf()),
@@ -422,6 +427,11 @@ impl EditorSession {
     /// 다시 굽기로 고칠 수 있는 문서인가(명세서 PCT 113 · 국내 140 · 실용신안 142 · 의견서 7 · 보정 명세서).
     pub fn editable(&self) -> bool {
         self.dialect.is_some()
+    }
+
+    /// 연 제출파일(.fin · .hlz)에서 HLT 로 옮기지 못한 것. 한 번만 준다.
+    pub fn take_opened_notes(&mut self) -> Vec<crate::ImportNote> {
+        std::mem::take(&mut self.opened_notes)
     }
 
     pub fn paragraphs(&self) -> Vec<EditorParagraph> {

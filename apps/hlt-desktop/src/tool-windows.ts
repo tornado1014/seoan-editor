@@ -54,10 +54,18 @@ export function openImportNotes(
   jump: (found: { id: string; same: number }) => void,
   closed: () => void,
 ) {
+  // 연 제출파일에서 못 읽은 것은 직접 넣을 것이 아니다 — 넣으면 보정서에 새로 쓴 글로 나간다.
+  const filed = notes.some((note) => note.kind === 'unread_paragraph' || note.kind === 'sequence_list');
+  const [title, advice] = filed
+    ? [
+        '제출파일에서 읽지 못한 것',
+        '보정서에는 고친 곳만 담기니, 보정서만 만들 때는 그대로 두세요. 이 문서로 새 제출파일 · Word · PDF를 만들면 아래 내용이 빠집니다.',
+      ]
+    : ['원고에서 옮기지 못한 것', '원고와 견줘, 필요한 내용은 직접 넣으세요.'];
   const { shade } = openWindow(
     root,
     'import-notes-shade',
-    `<div class="basis-ask batch-ask"><header><strong>원고에서 옮기지 못한 것</strong><button type="button" class="batch-close">닫기</button></header><div class="batch-body"><p>원고와 견줘, 필요한 내용은 직접 넣으세요.</p><table><thead><tr>${cells('th', ['무엇', '처음 나온 곳', ''])}</tr></thead><tbody>${notes
+    `<div class="basis-ask batch-ask"><header><strong>${title}</strong><button type="button" class="batch-close">닫기</button></header><div class="batch-body"><p>${advice}</p><table><thead><tr>${cells('th', ['무엇', '처음 나온 곳', ''])}</tr></thead><tbody>${notes
       .map(
         (note, index) =>
           `<tr>${cells('td', [note.message, note.place])}<td>${find(note.place) ? `<button type="button" class="table-go" data-index="${index}">가기</button>` : ''}</td></tr>`,

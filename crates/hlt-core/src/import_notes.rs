@@ -21,6 +21,9 @@ pub enum ImportNoteKind {
     Form,
     TableOfContents,
     Placeholder,
+    /// 제출파일(.fin · .hlz)의 번호 문단을 읽지 못했다.
+    UnreadParagraph,
+    SequenceList,
     OtherObject,
 }
 
@@ -64,6 +67,8 @@ fn message(kind: ImportNoteKind, n: u32) -> String {
         ImportNoteKind::Placeholder => {
             format!("채우지 않은 입력란 {n}곳의 안내 글이 본문에 들어왔습니다")
         }
+        ImportNoteKind::UnreadParagraph => format!("번호 문단 {n}곳을 읽지 못했습니다"),
+        ImportNoteKind::SequenceList => "서열목록은 옮기지 않았습니다".to_string(),
         ImportNoteKind::OtherObject => format!("그 밖의 개체 {n}개는 옮기지 않았습니다"),
     }
 }

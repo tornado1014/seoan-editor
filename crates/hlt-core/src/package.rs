@@ -16,6 +16,15 @@ pub fn hlt_from_package(
     work: &Path,
     output: &Path,
 ) -> Result<Vec<Option<String>>, CoreError> {
+    hlt_from_package_with_notes(package, work, output).map(|(numbers, _)| numbers)
+}
+
+/// [`hlt_from_package`] + HLT 로 옮기지 못한 것(읽지 못한 번호 문단 · 서열목록).
+pub fn hlt_from_package_with_notes(
+    package: &Path,
+    work: &Path,
+    output: &Path,
+) -> Result<(Vec<Option<String>>, Vec<crate::ImportNote>), CoreError> {
     let extension = package
         .extension()
         .and_then(|value| value.to_str())
@@ -40,7 +49,7 @@ pub fn hlt_from_original_fin(
     output: &Path,
 ) -> Result<Vec<Option<String>>, CoreError> {
     let (xml, files) = crate::export_fin::original_version_from_fin(fin)?;
-    hlt_from_parts(&xml, &files, true, work, output)
+    hlt_from_parts(&xml, &files, true, work, output).map(|(numbers, _)| numbers)
 }
 
 /// 최종본 XML 을 그림만 1×1 로 바꿔 굽는다 — 서안이 이 최종본을 어떻게 읽는지만 볼 때(보정서 안전망 · 크기는 XML 의 mm).
@@ -58,7 +67,7 @@ pub(crate) fn hlt_without_pictures(
         .keys()
         .map(|name| (name.clone(), dot.get_ref().clone()))
         .collect();
-    hlt_from_parts(xml, &light, true, work, output)
+    hlt_from_parts(xml, &light, true, work, output).map(|(numbers, _)| numbers)
 }
 
 fn hlt_from_parts(
@@ -67,7 +76,7 @@ fn hlt_from_parts(
     final_version: bool,
     work: &Path,
     output: &Path,
-) -> Result<Vec<Option<String>>, CoreError> {
+) -> Result<(Vec<Option<String>>, Vec<crate::ImportNote>), CoreError> {
     for (name, bytes) in files {
         // 항목 이름은 파일 이름만 쓴다(zip 안 경로로 폴더 밖에 쓰지 않게).
         let Some(name) = Path::new(name).file_name() else {
@@ -78,7 +87,7 @@ fn hlt_from_parts(
     // 의견서(OpinionDOC)는 명세서 판독기가 모른다(`kipo_xml_dialect`) — 의견서 틀로 따로 굽는다(식별번호 없음).
     if crate::import_opinion::is_opinion_xml(xml) {
         crate::import_opinion::hlt_from_opinion_xml(xml, work, output)?;
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     let xml_path = work.join("document.xml");
     std::fs::write(&xml_path, xml).map_err(|_| package_error("write"))?;
@@ -104,12 +113,13 @@ fn hlt_from_parts(
         output,
         WriteOptions::default(),
     )?;
-    Ok(parsed
+    let numbers = parsed
         .document
         .paragraphs
         .iter()
         .map(|paragraph| paragraph.number.clone())
-        .collect())
+        .collect();
+    Ok((numbers, parsed.notes))
 }
 
 /// `.hlz` = zip(명세서 XML 하나 + 그림들).

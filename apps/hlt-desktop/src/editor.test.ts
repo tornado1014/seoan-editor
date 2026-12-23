@@ -2258,6 +2258,22 @@ describe('page editing', () => {
     expect(root.querySelector('.editor-status')!.textContent).toBe('머리말 · 꼬리말 1곳은 옮기지 않았습니다');
   });
 
+  test('연 최종본에서 못 읽은 번호 문단은 열 때 알리고 직접 넣으라고 하지 않는다 · 서열목록뿐이면 상태 줄로만', async () => {
+    const unread = { kind: 'unread_paragraph', count: 1, place: '', message: '번호 문단 1곳을 읽지 못했습니다: 【0002】' };
+    const sequence = { kind: 'sequence_list', count: 1, place: '', message: '【서열목록】은 옮기지 않았습니다' };
+    importNotesAnswer = [unread, sequence];
+    const root = await open();
+    const shade = root.querySelector<HTMLElement>('.import-notes-shade')!;
+    expect(shade.querySelector('strong')!.textContent).toBe('제출파일에서 읽지 못한 것');
+    expect(shade.querySelector('p')!.textContent).not.toContain('직접 넣으세요');
+    expect([...shade.querySelectorAll('tbody tr')].map((row) => row.firstElementChild!.textContent)).toEqual([unread.message, sequence.message]);
+
+    importNotesAnswer = [sequence];
+    const quiet = await open();
+    expect(quiet.querySelector('.import-notes-shade')).toBeNull();
+    expect(quiet.querySelector('.editor-status')!.textContent).toBe(sequence.message);
+  });
+
   test('⌘K 명령 찾기: 툴바 · 도구를 이름으로 거르고 ↑↓ Enter 로 실행 · Esc 로 닫기', async () => {
     texts = ['【청구범위】', '【청구항 1】', '장치.'];
     const root = await open();

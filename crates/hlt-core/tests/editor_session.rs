@@ -3056,3 +3056,53 @@ fn a_picture_in_a_cell_of_an_opened_file_can_be_removed() {
     let other = session.document.cells[1].id.clone();
     assert_eq!(session.cell_text(&other).as_deref(), Some("_"));
 }
+
+/// 「(특허문헌 1)」 없이 쓴 문헌(`<patcit>` 없는 `<p>`)도 열린다 — 서안이 낸 최종본인데 다시 열면 그 문단이 사라졌다.
+/// 그래도 못 읽는 것(모르는 절 · 서열목록)은 열 때 번호를 대고 알린다.
+#[test]
+fn plain_citations_open_and_what_was_not_read_is_reported() {
+    let temp = tempfile::tempdir().unwrap();
+    let fin = final_with(
+        temp.path(),
+        "<citation-list><patent-literature><p num=\"0002\">공개특허공보 제10-2020-0000001호</p>\n<p num=\"0003\"><patcit num=\"0002\"><text>KR 10-2021-0000001 A</text></patcit></p></patent-literature><non-patent-literature><p num=\"0004\">장치 공학, 2020</p></non-patent-literature></citation-list>",
+    );
+    let mut session = EditorSession::open(&fin).unwrap();
+    let read: Vec<(Option<String>, String)> = session
+        .paragraphs()
+        .into_iter()
+        .filter(|p| matches!(p.number.as_deref(), Some("0002" | "0003" | "0004")))
+        .map(|p| (p.number, p.text))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            ("0002", "공개특허공보 제10-2020-0000001호"),
+            ("0003", "(특허문헌 2) KR 10-2021-0000001 A"),
+            ("0004", "장치 공학, 2020"),
+        ]
+        .map(|(number, text)| (Some(number.to_string()), text.to_string()))
+    );
+    assert_eq!(session.take_opened_notes(), []);
+    replace_starting(&mut session, "장치 공학", "장치 공학, 2021");
+    let export = amend_final(&fin, &mut session).unwrap();
+    assert_eq!(amended_items(&export), ["식별번호 [0004] 정정"]);
+
+    let temp = tempfile::tempdir().unwrap();
+    let fin = final_with(
+        temp.path(),
+        "<some-new-section><p num=\"0002\">서안이 모르는 절이다.</p>\n<p num=\"0003\"></p></some-new-section>\n<sequence-list-doc><sequence-list file=\"a.xml\" seq-file-type=\"ST.26\">\n<p num=\"0004\">서열목록 전자파일 첨부</p>\n</sequence-list></sequence-list-doc>",
+    );
+    let mut session = EditorSession::open(&fin).unwrap();
+    let lines: Vec<String> = session
+        .take_opened_notes()
+        .iter()
+        .map(hlt_core::ImportNote::line)
+        .collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[0], "번호 문단 1곳을 읽지 못했습니다: 【0002】");
+    assert!(
+        lines[1].starts_with("【서열목록】은 옮기지 않았습니다"),
+        "{lines:?}"
+    );
+    assert!(session.take_opened_notes().is_empty());
+}

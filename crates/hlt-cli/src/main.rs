@@ -292,10 +292,12 @@ fn run_export_docx(args: &[String], stdout: &mut impl Write) -> u8 {
 }
 
 fn run_open_package(args: &[String], stdout: &mut impl Write) -> u8 {
-    run_file_command(args, stdout, |input, output| {
+    run_file_command_with_warnings(args, stdout, |input, output, warnings| {
         let work =
             tempfile::tempdir().map_err(|_| CoreError::new(ErrorCode::IoError, "work", false))?;
-        let numbers = hlt_core::hlt_from_package(input, work.path(), output)?;
+        let (numbers, notes) =
+            hlt_core::hlt_from_package_with_notes(input, work.path(), output)?;
+        *warnings = import_warnings(&notes);
         Ok(serde_json::json!({ "paragraph_numbers": numbers }))
     })
 }
@@ -1167,18 +1169,28 @@ fn run_file_command(
     stdout: &mut impl Write,
     work: impl FnOnce(&Path, &Path) -> Result<serde_json::Value, CoreError>,
 ) -> u8 {
+    run_file_command_with_warnings(args, stdout, |input, output, _| work(input, output))
+}
+
+/// [`run_file_command`] + `work` 가 채우는 경고.
+fn run_file_command_with_warnings(
+    args: &[String],
+    stdout: &mut impl Write,
+    work: impl FnOnce(&Path, &Path, &mut Vec<String>) -> Result<serde_json::Value, CoreError>,
+) -> u8 {
     let command = args[0].as_str();
     let [_, input, output] = args else {
         let error = CoreError::new(ErrorCode::VerificationFailed, "usage", false);
         let _ = write_envelope(stdout, &error_envelope::<serde_json::Value>(command, error));
         return EXIT_USAGE;
     };
+    let mut warnings = Vec::new();
     let result = if Path::new(output).exists() {
         Err(CoreError::new(ErrorCode::OutputExists, "output", false))
     } else {
-        work(Path::new(input), Path::new(output))
+        work(Path::new(input), Path::new(output), &mut warnings)
     };
-    finish_value(command, result, stdout)
+    finish_value_with_warnings(command, result, warnings, stdout)
 }
 
 /// 새 의견서: `new-opinion <absent-output.HLT> [--body <body.txt>]` — 본문 줄 하나 = 문단 하나.
@@ -1269,11 +1281,21 @@ fn finish_value(
     result: Result<serde_json::Value, CoreError>,
     stdout: &mut impl Write,
 ) -> u8 {
+    finish_value_with_warnings(command, result, Vec::new(), stdout)
+}
+
+fn finish_value_with_warnings(
+    command: &str,
+    result: Result<serde_json::Value, CoreError>,
+    warnings: Vec<String>,
+    stdout: &mut impl Write,
+) -> u8 {
     let failed = result.is_err();
-    let envelope = match result {
+    let mut envelope = match result {
         Ok(result) => success_envelope(command, result),
         Err(error) => error_envelope(command, error),
     };
+    envelope.warnings = warnings;
     if write_envelope(stdout, &envelope).is_err() || failed {
         return EXIT_VERIFY_FAILED;
     }

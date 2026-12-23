@@ -440,7 +440,7 @@ pub fn load_generation_source_with_notes(
         "xml" => {
             let parsed = crate::inspect_kipo_xml_path(input)?;
             let payloads = crate::load_hml_image_payloads_from_directory(&parsed.document, root)?;
-            Ok((parsed.document, payloads, Vec::new()))
+            Ok((parsed.document, payloads, parsed.notes))
         }
         "docx" => {
             let mut parsed = crate::inspect_docx_path(input)?;
