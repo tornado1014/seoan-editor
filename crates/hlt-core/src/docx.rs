@@ -863,12 +863,15 @@ fn append_word_table(
         .map(|paragraph| parse_word_paragraph(paragraph, reader))
         .transpose()?;
     // 표제는 꼬리가 되지 않는다 — 꼬리에 든 표제는 절로 서지 못한다(필수 표제가 없다고 막히고 새 쪽에서 시작하지도 않는다).
-    // 【표 N】만은 통특기도 앞 표의 꼬리로 적는다.
+    // 【표 N】만은 통특기도 앞 표의 꼬리로 적는다(띄어 쓰지 않은 「【표2】」도 — 제출 XML 도 같은 표제로 읽는다).
     let tail_inlines = rest
         .as_mut()
         .filter(|draft| {
-            section_marker(&seed_text(&draft.pieces[0]))
-                .is_none_or(|title| title.starts_with("【표 "))
+            section_marker(&seed_text(&draft.pieces[0])).is_none_or(|title| {
+                title.strip_prefix("【표").is_some_and(|number| {
+                    number.starts_with(|ch: char| ch.is_whitespace() || ch.is_ascii_digit())
+                })
+            })
         })
         .map(|draft| draft.pieces.remove(0));
     let (tail_inlines, tail_image_ids) = materialize_docx_inlines(
